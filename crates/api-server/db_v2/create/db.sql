@@ -43,7 +43,6 @@ CREATE TABLE IF NOT EXISTS session (
                                     expiry_at datetime not null,
                                     created_at datetime not null default(current_timestamp)
 ) without rowid;
-INSERT OR IGNORE INTO session VALUES('YFMotxzHT7qxoorhyNy/bA==',2592000,X'018f2556230179eb91a2cffe5ced4236','{"ip":"::ffff:192.168.65.1","device_uuid":"RTlENEQxQ0UtMkY5Mi01ODg2LUE4QzEtMkQ4QjRFOEMwNDUz","os":"macos","type":"client","name":"blingster"}','2024-05-28 15:32:52','2024-04-28 15:32:52');
 CREATE TABLE IF NOT EXISTS peer (
                                     guid blob primary key not null,
                                     id varchar(100) not null,
@@ -69,9 +68,6 @@ CREATE TABLE IF NOT EXISTS "user" (
                                     team blob not null,
                                     role tinyint not null, 
                                     info JSON not null DEFAULT '{}', strategy blob, "tfa" blob null) without rowid;
--- $2b$12$.SfrHeV5frv0FQTM8X33OerLMu1YthqJdMP1oqpFUGh7dfgr41iGG = bcrypt('Hello,world!')
--- named columns: the user table later gets avatar and language columns (see Database::init_db)
-INSERT OR IGNORE INTO user (guid,name,email,phone,password,note,status,grp,created_at,team,role,info,strategy,tfa) VALUES(X'018f2556230179eb91a2cffe5ced4236','admin','admin@example.org',NULL,'$2b$12$.SfrHeV5frv0FQTM8X33OerLMu1YthqJdMP1oqpFUGh7dfgr41iGG','',1,X'018f255622fb73ee9afdbbcdc0cc387b','2024-04-28 15:32:33',X'018f255622f77778a006702ca5c23714',1,'{"email_alarm_notification":true}',NULL,NULL);
 CREATE TABLE IF NOT EXISTS grp (
                                     guid blob primary key not null,
                                     team blob not null,
@@ -170,7 +166,6 @@ CREATE TABLE IF NOT EXISTS ab (
                                     created_at datetime not null default(current_timestamp),
                                     info text not null
 ) without rowid;
-INSERT OR IGNORE INTO ab VALUES(X'018f255623117efa9d25470a9160c6d5','admin''s Personal Address Book',X'018f2556230179eb91a2cffe5ced4236',1,NULL,'2024-04-28 15:32:33','{}');
 INSERT OR IGNORE INTO ab VALUES(X'018f255623117efa9d25470a9160c6d7','Default''s Shared Address Book',X'018f2556230179eb91a2cffe5ced4236',0,NULL,'2024-04-28 15:32:33','{}');
 CREATE TABLE IF NOT EXISTS ab_peer (
                                     guid blob primary key not null,

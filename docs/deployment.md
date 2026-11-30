@@ -65,14 +65,14 @@ and `Group=`. The configuration files named in `Environment=` (`oauth2.toml`, `s
 
 ### Archives (Windows, macOS, Linux)
 
-Download the zip of your platform from the release, check it against `SHA256SUMS-*`, unpack it in the directory that
+Download your platform archive from the [server releases](https://github.com/tony-cloud/rustdesk-server/releases), check it against `SHA256SUMS-*`, unpack it in the directory that
 will hold the data and run `hbbr` and `hbbs -r <relay>` from there. On Windows, the programs run as services
 themselves (`--windows-service`, created with `sc.exe`): see [On Windows](windows.md); open the ports in the Windows firewall. The macOS binaries are not signed
 or notarized: Gatekeeper asks for confirmation (`xattr -d com.apple.quarantine <file>`).
 
 ### Docker and Kubernetes
 
-See the README for `docker compose`. The image keeps its data in `/usr/local/share/sctgdesk`: mount a volume there or
+Build the local image with `docker compose up --build -d`. The image keeps its data in `/usr/local/share/sctgdesk`: mount a volume there or
 the key pair is lost with the container. `kubernetes/example.yaml` and `deploy/helm/sctgdesk` are starting points,
 not tested recipes.
 
@@ -170,14 +170,28 @@ client sends in its connection request. Without a token the client gets "The con
 logged in."; with a token the API refuses, "Your session expired."; and "login server is unreachable" if the API does
 not answer. The API must therefore be reachable by `hbbs` on the `--api-port` it was given.
 
-Sessions are stored in the database (a hash of the token, 90 days): restarting `hbbs` does not log anybody out.
+The server stores a token hash for each session for 90 days and checks it on each request. Restarting `hbbs`
+preserves valid sessions. Disabling or deleting an account, changing its password or privileges, or selecting
+**Sign out all devices** revokes its sessions.
 
 ## Users, groups and the console
 
-Open `http://<server>:21114/` (or your TLS address), log in as `admin` with the default password `Hello,world!` and
-**change it at once**: it is public. The console manages users, groups, devices and address books (read-only,
-read-write or admin rules per user or group). The API reference is at `/api/doc/` and in
-[REST API](api.md).
+Set `RUSTDESK_ADMIN_PASSWORD_FILE` or `RUSTDESK_ADMIN_PASSWORD` before first sign-in. The file takes precedence.
+Choose a password with at least 12 characters and at most 72 bytes and make the file readable only by the
+service account. Open `http://<server>:21114/` or your TLS address and sign in as `admin`. Remove the bootstrap
+secret once the account is provisioned. An existing changed administrator password stays valid across upgrades.
+If the legacy default password was still set, the server revokes it and its sessions. Restart with the bootstrap
+secret to recover access to that account.
+
+The console manages users, groups, devices and address books with per-user or per-group access.
+See [REST API](api.md) for the service contract.
+
+The native connect button uses `tcdesk://`. To add a web client button, set `WEB_CLIENT_URL` to a trusted HTTPS
+web client. The browser client signs in separately. The console can pass a device ID through `{id}` or the
+`id` query parameter. HTTP is available for loopback development.
+
+The API permits browser requests from the configured web client's origin. Set `API_CORS_ALLOWED_ORIGINS` to a
+comma-separated list of additional trusted origins when needed. The built-in console uses the API on its own origin.
 
 ## Login with OpenID Connect and OAuth2
 
@@ -196,18 +210,18 @@ op = "github"
 ```
 
 Register an application with the provider; its **redirect (callback) URL** is
-`https://<your API host>/api/oidc/callback`. With `OAUTH2_CREATE_USER=1` the first login of an unknown user creates
-it, otherwise only users that already exist in the console can log in. The file holds secrets: keep it out of
-repositories and readable by the service user only. The native client and the web client both use this flow (the
-client opens the provider's page, then polls `/api/oidc/auth-query`).
+`https://<your API host>/api/oidc/callback`. The server binds a new federated account to the provider and subject. Set `OAUTH2_CREATE_USER=1` to
+enable these accounts at their first sign-in. Otherwise an administrator enables the account after it appears.
+If the proposed name matches an existing account, ask an administrator to rename the existing account before
+signing in with the provider. Older deployments did not record a stable binding. Their existing users can sign
+in with local credentials if configured, and a provider sign-in creates a separate account under an available
+name. Keep the provider file readable only by the service account.
 
 ## Software updates of your clients
 
-The client can ask your server for new versions. `hbbs` reads `S3CONFIG_FILE` (`s3config.toml`: S3-compatible
-bucket, keys, and the object keys of the installers, with `{version}` as a placeholder) and answers the update check
-and the download links. Details and the format are in [REST API](api.md#software-update-endpoints). **The file holds
-the credentials of your bucket**: give it a read-only key, never commit the real one, and note that the copy in this
-repository is an example only.
+The server reports the companion client version paired with this release. Its download page is the
+[client releases](https://github.com/tony-cloud/rustdesk/releases). Optionally set `S3CONFIG_FILE` for
+operator-owned signed platform download links. The configuration contains bucket credentials.
 
 ### Health probes
 
@@ -222,6 +236,14 @@ chart still defaults to). Keep `HEALTH_PORT` and the API port off the
 internet.
 
 ## Backup, upgrade, rollback
+
+Browsers that cached the previous console may need one hard refresh after the upgrade. Subsequent console
+loads revalidate the HTML entry point against the server.
+
+The API and rendezvous server share one database. When upgrading a deployment that used a separate peer database,
+keep backups of both files. Set `DB_URL` to the database holding your API accounts and address books, or keep it at
+`db_v2.sqlite3` in the data directory. Devices repopulate their registration when they reconnect.
+
 
 Back up `id_ed25519`, `id_ed25519.pub`, `secret_key.txt`, `oauth2.toml`, `s3config.toml` and the database (the packages also copy them to `/var/backups/sctgdesk-server/` at each install, but that is on the same disk). Use SQLite's own backup, which
 is safe while `hbbs` runs:

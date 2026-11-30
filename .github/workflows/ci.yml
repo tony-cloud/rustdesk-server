@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master, tcpserver-master-build, "feat/**", "chore/**"]
+    branches: [main, master, tcpserver-master-build, "feat/**", "chore/**", "tonycloud/**"]
   pull_request:
 
 env:
@@ -70,12 +70,12 @@ jobs:
       - name: web/console
         working-directory: web/console
         run: |
-          npm install --force
+          npm ci --force
           npm run build
       - name: web/rapidoc
         working-directory: web/rapidoc
         run: |
-          npm install --force
+          npm ci --force
           npm run build
 
   audit:

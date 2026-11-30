@@ -13,8 +13,11 @@ services:
       - 21116:21116
       - 21116:21116/udp
       - 21118:21118
-    image: sctg/sctgdesk-server:latest
+    image: rustdesk-server:local
+    build: .
     command: hbbs -r sctgdesk.example.com:21117
+    environment:
+      RUSTDESK_ADMIN_PASSWORD_FILE: ${RUSTDESK_ADMIN_PASSWORD_FILE:-}
     volumes:
       - ./data:/usr/local/share/sctgdesk
     networks:
@@ -28,7 +31,8 @@ services:
     ports:
       - 21117:21117
       - 21119:21119
-    image: sctg/sctgdesk-server:latest
+    image: rustdesk-server:local
+    build: .
     command: hbbr
     volumes:
       - ./data:/usr/local/share/sctgdesk

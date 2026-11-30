@@ -4,24 +4,17 @@
   <a href="#configuration">Configuration</a> •
   <a href="#clients">Clients</a> •
   <a href="#build-it-yourself">Build</a> •
-  <a href="https://sctg-development.github.io/sctgdesk-server/">Manual</a><br>
-  [<a href="README-FR.md">French</a>] | [<a href="README-DE.md">Deutsch</a>] | [<a href="README-NL.md">Nederlands</a>] | [<a href="README-TW.md">繁體中文</a>] | [<a href="README-ZH.md">简体中文</a>] | [<a href="README-RU.md">Русский</a>]<br>
+  <a href="docs/introduction.md">Manual</a><br>
+  Upstream translations [<a href="README-FR.md">French</a>] | [<a href="README-DE.md">Deutsch</a>] | [<a href="README-NL.md">Nederlands</a>] | [<a href="README-TW.md">繁體中文</a>] | [<a href="README-ZH.md">简体中文</a>] | [<a href="README-RU.md">Русский</a>]<br>
 </p>
 
-# SCTGDesk
+# RustDesk server fork
 
-![Docker Pulls](https://img.shields.io/docker/pulls/sctg/sctgdesk-server)
-[![CI](https://github.com/sctg-development/sctgdesk-server/actions/workflows/ci.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/ci.yml)
+[![CI](https://github.com/tony-cloud/rustdesk-server/actions/workflows/ci.yml/badge.svg)](https://github.com/tony-cloud/rustdesk-server/actions/workflows/ci.yml)
 
-SCTGDesk is a self-hosted remote-desktop server, with its own clients, derived from
-[RustDesk](https://github.com/rustdesk/rustdesk). It is free software under the **AGPL-3.0**.
-
-> **SCTGDesk is an independent project. It is not affiliated with, endorsed by or sponsored by the RustDesk project
-> or Purslane Ltd.** "RustDesk" is the name of that project; it is used here only to say what this software is
-> derived from and compatible with.
-
-This repository is the whole project: the server, the API server, the web console and the client overlay. It replaces
-the former repositories `sctgdesk-api-server` and `sctgdesk`, which are archived.
+This fork builds on [SCTGDesk Server](https://github.com/sctg-development/sctgdesk-server) and
+[RustDesk](https://github.com/rustdesk/rustdesk). It includes the ID and relay servers, the embedded API, and the
+web console under the AGPL-3.0 license. The companion client lives in [tony-cloud/rustdesk](https://github.com/tony-cloud/rustdesk).
 
 ## What you get
 
@@ -45,9 +38,9 @@ release, with the formats each platform expects:
 
 | Platform | Architectures | How to get it |
 |---|---|---|
-| **Linux** | amd64, arm64, armv7 (armhf) | `deb` and `rpm` packages, **signed apt and dnf repositories**, static binaries, Docker image (amd64, arm64) |
-| **OpenWrt** 25.12+ | x86_64, aarch64, armv7, **MIPS big endian** (ath79) and **MIPS little endian** (ramips) | **signed `apk` repository**, with a `procd` service and UCI configuration |
-| **Windows** | amd64, arm64 | zip, **winget**, and **native Windows services** (`sc.exe`) |
+| **Linux** | amd64, arm64, armv7 (armhf) | `deb` and `rpm` packages, static tar archives |
+| **OpenWrt** 25.12+ | x86_64, aarch64, armv7, **MIPS big endian** (ath79) and **MIPS little endian** (ramips) | `apk` packages, with a `procd` service and UCI configuration |
+| **Windows** | amd64, arm64 | zip archives and native Windows services (`sc.exe`) |
 | **macOS** | Intel, Apple Silicon | zip |
 
 Every Linux and OpenWrt binary is **static** (musl): no library to install, the same file on any distribution.
@@ -57,120 +50,19 @@ files are kept small so that new upstream releases can be merged.
 
 ## Install
 
-Pick one. Whatever you choose, you need a **key pair** and the ports below.
+Get the archive or package for your operating system and architecture from the
+[server releases](https://github.com/tony-cloud/rustdesk-server/releases). Compare its SHA-256 with the matching
+`SHA256SUMS-*` file before installing it.
 
-### Linux packages (deb, rpm) and package repositories
-
-Each release has `sctgdesk-server-hbbs`, `sctgdesk-server-hbbr` and `sctgdesk-server-utils` for **amd64**, **arm64** and
-**armv7** (32-bit ARM, `armhf`), as `.deb` and `.rpm`, built from static musl binaries (no library dependency). They
-replace the former `rustdesk-server-*` packages.
-
-**From the signed repositories** (updates with the system):
-
-```bash
-# Debian, Ubuntu
-sudo mkdir -p /etc/apt/keyrings
-sudo curl -fsSL https://sctg-development.github.io/sctgdesk-server/apt/sctgdesk.gpg -o /etc/apt/keyrings/sctgdesk.gpg
-echo "deb [signed-by=/etc/apt/keyrings/sctgdesk.gpg] https://sctg-development.github.io/sctgdesk-server/apt stable main" |
-  sudo tee /etc/apt/sources.list.d/sctgdesk.list
-sudo apt update && sudo apt install sctgdesk-server-hbbs sctgdesk-server-hbbr
-
-# Fedora, RHEL and clones: see docs/repositories.md for the .repo file, then
-sudo dnf install sctgdesk-server-hbbs sctgdesk-server-hbbr
-```
-
-**Or from the files of a release:**
-
-```bash
-sudo apt install ./sctgdesk-server-hbbs_*_amd64.deb ./sctgdesk-server-hbbr_*_amd64.deb ./sctgdesk-server-utils_*_amd64.deb
-# or: sudo dnf install ./sctgdesk-server-*.rpm
-```
-
-A first install on an empty data directory starts both services with a random key pair; options go in
-`/etc/default/sctgdesk-hbbs` and `-hbbr` (see [the deployment guide](docs/deployment.md), which also explains the
-migration from the former `rustdesk-server-*` packages: **do not purge them**). An upgrade restarts the services
-that were running. Data is in `/var/lib/rustdesk-server`, logs in
-`/var/log/rustdesk-server`; the units run as root.
-
-The repositories and the signing keys are described in [Package repositories](docs/repositories.md).
-
-### OpenWrt
-
-For OpenWrt 25.12 and later (`apk`), on x86_64, ARM (aarch64, armv7) and MIPS (`mips_24kc` for ath79, `mipsel_24kc` for
-ramips) routers:
-
-```sh
-wget -O /etc/apk/keys/sctgdesk.rsa.pub https://sctg-development.github.io/sctgdesk-server/apk/sctgdesk.rsa.pub
-. /etc/openwrt_release        # DISTRIB_ARCH: the architecture of the packages of your router, for example mips_24kc
-echo "https://sctg-development.github.io/sctgdesk-server/apk/$DISTRIB_ARCH/APKINDEX.tar.gz" > /etc/apk/repositories.d/sctgdesk.list
-apk update && apk add sctgdesk-server-hbbs sctgdesk-server-hbbr
-```
-
-Each program is a `procd` service configured with UCI (`/etc/config/sctgdesk-hbbs`). `hbbs` is about 13 MB on MIPS (built
-for size) and 33 MB on the other architectures: unless the flash has room, put it, and its data, on a USB disk or an
-extroot; `hbbr` is 3 MB. The `mips_24kc` build was tested on two real ath79 routers (QCA9558 and QCA956X); the other
-architectures were run under QEMU or on other hardware only. Older OpenWrt releases and other
-architectures can use the static binaries of a release. Details: [Package repositories](docs/repositories.md).
-
-### Binaries (Linux, Windows, macOS)
-
-The [releases](https://github.com/sctg-development/sctgdesk-server/releases) page also has zip archives with `hbbs`,
-`hbbr` and `rustdesk-utils` for Windows (amd64, arm64) and macOS (Intel, Apple Silicon), with `SHA256SUMS-*` files.
-Unpack, then run them from the directory where the data should live (see [First run](#first-run)).
-
-On **Windows** they can be installed with `winget install SCTG.SCTGDeskServer --scope machine` and run as services
-(`hbbs.exe --windows-service`, created with `sc.exe`): see [On Windows](docs/windows.md).
-
-### Docker
-
-Images are published on [Docker hub](https://hub.docker.com/r/sctg/sctgdesk-server/) as `sctg/sctgdesk-server`.
-Save as `docker-compose.yml`, replacing `sctgdesk.example.com` with the address of your server:
-
-```yaml
-networks:
-  sctgdesk-net:
-    external: false
-
-services:
-  hbbs:
-    container_name: hbbs
-    ports:
-      - 21114:21114
-      - 21115:21115
-      - 21116:21116
-      - 21116:21116/udp
-      - 21118:21118
-    image: sctg/sctgdesk-server:latest
-    command: hbbs -r sctgdesk.example.com:21117
-    volumes:
-      - ./data:/usr/local/share/sctgdesk
-    networks:
-      - sctgdesk-net
-    depends_on:
-      - hbbr
-    restart: unless-stopped
-
-  hbbr:
-    container_name: hbbr
-    ports:
-      - 21117:21117
-      - 21119:21119
-    image: sctg/sctgdesk-server:latest
-    command: hbbr
-    volumes:
-      - ./data:/usr/local/share/sctgdesk
-    networks:
-      - sctgdesk-net
-    restart: unless-stopped
-```
-
-```bash
-mkdir -p data && docker compose up -d
-```
-
-For SELinux, append `:z` to the volume, or use `--security-opt label=disable`. Without `--net=host` direct peer-to-peer
-connections cannot work (everything goes through the relay). A Helm chart is in `deploy/helm` (to be refactored) and
-an example manifest in `kubernetes/`.
+- Debian and Ubuntu ship separate `.deb` packages for `hbbs`, `hbbr`, and `rustdesk-utils`. Fedora and compatible
+  systems can use the matching `.rpm` packages. The packages retain the existing `sctgdesk-server-*` names,
+  systemd units, and data path. See the [migration instructions](docs/deployment.md#migrating-from-the-former-rustdesk-server--packages).
+- On Linux, Windows and macOS, unpack the platform archive and run `hbbs` and `hbbr` from the data directory.
+- On OpenWrt, download the APK packages for your target and install them using the local package manager.
+- To run containers, build the local image with `docker compose up --build -d`. Set the public relay address in
+  `docker-compose.yml` and keep the shared data directory across upgrades. To provision the administrator,
+  place the password file in the mounted data directory and set `RUSTDESK_ADMIN_PASSWORD_FILE` to its path
+  inside the container.
 
 ### Ports
 
@@ -207,9 +99,12 @@ rustdesk-utils validatekeypair <public key> <secret key>
 To refuse clients that do not have the key, start both servers with `-k <key>` (or `KEY=<key>`). Check that a
 server answers on all its ports with `rustdesk-utils doctor <server>`.
 
-**Default admin.** The web console is at `http://<server>:21114/` and the API documentation at
-`http://<server>:21114/api/doc/`. A new database has the user `admin` with the password `Hello,world!`, which is
-public: **change it at the first login**.
+The web console is at `http://<server>:21114/` and the API reference at `/api/doc/`. Supply
+`RUSTDESK_ADMIN_PASSWORD_FILE` with the path to a service-readable file, or provide `RUSTDESK_ADMIN_PASSWORD`
+through the service environment, to provision the initial `admin` account. Use a unique password of at least
+12 characters and at most 72 bytes. The server starts without an administrator until you supply a password.
+Remove the bootstrap secret after a successful sign-in. Existing administrators keep their changed passwords.
+An unchanged legacy default password and its active sessions are revoked on upgrade.
 
 ## Configuration
 
@@ -220,6 +115,8 @@ file.
 | --- | --- | --- |
 | ALWAYS_USE_RELAY | hbbs | if set to **"Y"** disallows direct peer connection |
 | DB_URL | hbbs | path of the SQLite database (default `./db_v2.sqlite3`) |
+| RUSTDESK_ADMIN_PASSWORD_FILE | hbbs | first-run administrator password file (prefer this over an environment variable) |
+| RUSTDESK_ADMIN_PASSWORD | hbbs | first-run administrator password when no password file is set |
 | LOGGED_IN_ONLY | hbbs | if set to **"Y"** only logged-in users can control a peer (same as `--logged-in-only`) |
 | ALLOW_REMOTE_BACKUP | hbbs | if set to **"Y"**, an administrator can download a backup (database, key pair, configuration) with `GET /api/backup` or from the console (same as `--allow-remote-backup`); off by default, see [the deployment guide](docs/deployment.md#download-a-backup) |
 | REQUIRE_KX_V1 | hbbs | if set to **"Y"** refuses clients that use the legacy (version 0) TCP key exchange (same as `--require-kx-v1`) |
@@ -256,31 +153,31 @@ user at the first login. See the [deployment guide](docs/deployment.md#login-wit
 
 ### Updates of the client
 
-The clients can look for new versions on your API server instead of GitHub: it answers
-`POST /api/software/version/latest` (the check of current RustDesk clients) and `GET /api/software/releases/latest`.
-The latest version and the download links are read from `s3config.toml` (S3-compatible storage), see
-[the REST API](docs/api.md#software-update-endpoints).
+The server provides the native client update response at `POST /api/software/version/latest` and the legacy redirect
+at `GET /api/software/releases/latest`. This server release advertises the companion client version 1.5.3.
+Downloads open the [client releases](https://github.com/tony-cloud/rustdesk/releases). An operator can configure
+`S3CONFIG_FILE` to serve their own signed platform downloads.
 
 ## Clients
 
-* **Official RustDesk clients** work with this server: give them your server and your public key.
-* **The SCTGDesk client** is upstream RustDesk plus our overlay (name, icons, default servers and key). You build it
-  for your own servers, see [custom builds](docs/custom-builds.md#the-client). The **web client** is built from
-  the same overlay.
+- Download the [companion client](https://github.com/tony-cloud/rustdesk/releases) and configure your ID server,
+  relay server, API server and public key.
+- Official RustDesk clients can use the server's compatible transport. The companion client adds fork-specific
+  capabilities that depend on both sides being updated.
 
 ## Build it yourself
 
-You need a Rust toolchain and, for the web console, Node.js 20.
+You need a Rust toolchain and, for the web console, Node.js 24.
 
 ```bash
-git clone --recurse-submodules https://github.com/sctg-development/sctgdesk-server
-cd sctgdesk-server
+git clone --recurse-submodules https://github.com/tony-cloud/rustdesk-server
+cd rustdesk-server
 export DATABASE_URL=sqlite://$(pwd)/db_v2.sqlite3     # the sqlx macros check queries at compile time
 cargo build --release --locked                         # hbbs, hbbr, rustdesk-utils in target/release
 ```
 
 Set `SCTGDESK_SKIP_WEB_BUILD=1` to build without Node.js (the console is then a placeholder). The
-[developer manual](https://sctg-development.github.io/sctgdesk-server/) covers building, testing, custom server and
+[developer manual](docs/introduction.md) covers building, testing, custom server and
 client builds, packaging, releases and syncing with upstream.
 
 ## Screenshots
@@ -320,7 +217,7 @@ client builds, packaging, releases and syncing with upstream.
 
 * The embedded API server is not protected against abuse: put a TLS reverse proxy (HAProxy, NGINX, Caddy...) in front
   of it, and of the WebSocket ports. A HAProxy example is in the [deployment guide](docs/deployment.md#tls-reverse-proxy).
-* Change the default admin password, keep `id_ed25519` secret and back it up: changing it makes every client reject
+* Provision the administrator with a unique password. Keep `id_ed25519` secret and back it up: changing it makes every client reject
   your server.
 * Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
@@ -334,7 +231,7 @@ Check the SHA-256 sums published with each release before running a downloaded b
 
 ## Contributing
 
-[Developer manual](https://sctg-development.github.io/sctgdesk-server/) · [CONTRIBUTING.md](CONTRIBUTING.md) ·
+[Developer manual](docs/introduction.md) · [CONTRIBUTING.md](CONTRIBUTING.md) ·
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md). For general self-hosting questions, the
 [RustDesk documentation](https://rustdesk.com/docs/en/self-host/) also applies.
 

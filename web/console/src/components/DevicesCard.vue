@@ -2,171 +2,151 @@
 =========================================================
 * © 2024-2026 Ronan LE MEILLAT for SCTG Development
 =========================================================
-This website use:
-- Vite, Vue3, FontAwesome 6, TailwindCss 3
-- And many others
 -->
 <template>
-        <!-- ====== Table Section Start -->
-        <section class="bg-white dark:bg-dark">
-          <div class="container mx-auto">
-            <div v-if="webClientAvailable()" class="mb-4 flex justify-end">
-              <button type="button" @click="openWebClient()"
-                class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500">
-                {{ t('devices.openWebClient') }}
-              </button>
-            </div>
-            <div class="flex flex-wrap -mx-4">
-              <div class="w-full px-4">
-                <div class="max-w-full overflow-x-auto">
-                  <table class="w-full table-auto">
-                    <thead class="bg-slate-400">
-                      <tr class="text-center bg-primary">
-                        <th
-                          class="w-1/6 min-w-[160px] border-l border-transparent py-4 px-3 text-lg font-medium text-white lg:py-7 lg:px-4">
-                          {{ t('devices.id') }}
-                        </th>
-                        <th class="w-1/6 min-w-[160px] py-4 px-3 text-lg font-medium text-white lg:py-7 lg:px-4">
-                          {{ t('devices.status') }}
-                        </th>
-                        <th class="w-1/6 min-w-[160px] py-4 px-3 text-lg font-medium text-white lg:py-7 lg:px-4">
-                          {{ t('devices.username') }}
-                        </th>
-                        <th class="w-1/6 min-w-[160px] py-4 px-3 text-lg font-medium text-white lg:py-7 lg:px-4">
-                          {{ t('devices.os') }}
-                        </th>
-                        <th class="w-1/6 min-w-[160px] py-4 px-3 text-lg font-medium text-white lg:py-7 lg:px-4">
-                          {{ t('devices.ip') }}
-                        </th>
-                        <th
-                          class="w-1/6 min-w-[160px] border-r border-transparent py-4 px-3 text-lg font-medium text-white lg:py-7 lg:px-4">
-                          {{ t('devices.cpu') }}
-                        </th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="peer in peers" :key="peer.guid">
-                        <td
-                          class="text-dark border-b border-l border-[#E8E8E8] bg-[#F3F6FF] dark:bg-dark-3 dark:border-dark dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          <ClipboardButton>{{ peer.id }}</ClipboardButton>
-                        </td>
-                        <td
-                          class="text-dark border-b border-[#E8E8E8] bg-white dark:border-dark dark:bg-dark-2 dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          {{ peer.status }}<br/>{{ peer.last_online }}
-                        </td>
-                        <td
-                          class="text-dark border-b border-[#E8E8E8] bg-[#F3F6FF] dark:bg-dark-3 dark:border-dark dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          {{ peer.info.username }}
-                        </td>
-                        <td
-                          class="text-dark border-b border-[#E8E8E8] bg-white dark:border-dark dark:bg-dark-2 dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          {{ peer.info.os }}
-                        </td>
-                        <td
-                          class="text-dark border-b border-[#E8E8E8] bg-[#F3F6FF] dark:bg-dark-3 dark:border-dark dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          {{ peer.info.ip }}
-                        </td>
-                        <td
-                          class="text-dark border-b border-[#E8E8E8] bg-white dark:bg-dark-3 dark:border-dark dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          {{ peer.info.cpu }}
-                        </td>
-                        <td
-                          class="text-dark border-b border-r border-[#E8E8E8] bg-[#F3F6FF] dark:border-dark dark:bg-dark-2 dark:text-dark-7 py-5 px-2 text-center text-base font-medium">
-                          <!-- gap-2 keeps the connect and delete buttons from touching -->
-                          <div class="inline-flex flex-wrap items-center justify-center gap-2">
-                            <ConnectButtons :device-id="peer.id" :device-name="peer.info.hostname" />
-                            <button v-if="isAdmin" type="button" @click="toDelete = peer"
-                              class="inline-block px-4 py-1.5 border rounded-md border-red-600 text-red-600 hover:bg-red-600 hover:text-white font-medium">
-                              {{ t('devices.delete') }}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+  <section aria-labelledby="devices-title" class="space-y-4 bg-white text-gray-900">
+    <h2 id="devices-title" class="sr-only">{{ t('nav.devices') }}</h2>
+    <div class="flex flex-wrap items-end gap-3">
+      <label for="device-search" class="min-w-0 flex-1 basis-52 text-sm font-medium">
+        {{ t('devices.search') }}
+        <input id="device-search" v-model="search" type="search"
+          class="mt-1 block w-full rounded-md border-gray-300 bg-white text-gray-900"
+          :placeholder="t('devices.searchPlaceholder')" />
+      </label>
+      <button type="button" :disabled="loading || deleting" @click="loadPeers"
+        class="rounded-md border border-indigo-600 px-4 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">
+        {{ t('devices.refresh') }}
+      </button>
+      <button v-if="webClientAvailable()" type="button" @click="openWebClient()"
+        class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500">
+        {{ t('devices.openWebClient') }}
+      </button>
+    </div>
+
+    <div :aria-busy="loading">
+      <p v-if="loading" role="status" class="py-3 text-sm text-gray-700">{{ t('devices.loading') }}</p>
+      <p v-else-if="loadFailed" role="alert" class="py-3 text-sm text-red-700">
+        {{ t('devices.loadFailed') }}
+      </p>
+      <p v-else-if="visiblePeers.length === 0" role="status" class="py-3 text-sm text-gray-700">
+        {{ t(peers.length === 0 ? 'devices.empty' : 'devices.noMatches') }}
+      </p>
+      <div v-if="visiblePeers.length" class="overflow-x-auto rounded-md border border-gray-200"
+        tabindex="0" role="region" aria-labelledby="devices-title">
+        <table class="w-full whitespace-nowrap text-left text-sm">
+          <thead class="bg-slate-100 text-gray-900">
+            <tr>
+              <th v-for="column in columns" :key="column" scope="col" class="px-4 py-3 font-semibold">
+                {{ t(`devices.${column}`) }}
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-200 bg-white text-gray-900">
+            <tr v-for="peer in visiblePeers" :key="peer.guid">
+              <td class="px-4 py-3">
+                <div v-if="peer.info?.hostname" class="font-semibold">{{ peer.info.hostname }}</div>
+                <ClipboardButton>{{ peer.id }}</ClipboardButton>
+              </td>
+              <td class="px-4 py-3">
+                <div>{{ peer.status }}</div>
+                <div class="text-xs text-gray-600">{{ peer.last_online }}</div>
+              </td>
+              <td class="px-4 py-3">{{ peer.info?.username }}</td>
+              <td class="px-4 py-3">{{ peer.info?.os }}</td>
+              <td class="px-4 py-3">{{ peer.info?.ip }}</td>
+              <td class="px-4 py-3">{{ peer.info?.cpu }}</td>
+              <td class="px-4 py-3">
+                <div class="flex items-center gap-2">
+                  <ConnectButtons :device-id="peer.id" :device-name="peer.info?.hostname" />
+                  <button v-if="isAdmin" type="button" :disabled="loading || deleting" @click="toDelete = peer"
+                    class="rounded-md border border-red-600 px-3 py-1.5 font-medium text-red-700 hover:bg-red-600 hover:text-white disabled:opacity-50">
+                    {{ t('devices.delete') }}
+                  </button>
                 </div>
-              </div>
-            </div>
-          </div>
-        </section>
-        <!-- ====== Table Section End -->
-        <Modal v-if="toDelete" :title="t('devices.deleteTitle')" :okLabel="t('devices.delete')"
-          @modalOk="deletePeer()" @modalCancel="toDelete = null">
-          <p class="text-sm text-gray-700">{{ t('devices.confirmDelete', { device: toDelete.info?.hostname || toDelete.id, id: toDelete.id }) }}</p>
-        </Modal>
-        <p v-if="deleteMessage" role="status" class="mt-3 text-sm" :class="deleteFailed ? 'text-red-700' : 'text-green-700'">{{ deleteMessage }}</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <Modal v-if="toDelete" :title="t('devices.deleteTitle')" :okLabel="t('devices.delete')"
+      @modalOk="deletePeer" @modalCancel="toDelete = null">
+      <p class="text-sm text-gray-700">{{ t('devices.confirmDelete', { device: toDelete.info?.hostname || toDelete.id, id: toDelete.id }) }}</p>
+    </Modal>
+    <p v-if="deleteMessage" role="status" class="text-sm" :class="deleteFailed ? 'text-red-700' : 'text-green-700'">{{ deleteMessage }}</p>
+  </section>
 </template>
+
 <script setup lang="ts">
-import { Peer, PeerApi } from '@/api';
-import { useUserStore } from '@/stores/sctgDeskStore';
-import { computed, onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
-import ClipboardButton from './ClipboardButton.vue';
-import { t } from '@/i18n';
-import Modal from '@/components/Modal.vue';
-import { apiRequest } from '@/utilities/http';
-import ConnectButtons from '@/components/ConnectButtons.vue';
-import { openWebClient, webClientAvailable } from '@/utilities/webclient';
+import { Peer, PeerApi } from '@/api'
+import { useUserStore } from '@/stores/sctgDeskStore'
+import { computed, onMounted, ref } from 'vue'
+import { t } from '@/i18n'
+import ClipboardButton from '@/components/ClipboardButton.vue'
+import Modal from '@/components/Modal.vue'
+import ConnectButtons from '@/components/ConnectButtons.vue'
+import { apiRequest } from '@/utilities/http'
+import { openWebClient, webClientAvailable } from '@/utilities/webclient'
 
-const userStore = useUserStore();
-const router = useRouter();
+const userStore = useUserStore()
+const columns = ['id', 'status', 'username', 'os', 'ip', 'cpu', 'actions']
+const peers = ref<Peer[]>([])
+const search = ref('')
+const loading = ref(true)
+const loadFailed = ref(false)
+const isAdmin = computed(() => !!userStore.user?.admin)
+const toDelete = ref<Peer | null>(null)
+const deleting = ref(false)
+const deleteMessage = ref('')
+const deleteFailed = ref(false)
 
-const peers = ref([] as Peer[]);
-/** Deleting a device is for the administrators (the server refuses the others anyway). */
-const isAdmin = computed(() => !!userStore.user?.admin);
-/** The device waiting for the confirmation of its deletion. */
-const toDelete = ref<Peer | null>(null);
-const deleteMessage = ref('');
-const deleteFailed = ref(false);
-
-/**
- * Deletes the confirmed device on the server and removes it from the table. The device registers itself
- * again if it is still running, which the confirmation text says.
- */
-async function deletePeer(): Promise<void> {
-  const peer = toDelete.value;
-  toDelete.value = null;
-  if (!peer) {
-    return;
+const visiblePeers = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  if (!query) {
+    return peers.value
   }
+  return peers.value.filter((peer) =>
+    [peer.id, peer.status, peer.info?.hostname, peer.info?.username, peer.info?.os, peer.info?.ip]
+      .some((value) => String(value ?? '').toLowerCase().includes(query)),
+  )
+})
+
+async function loadPeers(): Promise<void> {
+  loading.value = true
+  loadFailed.value = false
   try {
-    await apiRequest('delete', `/api/peers/${encodeURIComponent(peer.id)}`);
-    peers.value = peers.value.filter((p) => p.id !== peer.id);
-    deleteFailed.value = false;
-    deleteMessage.value = t('devices.deleted', { id: peer.id });
-  } catch (error) {
-    console.error(error);
-    deleteFailed.value = true;
-    deleteMessage.value = t('devices.deleteFailed');
+    const response = await new PeerApi(userStore.api_configuration).peers()
+    if (response.data.msg !== 'success' || !Array.isArray(response.data.data)) {
+      throw new Error('Invalid devices response')
+    }
+    peers.value = response.data.data
+  } catch {
+    loadFailed.value = true
+  } finally {
+    loading.value = false
   }
 }
 
-onMounted(() => {
-  getPeers().then((data) => {
-    peers.value = data;
-  });
-});
-
-/**
- * Retrieves a list of peers from the PeerApi.
- *
- * @return {Promise<Peer[]>} A promise that resolves to an array of Peer objects.
- */
-function getPeers(): Promise<Peer[]> {
-  const peerApi = new PeerApi(userStore.api_configuration);
-  return new Promise<Peer[]>((resolve, reject) => {
-    peerApi.peers().then((response) => {
-      if (response.status == 200 && response.data.msg == "success") {
-        resolve(response.data.data);
-      }
-      else {
-        resolve([] as Peer[]);
-      }
-    }).catch((error) => {
-      console.error(error);
-      resolve([] as Peer[]);
-    });
-  });
+async function deletePeer(): Promise<void> {
+  const peer = toDelete.value
+  toDelete.value = null
+  if (!peer) {
+    return
+  }
+  deleting.value = true
+  try {
+    await apiRequest('delete', `/api/peers/${encodeURIComponent(peer.id)}`)
+    peers.value = peers.value.filter((p) => p.id !== peer.id)
+    deleteFailed.value = false
+    deleteMessage.value = t('devices.deleted', { id: peer.id })
+  } catch {
+    deleteFailed.value = true
+    deleteMessage.value = t('devices.deleteFailed')
+  } finally {
+    deleting.value = false
+  }
 }
+
+onMounted(loadPeers)
 </script>

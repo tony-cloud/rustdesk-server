@@ -566,15 +566,11 @@ pub struct OidcUserInfo {
 
 #[derive(Clone)]
 pub struct OidcState {
-    pub id: String,           // is id of the Rustdesk client
-    pub uuid: String,         // is uuid of the Rustdesk client
-    pub code: Option<String>, // is openid_code
-    pub auth_token: Option<String>,
-    pub redirect_url: Option<String>,
+    pub id: String,   // is id of the Rustdesk client
+    pub uuid: String, // is uuid of the Rustdesk client
     pub callback_url: Option<String>,
     pub provider: Option<Arc<dyn OAuthProvider>>,
-    pub name: Option<String>,
-    pub email: Option<String>,
+    pub identity: Option<Arc<oauth2::oauth_provider::OAuthResponse>>,
     /// The sign-in was started by the web console in redirect mode (see `OidcAuthRequest::console`).
     pub console: bool,
 }
@@ -583,13 +579,9 @@ impl Default for OidcState {
         OidcState {
             id: "".to_string(),
             uuid: "".to_string(),
-            code: None,
-            auth_token: None,
-            redirect_url: None,
             callback_url: None,
             provider: None,
-            name: None,
-            email: None,
+            identity: None,
             console: false,
         }
     }

@@ -36,8 +36,7 @@ export const useProfileStore = defineStore('profile', {
   },
   actions: {
     /**
-     * Loads the profile (and the web client address) after a login. Failures are logged and ignored: an old
-     * server without these endpoints must still give a working console.
+     * Loads the profile and web client address after login. Older servers may omit either endpoint.
      */
     async load(): Promise<void> {
       try {
@@ -47,8 +46,8 @@ export const useProfileStore = defineStore('profile', {
         if (isLocale(profile.language)) {
           setLocale(profile.language)
         }
-      } catch (error) {
-        console.warn('profile not available', error)
+      } catch {
+        this.avatar = null
       }
       try {
         const reply = (await apiRequest<{ url: string | null }>('get', '/api/webclient')).data

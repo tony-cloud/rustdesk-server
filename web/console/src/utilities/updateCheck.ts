@@ -7,8 +7,8 @@ that remembers that the administrator does not want to see the banner again.
 */
 
 /** The repository whose releases announce a new server version. */
-export const REPO_URL = 'https://github.com/sctg-development/sctgdesk-server'
-const LATEST_RELEASE_API = 'https://api.github.com/repos/sctg-development/sctgdesk-server/releases/latest'
+export const REPO_URL = 'https://github.com/tony-cloud/rustdesk-server'
+const LATEST_RELEASE_API = 'https://api.github.com/repos/tony-cloud/rustdesk-server/releases/latest'
 /** Name of the cookie set by "don't show again". */
 export const HIDE_COOKIE = 'sctgdesk_hide_update_banner'
 
@@ -60,7 +60,7 @@ export async function fetchLatestRelease(): Promise<LatestRelease | null> {
     const tag = String(data.tag_name ?? '')
     // only ever link to GitHub, whatever the answer contains
     const url = String(data.html_url ?? '')
-    return tag ? { version: tag.replace(/^sctg-v/, ''), url: url.startsWith(REPO_URL) ? url : `${REPO_URL}/releases` } : null
+    return tag ? { version: tag.replace(/^v/, ''), url: url.startsWith(`${REPO_URL}/releases/tag/`) ? url : `${REPO_URL}/releases` } : null
   } catch {
     return null
   }

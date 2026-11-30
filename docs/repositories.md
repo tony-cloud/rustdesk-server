@@ -1,4 +1,7 @@
-# Package repositories
+# Upstream package repositories
+
+Download fork packages from [tony-cloud/rustdesk-server releases](https://github.com/tony-cloud/rustdesk-server/releases).
+This page describes the SCTGDesk upstream repositories.
 
 The releases are also published as signed package repositories on GitHub Pages, next to this manual:
 

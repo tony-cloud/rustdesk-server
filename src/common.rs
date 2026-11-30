@@ -65,7 +65,7 @@ pub(crate) fn get_servers(s: &str, tag: &str) -> Vec<String> {
 #[allow(dead_code)]
 #[inline]
 fn arg_name(name: &str) -> String {
-    name.to_uppercase().replace('_', "-")
+    name.to_uppercase().replace('-', "_")
 }
 
 #[allow(dead_code)]
@@ -117,7 +117,10 @@ pub fn get_arg(name: &str) -> String {
 #[allow(dead_code)]
 #[inline]
 pub fn get_arg_or(name: &str, default: String) -> String {
-    std::env::var(arg_name(name)).unwrap_or(default)
+    let name = arg_name(name);
+    std::env::var(&name)
+        .or_else(|_| std::env::var(name.replace('_', "-")))
+        .unwrap_or(default)
 }
 
 #[allow(dead_code)]

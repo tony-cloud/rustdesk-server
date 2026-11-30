@@ -22,6 +22,12 @@
     "@sctg/openapi-snippet": "^0.15.0",
     "@sctg/rapidoc": "9.3.8-b"
   },
+  "overrides": {
+    "axios": "1.21.1",
+    "fast-xml-parser": "4.5.7",
+    "form-data": "4.0.6",
+    "qs": "6.16.1"
+  },
   "devDependencies": {
     "@babel/plugin-syntax-import-attributes": "^7.27.1",
     "@babel/preset-env": "^7.28.5",

@@ -1,7 +1,7 @@
 * Integrated server: [![Full server](https://github.com/sctg-development/sctgdesk-server/actions/workflows/multiarch-docker-hub.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/multiarch-docker-hub.yml)  
 * Standalone nightly build: [![Build and Deploy](https://github.com/sctg-development/sctgdesk-api-server/actions/workflows/build.yaml/badge.svg)](https://github.com/sctg-development/sctgdesk-api-server/actions/workflows/build.yaml)
 
-[**Download full server**](https://github.com/sctg-development/sctgdesk-server/releases)  
+[**Download full server**](https://github.com/tony-cloud/rustdesk-server/releases)
 [**API Documentation**](https://sctg-development.github.io/sctgdesk-api-server/)  
 
 ![](https://tokeisrv.sctg.eu.org/b1/github.com/sctg-development/sctgdesk-api-server?type=Rust,TypeScript,TSX,C&category=code)
@@ -55,12 +55,14 @@ The server use Rocket as the web framework. The server is designed to be modular
 
 ## Authentication
 
-The server includes basic support for authentication with a username and password. Passwords are stored in the database after being hashed with bcrypt. Additionally, similar to Rustdesk-server-pro, it supports authentication with third-party providers compatible with OAuth2. Currently, only Github and Dex (as a custom provider) are available. For adding a new provider you must implement the `OAuthProvider` and `OAuthProviderFactory` traits. You can look at the [github_provider.rs](https://github.com/sctg-development/sctgdesk-api-server/blob/main/libs/oauth2/src/github_provider.rs) and [dex_provider.rs](https://github.com/sctg-development/sctgdesk-api-server/blob/main/libs/oauth2/src/dex_provider.rs) files for examples.  
-The first time you launch the server it will create a default user with the username `admin` and the password `Hello,world!`. You can change the password after the first login on the webconsole.
+The server supports password sign-in with bcrypt hashes and third-party sign-in with GitHub, Dex and compatible
+OIDC providers. Provider implementations use the `OAuthProvider` trait. See the
+[GitHub provider](../api-oauth2/src/github_provider.rs) and [Dex provider](../api-oauth2/src/dex_provider.rs).
+Provision the initial `admin` with `RUSTDESK_ADMIN_PASSWORD_FILE` or `RUSTDESK_ADMIN_PASSWORD`. See the [deployment guide](../../docs/deployment.md#users-groups-and-the-console).
 
 ### Default admin user
 
-The default admin user is created with the username `admin` and the password `Hello,world!`. You can change the password after the first login on the webconsole.
+Sign in to the console as `admin` using the provisioned password.
 
 ## S3 url generation
 
@@ -113,30 +115,15 @@ Each time you modify the code, the server will automatically rebuild and reload 
 
 ## Standalone API server
 
-The server can be run as a standalone server. To run the server, execute the following command:
-
-In  development mode:
+By default the standalone API server listens on loopback:
 
 ```bash
-DATABASE_URL=sqlite://$(pwd)/db_v2.sqlite3 cargo run --release
+sctgdesk-api-server --address 127.0.0.1 --port 21114
 ```
 
-In production mode:
-
-```bash
-sctgdesk-api-server --help
-Runs the SCTGDesk API Server
-
-Usage: sctgdesk-api-server [OPTIONS]
-
-Options:
-      --address <ADDRESS>        Sets the address for the server [default: 127.0.0.1]
-      --port <PORT>              Sets the port for the server [default: 21114]
-      --log_level <LOG_LEVEL>    Sets the log level for the server [default: debug]
-      --secret_key <SECRET_KEY>  Sets the secret key for the server [default: wJq+s/xvwZjmMX3ev0p4gQTs9Ej5wt0brsk3ZGhoBTg=]
-  -h, --help                     Print help
-  -V, --version                  Print version
-```
+Set `RUSTDESK_ADMIN_PASSWORD_FILE` for the initial administrator.
+The server generates a random cookie signing key in `secret_key.txt` during first startup.
+Provide `ROCKET_SECRET_KEY` through the service environment to manage the signing key explicitly.
 
 ## Screenshots
 
@@ -211,7 +198,7 @@ set "DATABASE_URL=sqlite://%CD%/db_v2.sqlite3" && cargo build --release --target
 The server can be integrated with the Rustdesk-server you can easily integrate it by modifying the [main.rs](https://github.com/sctg-development/sctgdesk-server/blob/tcpserver-master-build/src/main.rs) file of the Rustdesk-server. :
 
 ```rust
-use sctgdesk_api_server::build_rocket;
+use sctgdesk_api_server::{build_rocket, rocket_secret_key};
 
 #[rocket::main]
 async fn start_rocket() -> ResultType<()> {
@@ -220,7 +207,7 @@ async fn start_rocket() -> ResultType<()> {
         .merge(("address", "0.0.0.0"))
         .merge(("port", port-2))
         .merge(("log_level", LogLevel::Debug))
-        .merge(("secret_key", "wJq+s/xvwZjmMX3ev0p4gQTs9Ej5wt0brsk3ZGhoBTg="))
+        .merge(("secret_key", rocket_secret_key()))
         .merge(("limits", Limits::new().limit("json", 2.mebibytes())));
     let _rocket = build_rocket(figment).await.ignite().await?.launch().await?;
     Ok(())
@@ -243,7 +230,8 @@ You can look at the [sctgdesk-server main.rs](https://github.com/sctg-developmen
 
 ### Integrated API server with Rustdesk-Server
 
-if you want a ready to use integrated server with Rustdesk-Server, you can use my own server [sctgdesk-server](https://github.com/sctg-development/sctgdesk-server). Binaries are available at [release page](https://github.com/sctg-development/sctgdesk-server/releases). Binaries are available for Linux Ubuntu 22.04LTS amd64 and arm64.
+Get the platform archive from the [server releases](https://github.com/tony-cloud/rustdesk-server/releases).
+The `hbbs` binary includes this API and the web console.
 
 ## Limitations
 
@@ -258,7 +246,7 @@ if you want a ready to use integrated server with Rustdesk-Server, you can use m
     curl -X POST "http://127.0.0.1:21114/api/login" \
                     -H "accept: application/json"\
                     -H "content-type: application/json" \
-                    -d '{"username":"admin","password":"Hello,world!","id":"string","uuid":"string"}' 
+                    -d '{"username":"admin","password":"your-provisioned-password","id":"string","uuid":"string"}'
         # Note the Bearen token in the response
     ```
 

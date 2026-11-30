@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the Affero General Public License
 // along with SCTGDesk. If not, see <https://www.gnu.org/licenses/agpl-3.0.html>.
-use crate::{state::ApiState, SessionId, UserId};
+use crate::{state::ApiState, UserId};
 use rocket::{
     http::Status,
     outcome::try_outcome,
@@ -31,8 +31,9 @@ use rocket_okapi::request::RequestHeaderInput;
 
 #[derive(Debug, Clone)]
 pub struct AuthenticatedUserInfo {
-    pub session_id: SessionId,
     pub user_id: UserId,
+    pub username: String,
+    pub admin: bool,
     pub access_token: Token,
 }
 
@@ -67,11 +68,7 @@ where
             .ok_or(Outcome::Forward(Status::Unauthorized)));
 
         let authenticated_user = AuthenticatedUser {
-            info: AuthenticatedUserInfo {
-                session_id: access_token_info.session_id,
-                user_id: access_token_info.user_id,
-                access_token,
-            },
+            info: access_token_info,
             _ph: PhantomData,
         };
 
@@ -87,28 +84,15 @@ where
     type Error = T::Error;
 
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
-        let state = try_outcome!(request.guard::<&State<ApiState>>().await);
         let user = try_outcome!(request.guard::<AuthenticatedUser<T>>().await);
-
-        state
-            .with_user_info(
-                &user.info.user_id,
-                |user_info| -> Outcome<Self, Self::Error> {
-                    if !user_info.admin {
-                        return Outcome::Forward(Status::Unauthorized);
-                    }
-
-                    let authenticated_admin = AuthenticatedAdmin {
-                        info: user.info.clone(),
-                        username: user_info.username.clone(),
-                        _ph: PhantomData,
-                    };
-
-                    Outcome::Success(authenticated_admin)
-                },
-            )
-            .await
-            .unwrap_or_else(|| Outcome::Forward(Status::Unauthorized))
+        if !user.info.admin {
+            return Outcome::Forward(Status::Unauthorized);
+        }
+        Outcome::Success(AuthenticatedAdmin {
+            username: user.info.username.clone(),
+            info: user.info,
+            _ph: PhantomData,
+        })
     }
 }
 

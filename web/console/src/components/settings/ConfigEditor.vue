@@ -226,8 +226,7 @@ async function load(): Promise<void> {
     // alone must not count as an "unsaved change" when the form is only opened
     original.value = mode.value === 'raw' ? data.content : toToml()
     loaded.value = true
-  } catch (error) {
-    console.error(error)
+  } catch {
     loadError.value = t('settings.loadFailed')
   }
 }
@@ -240,8 +239,7 @@ async function validate(): Promise<void> {
     const response = await apiRequest<Report>('post', `/api/settings/config/${props.kind}/validate`, { data: { content: content() } })
     report.value = response.data
     reportMessage.value = response.data.valid ? t('settings.valid') : t('settings.invalid')
-  } catch (error) {
-    console.error(error)
+  } catch {
     report.value = { valid: false, errors: [t('settings.saveFailed')], warnings: [] }
   } finally {
     busy.value = ''
@@ -258,8 +256,7 @@ async function check(): Promise<void> {
   try {
     const response = await apiRequest<{ checks: CheckItem[] }>('post', `/api/settings/config/${props.kind}/check`, { data: { content: content() } })
     checks.value = response.data.checks
-  } catch (error) {
-    console.error(error)
+  } catch {
     checks.value = [{ target: props.kind, level: 'error', message: t('settings.saveFailed') }]
   } finally {
     busy.value = ''
@@ -321,8 +318,7 @@ async function testSignIn(op: string): Promise<void> {
       }
     }
     signInMessage.value = t('settings.signInTimeout')
-  } catch (error) {
-    console.error(error)
+  } catch {
     signInMessage.value = t('settings.signInFailed')
   } finally {
     signInWindow?.close()
@@ -345,8 +341,7 @@ async function save(): Promise<void> {
       original.value = text
       exists.value = true
     }
-  } catch (error) {
-    console.error(error)
+  } catch {
     report.value = { valid: false, errors: [t('settings.saveFailed')], warnings: [] }
     reportMessage.value = ''
   } finally {

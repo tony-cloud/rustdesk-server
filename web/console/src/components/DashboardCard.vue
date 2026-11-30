@@ -7,20 +7,23 @@ This website use:
 - And many others
 -->
 <template>
-  <div>
-    <div class="flex">
-        <div class="w-1/3 rounded-3xl bg-white text-slate-600 shadow-xl mt-10 p-10">
-            <h2 class="text-center text-2xl font-bold leading-9 tracking-tight text-gray-500">{{ t('dashboard.os') }}</h2>
-            <canvas id="peersChart"></canvas>
+  <div class="min-w-0 space-y-6">
+    <div class="grid min-w-0 grid-cols-1 gap-6 md:grid-cols-2">
+      <section class="min-w-0 rounded-2xl bg-white p-4 text-slate-700 shadow-lg sm:p-6">
+        <h2 class="text-center text-xl font-semibold">{{ t('dashboard.os') }}</h2>
+        <div class="relative mt-4 h-64 w-full">
+          <canvas id="peersChart"></canvas>
         </div>
-        <div class="w-1/3 rounded-3xl bg-white text-slate-600 shadow-xl ml-10 mt-10 p-10">
-            <h2 class="text-center text-2xl font-bold leading-9 tracking-tight text-gray-500">{{ t('dashboard.cpus') }}</h2>
-            <canvas id="cpusChart"></canvas>
+      </section>
+      <section class="min-w-0 rounded-2xl bg-white p-4 text-slate-700 shadow-lg sm:p-6">
+        <h2 class="text-center text-xl font-semibold">{{ t('dashboard.cpus') }}</h2>
+        <div class="relative mt-4 h-64 w-full">
+          <canvas id="cpusChart"></canvas>
         </div>
+      </section>
     </div>
 
-    <!-- The ten devices seen most recently, each with a link that opens the web client on it -->
-    <div class="rounded-3xl bg-white text-slate-600 shadow-xl mt-10 p-10">
+    <div class="min-w-0 rounded-2xl bg-white p-4 text-slate-700 shadow-lg sm:p-6">
       <h2 class="text-center text-2xl font-bold leading-9 tracking-tight text-gray-500">{{ t('dashboard.recentTitle') }}</h2>
       <p v-if="recentPeers.length === 0" class="mt-4 text-center text-gray-500">{{ t('dashboard.recentEmpty') }}</p>
       <div v-else class="mt-4 max-w-full overflow-x-auto">
@@ -148,6 +151,7 @@ function createPeersChart(): void {
         const config = {
             type: 'pie',
             data: data,
+            options: { maintainAspectRatio: false },
         } as ChartConfiguration;
 
         let myChart = new Chart(
@@ -180,6 +184,7 @@ function createCpusChart(): void {
             type: 'polarArea',
             data: data,
             options: {
+                maintainAspectRatio: false,
                 plugins: {
                     legend: {
                         display: false

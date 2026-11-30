@@ -281,7 +281,11 @@ function duration(record: Connection): string {
 /** The matching connections (up to 1000) as a CSV file, for a report or an invoice. */
 async function exportCsv() {
   const response = await request('/api/audit/conn', 'get', filters(1, 1000));
-  const quote = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const quote = (value: unknown) => {
+    const text = String(value ?? '');
+    const safe = /^[\s\uFEFF]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(text) ? `'${text}` : text;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const h = (key: string) => t(`connections.csvHeaders.${key}`);
   const lines = [['started', 'ended', 'device', 'deviceId', 'controlledFrom', 'user', 'type', 'address', 'note']
     .map((key) => quote(h(key))).join(',')];

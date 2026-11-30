@@ -33,11 +33,11 @@ export default {
     dontShowAgain: 'Do not show again',
   },
   footer: {
-    github: 'Source code on GitHub',
-    line: '© 2024-{year} Ronan LE MEILLAT for SCTG Development - sctgdesk-api-server v{serverVersion} - latest client version: v{clientVersion}',
+    github: 'Server releases', clientReleases: 'Client downloads',
+    line: 'TcDesk Server v{serverVersion} · Client v{clientVersion} · Based on SCTGDesk Server',
   },
   login: {
-    title: 'SCTGDesk server v{version}',
+    title: 'TcDesk Server v{version}',
     username: 'Username', password: 'Password', signIn: 'Sign in', signInWith: 'Sign in with {provider}',
     wrongCredentials: 'Wrong username or password !', language: 'Language',
     oauthWaiting: 'Waiting for {provider}…',
@@ -49,7 +49,7 @@ export default {
     oauthCancelled: 'The sign-in window was closed.',
   },
   connect: {
-    webTitle: 'Connect to {device} with the web client', nativeTitle: 'Connect to {device} with the SCTGDesk client', webLabel: 'Web client', nativeLabel: 'SCTGDesk client',
+    webTitle: 'Connect to {device} with the web client', nativeTitle: 'Connect to {device} with the TcDesk client', webLabel: 'Web client', nativeLabel: 'TcDesk client',
   },
   dashboard: {
     os: 'Os', cpus: 'Cpus', others: 'Others',
@@ -59,7 +59,10 @@ export default {
   },
   devices: {
     deleteTitle: "Delete the device", confirmDelete: "Remove {device} ({id}) from the list of devices? The address books and the history of connections are kept, and the device appears again if it is still running.", deleted: "Device {id} deleted.", deleteFailed: "The device could not be deleted.",
-    id: 'Id', status: 'Status', username: 'Username', os: 'Os', ip: 'Ip', cpu: 'Cpu',
+    id: 'Device', status: 'Status', username: 'Username', os: 'OS', ip: 'IP address', cpu: 'CPU',
+    actions: 'Actions', search: 'Search devices', searchPlaceholder: 'Device name, ID, user, OS, or IP address',
+    refresh: 'Refresh devices', loading: 'Loading devices…', loadFailed: 'Devices could not be loaded. Try refreshing.',
+    empty: 'No devices are visible to this account.', noMatches: 'No devices match your search.',
     delete: 'Delete',
     openWebClient: 'Open the web client', noWebClient: 'No web client is configured on this server.',
     online: 'online', offline: 'offline',
@@ -136,9 +139,11 @@ export default {
     avatarInvalid: 'This file is not a supported picture.', avatarFailed: 'The avatar was not saved.',
     passwordTitle: 'Password', currentPassword: 'Current password', newPassword: 'New password',
     confirmPassword: 'Confirm the new password', passwordHelp: 'At least 8 characters.',
-    passwordChange: 'Change the password', passwordSaved: 'Password changed.',
+    passwordChange: 'Change password and sign out', passwordSaved: 'Password changed.',
     passwordMismatch: 'The two passwords are different.', passwordTooShort: 'The password must have at least 8 characters.',
     passwordWrong: 'The current password is wrong.', passwordFailed: 'The password was not changed.',
+    sessionsTitle: 'Sessions', sessionsHelp: 'End every signed-in session for your account, including this browser.',
+    signOutAll: 'Sign out all devices', signOutFailed: 'Sessions could not be ended. Try again.',
     languageTitle: 'Language', languageHelp: 'The language of the console. It is saved with your account.',
     languageSaved: 'Language saved.', languageFailed: 'The language could not be saved on the server (it still applies in this browser).',
   },

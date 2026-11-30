@@ -7,6 +7,8 @@ This website use:
 - And many others
 */
 
+export const tcDeskLogo = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/tcdesk.png`;
+
 /**
  * 
  * @param url absolute path of asset (must begin with @/assets/)

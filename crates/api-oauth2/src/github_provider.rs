@@ -21,7 +21,7 @@ use url::form_urlencoded;
 
 use crate::{
     errors::Oauth2Error,
-    oauth_provider::{OAuthProvider, OAuthProviderFactory, OAuthResponse},
+    oauth_provider::{OAuthProvider, OAuthResponse},
     Provider, ProviderConfig,
 };
 
@@ -89,9 +89,8 @@ pub struct Plan {
     pub private_repos: u64,
 }
 
-impl OAuthProviderFactory for GithubProvider {
-    fn new() -> Self {
-        let provider_config = Self::get_provider_config(Provider::Github);
+impl GithubProvider {
+    pub fn new(provider_config: ProviderConfig) -> Self {
         Self { provider_config }
     }
 }
@@ -168,23 +167,17 @@ impl OAuthProvider for GithubProvider {
                 .text()
                 .await
                 .map_err(|_| Oauth2Error::ExchangeCodeError)?;
-            log::debug!("User info:\n {}", user_info_text);
             let user_info: GithubUser = serde_json::from_str(&user_info_text).map_err(|e| {
                 log::debug!("Failed to deserialize Github user info\nGithub probably changed its json response\nYou may need to correct the struct GithubUser: {}", e);
                 Oauth2Error::ExchangeCodeError
             })?;
 
-            if true {
-                Ok(OAuthResponse {
-                    access_token: body.access_token,
-                    username: user_info.login,
-                    email: user_info
-                        .email
-                        .unwrap_or("tobefilled@world.com".to_string()),
-                })
-            } else {
-                Err(Oauth2Error::ExchangeCodeError)
-            }
+            Ok(OAuthResponse {
+                issuer: "https://github.com".to_owned(),
+                subject: user_info.id.to_string(),
+                username: user_info.login,
+                email: user_info.email.unwrap_or_default(),
+            })
         })
     }
 

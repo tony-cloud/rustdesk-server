@@ -20,8 +20,14 @@ use rocket_okapi::okapi::schemars::JsonSchema;
 const TOKEN_LENGTH: usize = 32;
 
 #[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
 pub struct Token([u8; TOKEN_LENGTH]);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Token([redacted])")
+    }
+}
 
 impl Token {
     pub fn new_random() -> Self {

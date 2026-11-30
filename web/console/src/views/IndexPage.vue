@@ -12,8 +12,9 @@ This website use:
       <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div class="flex h-16 items-center justify-between">
           <div class="flex items-center">
-            <div class="flex-shrink-0">
-              <img class="h-8 w-8" :src="$require('@/assets/sctg.svg')" alt="Your Company" />
+            <div class="flex shrink-0 items-center gap-2">
+              <img class="h-8 w-8" :src="tcDeskLogo" alt="" />
+              <span class="text-sm font-semibold text-white md:sr-only xl:not-sr-only">TcDesk Server</span>
             </div>
             <div class="hidden md:block">
               <div class="ml-10 flex items-baseline space-x-4">
@@ -125,7 +126,7 @@ This website use:
       </div>
     </header>
     <main>
-      <div v-if="isCurrentPage('dashboard')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
+      <div v-if="isCurrentPage('dashboard')" class="mx-auto min-w-0 max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
         <DashboardCard />
       </div>
       <div v-if="isCurrentPage('devices')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
@@ -150,7 +151,7 @@ This website use:
         <SettingsCard />
       </div>
       <div v-if="isCurrentPage('userSettings')" class="mx-auto max-w-3xl py-6 sm:px-6 lg:px-8">
-        <UserSettings />
+        <UserSettings @signed-out="finishLogout" />
       </div>
     </main>
     <MainFooter />
@@ -160,7 +161,7 @@ This website use:
 </template>
 
 <script setup lang="ts">
-import { $require } from '@/utilities/viteHelper.js'
+import { tcDeskLogo } from '@/utilities/viteHelper.js'
 import { Disclosure, DisclosureButton, DisclosurePanel, Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { Bars3Icon, BellIcon, BookOpenIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useRouter } from 'vue-router';
@@ -287,18 +288,20 @@ function logout(): void {
   const loginApi = new LoginApi(userStore.api_configuration);
   loginApi.logout({ id: userStore.user.name, uuid: "" }).then((response) => {
     if (response.status == 200) {
-      userStore.user = null;
-      userStore.api_configuration = null;
-      profileStore.reset();
-      router.push({ name: 'login' });
+      finishLogout();
     }
-  }).catch((error) => {
-    console.error(error);
+  }).catch(() => {
     alert(t('userMenu.unableToLogout'));
   });
 }
 
 
+
+function finishLogout(): void {
+  userStore.$reset();
+  profileStore.reset();
+  router.replace({ name: 'login' });
+}
 
 /**
  * A no-operation function that does nothing.

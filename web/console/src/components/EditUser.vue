@@ -142,12 +142,12 @@ function updateUser(): void {
     const userApi = new UserApi(userStore.api_configuration);
     userApi.userUpdate(user_request).then((response) => {
         if (response.status == 200 && response.data.msg == "success") {
-            console.log("User update successfully");
             closeModal();
-        }
-        else {
+        } else {
             alert(t('admin.users.updateFailed'));
         }
+    }).catch(() => {
+        alert(t('admin.users.updateFailed'));
     });
 }
 

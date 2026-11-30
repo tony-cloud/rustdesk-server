@@ -10,11 +10,11 @@ Endpoint = "https://compat.objectstorage.eu-london-1.oraclecloud.com"
 # The region of the S3 compatible storage
 Region = "eu-london-1"
 # The access key of the S3 compatible storage
-AccessKey = "c324ead11faa0d87337c07ddc4a1129fab76188d"
+AccessKey = "your-access-key"
 # The secret key of the S3 compatible storage
-SecretKey = "GJurV55f/LD36kjZFpchZMj/uvgTqxHyFkBchUUa8KA="
+SecretKey = "your-secret-key"
 # The bucket of the S3 compatible storage
-Bucket = "aezoz24elapn"
+Bucket = "your-bucket"
 # The path of the S3 compatible storage containing the Windows 64-bit version
 Windows64Key = "master/sctgdesk-releases/sctgdesk-1.2.6-x86_64.exe"
 # The path of the S3 compatible storage containing the Windows 32-bit version

@@ -28,6 +28,7 @@ use hbb_common::{
 
 const RENDEZVOUS_PORT: u16 = 21116;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
+const TEST_ADMIN_PASSWORD: &str = "e2e-admin-password";
 
 /// The ports are fixed: only one server at a time.
 static ONE_SERVER_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -61,6 +62,8 @@ impl Server {
             .current_dir(&dir)
             .env_remove("API_SERVER")
             .env_remove("DB_URL")
+            .env_remove("RUSTDESK_ADMIN_PASSWORD_FILE")
+            .env("RUSTDESK_ADMIN_PASSWORD", TEST_ADMIN_PASSWORD)
             .stdout(std::fs::File::create(dir.join("hbbs.log")).unwrap())
             .stderr(Stdio::null());
         for (k, v) in envs {
@@ -248,6 +251,8 @@ impl Server {
             .current_dir(&self.dir)
             .env_remove("API_SERVER")
             .env_remove("DB_URL")
+            .env_remove("RUSTDESK_ADMIN_PASSWORD_FILE")
+            .env_remove("RUSTDESK_ADMIN_PASSWORD")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -461,8 +466,8 @@ async fn a_connection_is_recorded_with_its_note() {
     let _lock = ONE_SERVER_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let server = Server::start(&[], &[]);
-    let admin = audit_login(&server, "admin", "Hello,world!");
+    let server = Server::start(&[], &[("RUST_LOG", "info"), ("LOG_FORMAT", "text")]);
+    let admin = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
     for user in ["alice", "bob"] {
         let body = format!(
             r#"{{"name":"{user}","password":"pw-{user}-123","confirm-password":"pw-{user}-123","email":"{user}@x.org","is_admin":false,"group_name":"Default"}}"#
@@ -631,6 +636,25 @@ async fn a_connection_is_recorded_with_its_note() {
     assert_eq!(history(&admin, "")["data"][0]["note"], "from the client");
 }
 
+#[test]
+fn account_sessions_can_be_revoked_together() {
+    let _lock = ONE_SERVER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut server = Server::start(&[], &[]);
+    let first = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
+    let second = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &first), 200);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &second), 200);
+    assert_eq!(server.http("POST", "/api/logout-all", None, "").0, 401);
+    assert_eq!(server.post_with_bearer("/api/logout-all", &first), 200);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &first), 401);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &second), 401);
+    server.restart(&[]);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &first), 401);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &second), 401);
+}
+
 /// A login of the API server still works after hbbs restarted, until the user logs out.
 #[test]
 fn a_session_survives_a_restart() {
@@ -638,9 +662,14 @@ fn a_session_survives_a_restart() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mut server = Server::start(&[], &[]);
-    // the first start creates the admin account (default password "Hello,world!")
-    let login = r#"{"username":"admin","password":"Hello,world!","id":"E2E","uuid":"ZTJl"}"#;
-    let (status, body) = server.http("POST", "/api/login", None, login);
+    let login = serde_json::json!({
+        "username": "admin",
+        "password": TEST_ADMIN_PASSWORD,
+        "id": "E2E",
+        "uuid": "ZTJl"
+    })
+    .to_string();
+    let (status, body) = server.http("POST", "/api/login", None, &login);
     assert_eq!(status, 200, "login: {body}");
     let token = body
         .split("\"access_token\":\"")
@@ -729,7 +758,7 @@ async fn a_user_only_gets_what_its_group_gives_access_to() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let server = Server::start(&[], &[]);
-    let admin = login(&server, "admin", "Hello,world!", "ADMIN");
+    let admin = login(&server, "admin", TEST_ADMIN_PASSWORD, "ADMIN");
     let post = |path: &str, token: &str, body: &str| server.http("POST", path, Some(token), body);
     let get = |path: &str, token: &str| server.http("GET", path, Some(token), "");
 
@@ -990,6 +1019,41 @@ async fn a_user_only_gets_what_its_group_gives_access_to() {
         "alice promoted herself: {again}"
     );
     assert_eq!(get("/api/user-list?current=1&pageSize=10", &alice).0, 401);
+
+    let user_group = || {
+        let (_, body) = get("/api/user-list?current=1&pageSize=50&name=alice", &admin);
+        json(&body)["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|user| user["guid"].as_str() == Some(alice_guid.as_str()))
+            .unwrap()["group_name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let move_user = |token: &str, group_name: &str| {
+        let body = serde_json::json!({"uuid": alice_guid, "group_name": group_name});
+        server
+            .http("PUT", "/api/user", Some(token), &body.to_string())
+            .0
+    };
+
+    assert_eq!(move_user(&alice, "grpC"), 200);
+    assert_eq!(
+        user_group(),
+        "grpA",
+        "users cannot move themselves to another group"
+    );
+    assert_eq!(move_user(&admin, "missing-group"), 400);
+    assert_eq!(user_group(), "grpA");
+    assert_eq!(server.post_with_bearer("/api/currentUser", &alice), 200);
+
+    assert_eq!(move_user(&admin, "grpC"), 200);
+    assert_eq!(user_group(), "grpC");
+    assert_eq!(server.post_with_bearer("/api/currentUser", &alice), 401);
+    let alice = login(&server, "alice", "pw-alice-123", "PEER_A");
+    assert_eq!(groups_of(&alice), ["grpC"]);
 }
 
 #[test]
@@ -1093,7 +1157,7 @@ async fn the_backup_is_refused_without_the_flag() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let server = Server::start(&[], &[]);
-    let admin = audit_login(&server, "admin", "Hello,world!");
+    let admin = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
     // an administrator, but the flag is not set: the endpoint does not exist
     assert_eq!(server.get_bytes("/api/backup", Some(&admin)).0, 404);
     // documented in the OpenAPI description whatever the flag is, with the 404 explained
@@ -1112,7 +1176,7 @@ async fn an_administrator_downloads_a_backup() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let server = Server::start(&["--allow-remote-backup"], &[]);
-    let admin = audit_login(&server, "admin", "Hello,world!");
+    let admin = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
     let body = r#"{"name":"alice","password":"pw-alice-123","confirm-password":"pw-alice-123","email":"alice@x.org","is_admin":false,"group_name":"Default"}"#;
     assert_eq!(server.http("POST", "/api/user", Some(&admin), body).0, 200);
     let alice = audit_login(&server, "alice", "pw-alice-123");
@@ -1152,7 +1216,7 @@ async fn only_an_administrator_deletes_a_device() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let server = Server::start(&[], &[]);
-    let admin = audit_login(&server, "admin", "Hello,world!");
+    let admin = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
     let body = r#"{"name":"alice","password":"pw-alice-123","confirm-password":"pw-alice-123","email":"alice@x.org","is_admin":false,"group_name":"Default"}"#;
     assert_eq!(server.http("POST", "/api/user", Some(&admin), body).0, 200);
     let alice = audit_login(&server, "alice", "pw-alice-123");
@@ -1211,26 +1275,60 @@ async fn the_embedded_assets_are_served_with_or_without_gzip() {
 
     for path in ["/js/sctgdesk-server.min.js", "/ui/index.html"] {
         // a client that accepts gzip gets the compressed bytes as they are
-        let (status, head, gz) = server.get_with_headers(path, "Accept-Encoding: gzip, deflate\r\n");
+        let (status, head, gz) =
+            server.get_with_headers(path, "Accept-Encoding: gzip, deflate\r\n");
         assert_eq!(status, 200, "{path}");
         assert!(has(&head, "content-encoding: gzip"), "{path}: {head}");
         assert!(has(&head, "vary: accept-encoding"), "{path}: {head}");
         assert_eq!(&gz[..2], &[0x1f, 0x8b], "{path} is not gzip");
         // one that does not (or refuses it) gets the same content, decompressed
-        for refusal in ["", "Accept-Encoding: identity\r\n", "Accept-Encoding: gzip;q=0\r\n"] {
+        for refusal in [
+            "",
+            "Accept-Encoding: identity\r\n",
+            "Accept-Encoding: gzip;q=0\r\n",
+        ] {
             let (status, head, plain) = server.get_with_headers(path, refusal);
             assert_eq!(status, 200, "{path} with [{refusal}]");
-            assert!(!has(&head, "content-encoding"), "{path} with [{refusal}]: {head}");
+            assert!(
+                !has(&head, "content-encoding"),
+                "{path} with [{refusal}]: {head}"
+            );
             assert_eq!(plain, decompress(&gz), "{path} with [{refusal}]");
         }
     }
     // the type is the one of the requested name, not of the stored .gz
     let (_, head, _) = server.get_with_headers("/js/sctgdesk-server.min.js", "");
-    assert!(has(&head, "content-type: text/javascript") || has(&head, "content-type: application/javascript"), "{head}");
-    // a path of the single-page application falls back to the index
-    let (status, head, _) = server.get_with_headers("/ui/some/page", "");
+    assert!(
+        has(&head, "content-type: text/javascript")
+            || has(&head, "content-type: application/javascript"),
+        "{head}"
+    );
+    assert!(has(&head, "cache-control: max-age=604800"), "{head}");
+
+    // The HTML entry point and client-side routes revalidate between releases.
+    let (status, head, html) = server.get_with_headers("/ui/some/page", "");
     assert_eq!(status, 200);
     assert!(has(&head, "content-type: text/html"), "{head}");
+    assert!(has(&head, "cache-control: no-cache"), "{head}");
+
+    // Release binaries embed Vite's fingerprinted entry script. Skip-web builds can embed a placeholder.
+    let html = std::str::from_utf8(&html).unwrap();
+    let entry = html
+        .split("src=\"")
+        .filter_map(|part| part.split('"').next())
+        .find(|path| path.starts_with("/ui/assets/") && path.ends_with(".js"));
+    if let Some(path) = entry {
+        let (status, head, _) = server.get_with_headers(path, "");
+        assert_eq!(status, 200);
+        assert!(has(&head, "cache-control: max-age=604800"), "{head}");
+    }
     // the source map is not embedded any more
-    assert_eq!(server.get_with_headers("/js/sctgdesk-server.min.js.map", "").0, 404);
+    assert_eq!(
+        server
+            .get_with_headers("/js/sctgdesk-server.min.js.map", "")
+            .0,
+        404
+    );
 }
+
+mod rendezvous_signaling;

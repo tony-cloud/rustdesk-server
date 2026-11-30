@@ -4,8 +4,7 @@
 =========================================================
 The "connect to this device" buttons, shared by the dashboard, the devices and the connections pages so that
 they all behave the same way:
-- the SCTGDesk logo opens the installed native client (a `rustdesk://<id>` link, handled by the operating system:
-  always offered, since the console cannot know whether the client is installed);
+- the native button opens the installed TcDesk client via its tcdesk:// link;
 - the globe opens the web client, and is only shown when the server has a valid WEB_CLIENT_URL.
 Icons only, with a tooltip and an accessible name: the buttons sit in table cells where a text would be too long.
 -->
@@ -13,7 +12,7 @@ Icons only, with a tooltip and an accessible name: the buttons sit in table cell
   <span class="inline-flex items-center gap-1.5 align-middle m-0.5">
     <a :href="nativeClientUrl(deviceId)" :title="nativeTitle" :aria-label="nativeTitle" data-test="connect-native"
       class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-300 bg-white hover:bg-gray-50">
-      <img :src="logo" alt="" class="h-5 w-5" />
+      <img :src="tcDeskLogo" alt="" class="h-5 w-5" />
     </a>
     <button v-if="webClientAvailable()" type="button" :title="webTitle" :aria-label="webTitle" data-test="connect-web"
       @click="openWebClient(deviceId)"
@@ -32,7 +31,7 @@ Icons only, with a tooltip and an accessible name: the buttons sit in table cell
 <script setup lang="ts">
 import { computed } from 'vue'
 import { t } from '@/i18n'
-import logo from '@/assets/sctg.svg'
+import { tcDeskLogo } from '@/utilities/viteHelper'
 import { nativeClientUrl, openWebClient, webClientAvailable } from '@/utilities/webclient'
 
 const props = defineProps<{

@@ -25,9 +25,8 @@ impl<'s> UserPasswordInfo<'s> {
         Self { password }
     }
 
-    pub fn check(&self, db_password_info: DatabaseUserPasswordInfo) -> bool {
-        let is_valid = verify(self.password, db_password_info.password.as_str()).unwrap();
-        is_valid
+    pub fn check(&self, db_password_info: &DatabaseUserPasswordInfo) -> bool {
+        verify(self.password, db_password_info.password.as_str()).unwrap_or(false)
     }
 
     pub fn check_with_string(&self, password_string: String) -> bool {

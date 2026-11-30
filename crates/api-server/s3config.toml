@@ -10,11 +10,11 @@ Endpoint = "https://compat.objectstorage.eu-london-1.oraclecloud.com"
 # The region of the S3 compatible storage
 Region = "eu-london-1"
 # The access key of the S3 compatible storage
-AccessKey = "c324ead11faa0d87337c07ddc4a1129fab76188d"
+AccessKey = "your-access-key"
 # The secret key of the S3 compatible storage
-SecretKey = "GJurV55f/LD36kjZFpchZMj/uvgTqxHyFkBchUUa8KA="
+SecretKey = "your-secret-key"
 # The bucket of the S3 compatible storage
-Bucket = "aezoz24elapn"
+Bucket = "your-bucket"
 # A key below is either the object itself (sctgdesk-1.2.6.dmg), or contains {version} to designate the newest
 # version found in the bucket (sctgdesk-{version}.dmg): nothing has to be edited at each release.
 # The bucket is listed at most every five minutes.

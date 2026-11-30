@@ -225,12 +225,18 @@ impl ApiState {
                 return Err(ProfileError::WrongPassword);
             }
         }
-        sqlx::query(r#"UPDATE "user" SET password = ? WHERE guid = ?"#)
-            .bind(UserPasswordInfo::hash_password(new))
-            .bind(user_id)
-            .execute(&mut *conn)
-            .await
-            .map_err(|_| ProfileError::Internal)?;
+        let changed = sqlx::query(
+            r#"UPDATE "user" SET password = ? WHERE guid = ? AND password = ? AND status = 1"#,
+        )
+        .bind(UserPasswordInfo::hash_password(new))
+        .bind(user_id)
+        .bind(stored)
+        .execute(&mut *conn)
+        .await
+        .map_err(|_| ProfileError::Internal)?;
+        if changed.rows_affected() == 0 {
+            return Err(ProfileError::WrongPassword);
+        }
         Ok(())
     }
 
@@ -387,14 +393,6 @@ mod tests {
     async fn audit_delete() {
         let (state, _) = state("audit").await;
         let mut conn = state.db.pool.acquire().await.unwrap();
-        // a fresh database only gets db.sql, not the migrations (see Database::init_db): create the table
-        // from its migration so the test does not depend on that
-        sqlx::raw_sql(include_str!(
-            "../../api-server/db_v2/migrations/20261110100000_conn_history.sql"
-        ))
-        .execute(&mut *conn)
-        .await
-        .unwrap();
         for i in 0..3u8 {
             sqlx::query("INSERT INTO conn_history (guid, device_id, conn_id, session_id, conn_type) VALUES (?, 'd', ?, ?, 0)")
                 .bind(vec![i; 16])

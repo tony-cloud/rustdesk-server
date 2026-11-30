@@ -1,33 +1,12 @@
 name: Linux packages (deb, rpm, OpenWrt apk)
 
-# Static musl binaries of hbbs, hbbr and rustdesk-utils for amd64, arm64 and armv7, packed as deb and rpm with nfpm
-# (packaging/), and as OpenWrt apk (packaging/openwrt/, one per OpenWrt architecture). Run by release.yml when a release is published, or by hand. Without `publish` it builds, packs and installs the packages in containers, and
-# publishes nothing; with `publish` it also uploads them to the GitHub release of the tag, created as a pre-release
-# when it does not exist yet. A release is a decision of the maintainer (docs/releases.md).
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag, sctg-v<version> as in Cargo.toml (for example sctg-v1.1.16-sctg.3)"
-        required: true
-        type: string
-      publish:
-        description: "Upload the packages to the pre-release of the tag"
-        required: false
-        default: false
-        type: boolean
-  # called by release.yml with the tag of the release and publish on
   workflow_call:
     inputs:
       tag:
-        description: "Release tag, sctg-v<version> as in Cargo.toml (for example sctg-v1.1.16-sctg.3)"
+        description: "Release tag matching the Cargo.toml version"
         required: true
         type: string
-      publish:
-        description: "Upload the packages to the pre-release of the tag"
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -38,6 +17,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTDESK_REQUIRE_WEB_BUILD: "1"
   NFPM_VERSION: "2.48.0"
   DATABASE_URL: sqlite://${{ github.workspace }}/db_v2.sqlite3
 
@@ -77,14 +57,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           submodules: recursive
+          persist-credentials: false
 
       - name: The tag matches the version of Cargo.toml
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "$TAG" in sctg-v*) ;; *) echo "::error::the tag must start with sctg-v"; exit 1;; esac
-          version="${TAG#sctg-v}"
+          case "$TAG" in v*) ;; *) echo "::error::the tag must start with v"; exit 1;; esac
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF" = "refs/tags/$TAG"
+          fi
+          version="${TAG#v}"
           cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           if [ "$version" != "$cargo_version" ]; then
             echo "::error::the tag says $version but Cargo.toml says $cargo_version: the binaries would report the wrong version"
@@ -107,7 +93,7 @@ jobs:
       # The web console and the API documentation are embedded in the binaries
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Install zig and cargo-zigbuild (cross-compilation)
         if: ${{ matrix.cross }}
@@ -175,14 +161,18 @@ jobs:
               nfpm package --config "packaging/nfpm-$p.yaml" --packager "$f" --target dist/
             done
           done
+          archive="rustdesk-server-v${VERSION}-linux-${{ matrix.arch }}.tar.gz"
           # OpenWrt: one apk per OpenWrt architecture. apk versions are numbers (and a few fixed suffixes), so
-          # 1.1.16-sctg.8 becomes 1.1.16.8, which also sorts after 1.1.16.7
-          export VERSION="$(echo "$VERSION" | sed 's/-sctg\././')"
+          # OpenWrt requires numeric version components.
+          # Continue the sequence from upstream SCTG release 11.
+          fork_release="${VERSION##*-tony.}"
+          export VERSION="${VERSION%-tony.*}.$((11 + fork_release))"
           for openwrt in ${{ matrix.openwrt_archs }}; do
             for p in hbbs hbbr utils; do
               NFPM_ARCH="$openwrt" nfpm package --config "packaging/openwrt/nfpm-$p.yaml" --packager apk --target dist/
             done
           done
+          tar -czf "dist/$archive" -C "$BIN_DIR" hbbs hbbr rustdesk-utils -C "$GITHUB_WORKSPACE" LICENSE
           cd dist && sha256sum * | tee "SHA256SUMS-${{ matrix.arch }}"
 
       # Install them on a Debian and a Fedora of the same architecture (no systemd in the containers: the maintainer
@@ -229,7 +219,6 @@ jobs:
 
       # Only to hand the packages to the publish job; deleted after a day
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.publish }}
         with:
           name: packages-${{ matrix.arch }}
           path: dist/*
@@ -255,14 +244,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           submodules: recursive
+          persist-credentials: false
 
       - name: The tag matches the version of Cargo.toml
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          case "$TAG" in sctg-v*) ;; *) echo "::error::the tag must start with sctg-v"; exit 1;; esac
-          version="${TAG#sctg-v}"
+          case "$TAG" in v*) ;; *) echo "::error::the tag must start with v"; exit 1;; esac
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF" = "refs/tags/$TAG"
+          fi
+          version="${TAG#v}"
           cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           if [ "$version" != "$cargo_version" ]; then
             echo "::error::the tag says $version but Cargo.toml says $cargo_version: the binaries would report the wrong version"
@@ -289,7 +284,7 @@ jobs:
       # The web console and the API documentation are embedded in the binaries
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Build
         run: packaging/openwrt/build-mips.sh ${{ matrix.arch }}
@@ -329,7 +324,9 @@ jobs:
         run: |
           mkdir dist
           # same version rule as for the other apk: 1.1.16-sctg.8 becomes 1.1.16.8
-          export VERSION="$(echo "$VERSION" | sed 's/-sctg\././')"
+          # Continue the sequence from upstream SCTG release 11.
+          fork_release="${VERSION##*-tony.}"
+          export VERSION="${VERSION%-tony.*}.$((11 + fork_release))"
           for openwrt in ${{ matrix.openwrt_archs }}; do
             for p in hbbs hbbr utils; do
               NFPM_ARCH="$openwrt" nfpm package --config "packaging/openwrt/nfpm-$p.yaml" --packager apk --target dist/
@@ -351,34 +348,8 @@ jobs:
           done
 
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.publish }}
         with:
           name: packages-${{ matrix.arch }}
           path: dist/*
           retention-days: 1
           if-no-files-found: error
-
-  publish:
-    name: Upload to the pre-release
-    needs: [packages, mips]
-    if: ${{ inputs.publish }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          pattern: packages-*
-          merge-multiple: true
-      - name: Create the pre-release if needed, then upload
-        run: |
-          ls -l dist
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$TAG" \
-              --notes "Pre-release. deb and rpm packages (amd64, arm64 and armv7) and OpenWrt apk packages (including MIPS) of hbbs, hbbr and rustdesk-utils, built from static musl binaries. SHA-256 sums in SHA256SUMS-*."
-          fi
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*

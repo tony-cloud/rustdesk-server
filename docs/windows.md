@@ -6,25 +6,17 @@ with `sc.exe`, there is no installer to run.
 
 ## Install the programs
 
-With winget (the package keeps the three programs on the `PATH`; `--scope machine` puts them where a service can reach
-them):
-
-```powershell
-winget install SCTG.SCTGDeskServer --scope machine
-```
-
-Or unzip `sctgdesk-server-<version>-windows-x86_64.zip` (or `-aarch64`) from the
-[releases](https://github.com/sctg-development/sctgdesk-server/releases) to a folder such as
+Unpack the Windows archive for your architecture from the
+[server releases](https://github.com/tony-cloud/rustdesk-server/releases) into a folder such as
 `C:\Program Files\SCTGDesk`.
 
 ## Create the services
 
-In an **administrator** PowerShell. Replace the paths if you unzipped the archive yourself; `Get-Command` finds the
-winget ones.
+Open an administrator PowerShell. Use the path where you unpacked the archive.
 
 ```powershell
-$hbbs = (Get-Command hbbs).Source
-$hbbr = (Get-Command hbbr).Source
+$hbbs = 'C:\Program Files\SCTGDesk\hbbs.exe'
+$hbbr = 'C:\Program Files\SCTGDesk\hbbr.exe'
 
 # note the space after "binPath=" and after "start=": sc.exe requires it
 sc.exe create SCTGDeskHbbr binPath= "`"$hbbr`" --windows-service" start= auto DisplayName= "SCTGDesk relay server (hbbr)"

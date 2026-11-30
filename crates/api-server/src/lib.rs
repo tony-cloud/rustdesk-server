@@ -17,6 +17,8 @@ mod api;
 mod backup;
 mod extended_json;
 mod extended_request;
+mod secret_key;
+mod switch_grant;
 
 use std::collections::HashMap;
 use std::env;
@@ -28,7 +30,6 @@ use api::{ActionResponse, UnauthorizedError};
 use extended_json::ExtendedJson;
 use extended_request::ExtendedRequest;
 use oauth2::oauth_provider::OAuthProvider;
-use oauth2::oauth_provider::OAuthProviderFactory;
 use rocket::fairing::{Fairing, Info, Kind};
 use rocket::form::validate::Len;
 use rocket::http::{ContentType, Header, Status};
@@ -36,8 +37,6 @@ use rocket::response::{Redirect, Responder};
 use rocket::{async_trait, delete, options, put, routes, uri};
 use rocket::{Request, Response};
 
-use s3software::extract_version;
-use s3software::get_software_download_page;
 use s3software::{get_latest_signed_release_url, get_s3_config_file};
 
 use state::{self};
@@ -74,6 +73,8 @@ use base64::prelude::{Engine as _, BASE64_STANDARD};
 use rocket::{
     self, figment::Figment, get, post, response::status, serde::json::Json, Build, Rocket, State,
 };
+pub use secret_key::rocket_secret_key;
+pub use state::switch_grant::redeem_switch_grant;
 pub use state::{ApiState, UserPasswordInfo};
 use utils::{
     include_png_as_base64, unwrap_or_return, uuid_into_guid, AbTagRenameRequest, AddUserRequest,
@@ -93,25 +94,55 @@ use uuid::Uuid;
 
 use include_dir::{include_dir, Dir};
 
-pub struct CORS;
+struct BrowserCors {
+    allowed_origins: Vec<String>,
+}
+
+impl BrowserCors {
+    fn configured() -> Self {
+        let additional_origins = env::var("API_CORS_ALLOWED_ORIGINS").unwrap_or_default();
+        let mut allowed_origins: Vec<String> = additional_origins
+            .split(',')
+            .filter_map(|value| trusted_browser_url(value.trim()))
+            .filter(|url| url.path() == "/" && url.query().is_none() && url.fragment().is_none())
+            .map(|url| url.origin().ascii_serialization())
+            .collect();
+        if let Some(url) = configured_web_client().and_then(|value| web_client_location(&value)) {
+            allowed_origins.push(url.origin().ascii_serialization());
+        }
+        Self { allowed_origins }
+    }
+}
 
 #[rocket::async_trait]
-impl Fairing for CORS {
+impl Fairing for BrowserCors {
     fn info(&self) -> Info {
         Info {
-            name: "Add CORS headers to responses",
+            name: "Allow configured browser origins",
             kind: Kind::Response,
         }
     }
 
-    async fn on_response<'r>(&self, _request: &'r Request<'_>, response: &mut Response<'r>) {
-        response.set_header(Header::new("Access-Control-Allow-Origin", "*"));
+    async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
+        response.adjoin_header(Header::new("Vary", "Origin"));
+        let Some(origin) = request.headers().get_one("Origin") else {
+            return;
+        };
+        if !self.allowed_origins.iter().any(|allowed| allowed == origin) {
+            return;
+        }
+        response.set_header(Header::new(
+            "Access-Control-Allow-Origin",
+            origin.to_owned(),
+        ));
         response.set_header(Header::new(
             "Access-Control-Allow-Methods",
             "POST, GET, PUT, DELETE, OPTIONS",
         ));
-        response.set_header(Header::new("Access-Control-Allow-Headers", "*"));
-        response.set_header(Header::new("Access-Control-Allow-Credentials", "true"));
+        response.set_header(Header::new(
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type",
+        ));
     }
 }
 
@@ -122,11 +153,18 @@ async fn options(_path: PathBuf) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+pub fn database_path() -> PathBuf {
+    env::var_os("DB_URL")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("db_v2.sqlite3"))
+}
+
 pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
-    let state = ApiState::new_with_db("db_v2.sqlite3").await;
+    let state = ApiState::new_with_db(database_path()).await;
 
     let rocket = rocket::custom(figment)
-        .attach(CORS)
+        .attach(BrowserCors::configured())
         .mount(
             "/",
             openapi_get_routes![
@@ -154,6 +192,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
                 current_user,
                 audit,
                 logout,
+                logout_all,
                 heartbeat,
                 sysinfo,
                 groups,
@@ -213,15 +252,16 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
             favicon,
             webconsole_vue,
             openapi_snippet,
+            switch_grant::register,
         ])
         .mount(
             "/api/doc/",
             make_rapidoc(&RapiDocConfig {
-                title: Some("SCTGDesk API Doc".to_owned()),
+                title: Some("TcDesk Server API".to_owned()),
                 custom_html: Some(include_str!("../../../web/rapidoc/index.html").to_owned()),
                 slots: SlotsConfig{
-                    logo: Some(include_png_as_base64!("../assets/logo.png")),
-                    footer: Some(r#"© 2024 <a style="color: #ffffff; text-decoration: none;" href='https://sctg.eu.org/'>SCTG</a>. All rights reserved. <a style="color: #ffffff; text-decoration: none;" href="https://github.com/sctg-development/sctgdesk-server">sctgdesk-server <svg style="height:1.25em" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3 .3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5 .3-6.2 2.3zm44.2-1.7c-2.9 .7-4.9 2.6-4.6 4.9 .3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3 .7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3 .3 2.9 2.3 3.9 1.6 1 3.6 .7 4.3-.7 .7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3 .7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3 .7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></a>"#.to_owned()),
+                    logo: Some(include_png_as_base64!("../../../web/console/public/tcdesk.png")),
+                    footer: Some(r#"<a href="https://github.com/tony-cloud/rustdesk-server/releases">TcDesk Server releases</a> · Based on SCTGDesk Server"#.to_owned()),
                     ..Default::default()
                 },
                 general: GeneralConfig {
@@ -285,7 +325,6 @@ async fn login(
         access_token,
     };
 
-    log::debug!("login: {:?}", request);
     state
         .record_device_login(&request.username, &request.id)
         .await;
@@ -397,7 +436,6 @@ async fn ab_get_handler(
     state.check_maintenance().await;
 
     // Debug log the reply
-    log::debug!("ab get reply: {:?}", Json(&reply));
 
     // Return the reply as JSON
     Ok(Json(reply))
@@ -411,11 +449,7 @@ async fn ab(
     user: AuthenticatedUser,
     request: Json<AbRequest>,
 ) -> Result<(), status::Unauthorized<()>> {
-    log::debug!("ab: {:?}", request);
-
     let ab = request.data.clone();
-
-    log::debug!("new ab: {:?}", &ab);
 
     let ab = AddressBook {
         ab,
@@ -873,37 +907,35 @@ async fn user_password_put(
 #[openapi(tag = "webconsole")]
 #[get("/api/webclient", format = "application/json")]
 async fn webclient() -> Json<WebClientResponse> {
-    let url = env::var("WEB_CLIENT_URL")
-        .ok()
-        .map(|u| u.trim().to_string())
-        .filter(|u| is_valid_web_client_url(u));
-    Json(WebClientResponse { url })
+    Json(WebClientResponse {
+        url: configured_web_client(),
+    })
 }
 
-/// Tells whether `WEB_CLIENT_URL` can be handed to the console.
-///
-/// The console opens this address in the browser and appends the session token to it, so anything but an
-/// `http(s)` URL with a host is refused: a `javascript:` URL would run in the console's origin, and a
-/// malformed value would only give a broken button. The placeholders (`{id}`, `{token}`, `{user}`) are
-/// replaced by a neutral word first because `{` and `}` are not valid in the host part of a URL.
-///
-/// # Parameters
-/// * `value` - the trimmed value of the environment variable.
-///
-/// # Returns
-/// `true` when the value is an `http` or `https` URL with a non-empty host.
-fn is_valid_web_client_url(value: &str) -> bool {
-    let probe = value
-        .replace("{id}", "id")
-        .replace("{token}", "token")
-        .replace("{user}", "user");
-    match url::Url::parse(&probe) {
-        Ok(parsed) => {
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.host_str().is_some_and(|h| !h.is_empty())
-        }
-        Err(_) => false,
+fn configured_web_client() -> Option<String> {
+    let value = env::var("WEB_CLIENT_URL").ok()?.trim().to_owned();
+    web_client_location(&value)?;
+    Some(value)
+}
+
+fn web_client_location(value: &str) -> Option<url::Url> {
+    if value.contains("{token}") || value.contains("{user}") {
+        return None;
     }
+    trusted_browser_url(&value.replace("{id}", "id"))
+}
+
+fn trusted_browser_url(value: &str) -> Option<url::Url> {
+    let url = url::Url::parse(value).ok()?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let loopback = match url.host()? {
+        url::Host::Domain(host) => host == "localhost",
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    (url.scheme() == "https" || (url.scheme() == "http" && loopback)).then_some(url)
 }
 
 /// # Set the note of a connection
@@ -984,6 +1016,22 @@ async fn logout(
     state.check_maintenance().await;
 
     Ok(Json(reply))
+}
+
+/// Revokes every session belonging to the authenticated account, including this one.
+#[openapi(tag = "login")]
+#[post("/api/logout-all")]
+async fn logout_all(
+    state: &State<ApiState>,
+    user: AuthenticatedUser,
+) -> Result<Json<LogoutReply>, status::Custom<()>> {
+    state
+        .user_logout_all(&user.info)
+        .await
+        .ok_or(status::Custom(Status::InternalServerError, ()))?;
+    Ok(Json(LogoutReply {
+        data: String::new(),
+    }))
 }
 
 /// # Heartbeat
@@ -1507,9 +1555,7 @@ async fn oidc_auth(
     state: &State<ApiState>,
     request: ExtendedJson<OidcAuthRequest>,
 ) -> Json<OidcAuthUrl> {
-    log::debug!("oidc_auth: {:?}", request);
     let headers = request.headers();
-    log::debug!("headers: {:?}", headers);
     let request = request.data;
 
     let uuid_code = Uuid::new_v4().to_string();
@@ -1520,8 +1566,6 @@ async fn oidc_auth(
             code: "UUID_ERROR".to_string(),
         });
     }
-    let uuid_decoded = uuid_decoded.unwrap();
-    let uuid_client = String::from_utf8(uuid_decoded).unwrap();
     let callback_url = format!("{}/api/oidc/callback", get_host(headers.clone()));
     let providers_config = state
         .get_oauth2_config(oauth2::get_providers_config_file().as_str())
@@ -1546,16 +1590,21 @@ async fn oidc_auth(
     let provider_config = provider_config.unwrap();
     let provider_trait_object: Arc<dyn OAuthProvider> = {
         match provider_config.provider {
-            oauth2::Provider::Github => Arc::new(oauth2::github_provider::GithubProvider::new()),
-            oauth2::Provider::Gitlab => todo!(),
-            oauth2::Provider::Google => todo!(),
-            oauth2::Provider::Apple => todo!(),
-            oauth2::Provider::Okta => todo!(),
-            oauth2::Provider::Facebook => todo!(),
-            oauth2::Provider::Azure => todo!(),
-            oauth2::Provider::Auth0 => todo!(),
-            oauth2::Provider::Dex => Arc::new(oauth2::dex_provider::DexProvider::new()),
-            oauth2::Provider::Oauth2 => Arc::new(oauth2::oauth2_provider::Oauth2Provider::new()),
+            oauth2::Provider::Github => Arc::new(oauth2::github_provider::GithubProvider::new(
+                provider_config.clone(),
+            )),
+            oauth2::Provider::Dex => Arc::new(oauth2::dex_provider::DexProvider::new(
+                provider_config.clone(),
+            )),
+            oauth2::Provider::Oauth2 => Arc::new(oauth2::oauth2_provider::Oauth2Provider::new(
+                provider_config.clone(),
+            )),
+            _ => {
+                return Json(OidcAuthUrl {
+                    url: String::new(),
+                    code: String::new(),
+                })
+            }
         }
     };
 
@@ -1566,19 +1615,14 @@ async fn oidc_auth(
             uuid_code.clone(),
             OidcState {
                 id: request.id.clone(),
-                uuid: uuid_client,
-                code: None,
-                auth_token: None,
-                redirect_url: Some(redirect_url.clone()),
+                uuid: request.uuid,
                 callback_url: Some(callback_url),
                 provider: Some(provider_trait_object),
-                name: None,
-                email: None,
+                identity: None,
                 console: request.console,
             },
         )
         .await;
-    log::debug!("uuid_code: {:?}", uuid_code);
 
     Json(OidcAuthUrl {
         url: redirect_url.clone(),
@@ -1676,9 +1720,7 @@ async fn oidc_state(
     id: &str,
     uuid: &str,
 ) -> Json<Option<OidcResponse>> {
-    log::debug!("oidc_state: {:?} {:?} {:?}", code, id, uuid);
-
-    let res = state.oidc_check_session(code.to_string()).await;
+    let res = state.oidc_check_session(code, id, uuid).await;
 
     if res.is_none() {
         return Json(None);
@@ -2388,36 +2430,39 @@ async fn user_update(
     state: &State<ApiState>,
     user: AuthenticatedUser,
     request: Json<UpdateUserRequest>,
-) -> Result<Json<UsersResponse>, status::Unauthorized<()>> {
-    log::debug!("update_user");
+) -> Result<Json<UsersResponse>, status::Custom<()>> {
     state.check_maintenance().await;
-    let mut guid = uuid_into_guid(request.0.uuid.as_str());
-    if guid.is_none() {
-        guid = Some(user.info.user_id.clone());
-    }
-
-    let guid = guid.unwrap();
+    let mut update = request.0;
+    let guid = if update.uuid.is_empty() {
+        user.info.user_id.clone()
+    } else {
+        uuid_into_guid(&update.uuid).ok_or(status::Custom(Status::BadRequest, ()))?
+    };
     let is_admin = state
         .is_current_user_admin(&user.info)
         .await
-        .unwrap_or(false);
+        .ok_or(status::Custom(Status::Unauthorized, ()))?;
 
-    if !is_admin && user.info.user_id != guid {
-        return Err(status::Unauthorized::<()>(()));
+    if !is_admin {
+        if guid != user.info.user_id {
+            return Err(status::Custom(Status::Unauthorized, ()));
+        }
+        if update.password.is_some() || update.confirm_password.is_some() {
+            return Err(status::Custom(Status::Forbidden, ()));
+        }
+        update.is_admin = None;
+        update.status = None;
+        update.group_name = None;
     }
-    let response = UsersResponse {
+    state
+        .user_update(guid, update)
+        .await
+        .ok_or(status::Custom(Status::BadRequest, ()))?;
+    Ok(Json(UsersResponse {
         msg: "success".to_string(),
         total: 1,
         data: "[{}]".to_string(),
-    };
-    let mut user_update = request.0;
-    if !is_admin {
-        // a user changes its own profile and password, not its rights or its status
-        user_update.is_admin = None;
-        user_update.status = None;
-    }
-    state.user_update(guid, user_update).await;
-    Ok(Json(response))
+    }))
 }
 
 /// # Add OIDC Provider
@@ -2558,24 +2603,19 @@ async fn device_group_accessible(
 ///
 /// # Usage
 ///
-/// * it needs a valid S3 configuration file defined with the `S3CONFIG_FILE` environment variable
+/// * by default the link opens the GitHub client release
+/// * to serve signed links from your own bucket, set `S3CONFIG_FILE` to the config path
 /// * a key of this file that contains `{version}` designates the newest version found in the bucket,
 ///   for example `master/sctgdesk-releases/sctgdesk-{version}-x86_64.exe`; a key without it is the
 ///   object itself. `ListBucket` is needed to list an Oracle Cloud bucket (see `docs/api.md`)
 ///
 /// <pre>
 /// [s3config]<br>
-/// Page = "https://github.com/rustdesk/rustdesk/releases/latest"<br>
-/// Endpoint = "https://compat.objectstorage.eu-london-1.oraclecloud.com"<br>
-/// Region = "eu-london-1"<br>
-/// AccessKey = "c324ead11faa0d87337c07ddc4a1129fab76188d"<br>
-/// SecretKey = "GJurV55f/LD36kjZFpchZMj/uvgTqxHyFkBchUUa8KA="<br>
-/// Bucket = "aezoz24elapn"<br>
-/// Windows64Key = "master/sctgdesk-releases/sctgdesk-1.2.4-x86_64.exe"<br>
-/// Windows32Key = "master/sctgdesk-releases/sctgdesk-1.2.4-i686.exe"<br>
-/// OSXKey = "master/sctgdesk-releases/sctgdesk-1.2.4.dmg"<br>
-/// OSXArm64Key = "master/sctgdesk-releases/sctgdesk-1.2.4.dmg"<br>
-/// IOSKey = "master/sctgdesk-releases/sctgdesk-1.2.4.ipa"<br>
+/// Endpoint = "https://s3.example.org"<br>
+/// Region = "example-region"<br>
+/// AccessKey = "your-access-key"<br>
+/// SecretKey = "your-secret-key"<br>
+/// Bucket = "your-bucket"<br>
 /// </pre>
 ///
 #[openapi(tag = "software")]
@@ -2586,8 +2626,19 @@ async fn device_group_accessible(
 async fn software(key: &str) -> Result<Json<SoftwareResponse>, status::NotFound<()>> {
     log::debug!("software");
     Ok(Json(SoftwareResponse {
-        url: signed_client_url(key).await?,
+        url: client_download_url(key).await?,
     }))
+}
+
+async fn client_download_url(key: &str) -> Result<String, status::NotFound<()>> {
+    if !matches!(key, "osx" | "osx-arm64" | "w64" | "w32" | "ios") {
+        return Err(status::NotFound(()));
+    }
+    // A deployment can still opt in to its own private artifact storage.
+    if env::var_os("S3CONFIG_FILE").is_some_and(|path| std::path::Path::new(&path).is_file()) {
+        return signed_client_url(key).await;
+    }
+    Ok(CLIENT_DOWNLOAD_PAGE.to_owned())
 }
 
 /// Signed download link of the newest client of a platform (`w64`, `w32`, `osx`, `osx-arm64`, `ios`).
@@ -2625,8 +2676,12 @@ async fn signed_client_url(key: &str) -> Result<String, status::NotFound<()>> {
 #[get("/api/software/download/<key>")]
 async fn software_download_client(key: &str) -> Result<Redirect, status::NotFound<()>> {
     log::debug!("software_download_client");
-    Ok(Redirect::temporary(signed_client_url(key).await?))
+    Ok(Redirect::temporary(client_download_url(key).await?))
 }
+
+const CLIENT_RELEASE_VERSION: &str = "1.5.3";
+const CLIENT_RELEASES: &str = "https://github.com/tony-cloud/rustdesk/releases";
+const CLIENT_DOWNLOAD_PAGE: &str = "https://github.com/tony-cloud/rustdesk/releases/latest";
 
 /// # Retrieve the server version
 ///
@@ -2640,52 +2695,23 @@ async fn software_download_client(key: &str) -> Result<Redirect, status::NotFoun
 #[get("/api/software/version/server", format = "application/json")]
 async fn software_version() -> Json<SoftwareVersionResponse> {
     log::debug!("software_version");
-    let version = env::var("MAIN_PKG_VERSION").unwrap();
+    let version =
+        env::var("MAIN_PKG_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
     let response = SoftwareVersionResponse {
         server: Some(version),
-        client: Some(extract_version().await.unwrap_or("0.0.0".to_string())),
+        client: Some(CLIENT_RELEASE_VERSION.to_owned()),
     };
     Json(response)
 }
 
-/// # Retrieve the client version
-///
-/// This function is an API endpoint that retrieves the version of the client.
-/// It copies the GitHub method of retrieving the latest release version.
-/// It is tagged with "software" for OpenAPI documentation.
-///
-/// It can be used by replacing the check_software_update() from the client.
-/// You can find the client code at rustdesk/src/common.rs
-/// ## Returns
-///
-/// Returns in the location header the URL of the latest release.
-/// something like https://api-server/api/releases/tag/1.2.6
-///
-/// ## Example
-///
-/// It is easy to modify the client code to use this API endpoint.
-/// this is how we can modify the client code to use this API endpoint.
-///
-/// <pre>
-///     // see <a href='https://github.com/sctg-development/sctgdesk/blob/481d3516fef1daa145d8044594187cb11959f8be/src/common.rs#L953L972'>Sample modification on github</a><br>
-///     let url=format!("{}/api/software/releases/latest",get_api_server("".to_owned(), "".to_owned())).to_owned();<br>
-///     log::info!("URL for checking software updates: {}", url);<br>
-/// </pre>
+/// Redirects older clients to the API resource for the companion client version.
 #[openapi(tag = "software")]
 #[get("/api/software/releases/latest")]
 async fn software_releases_latest(request: ExtendedRequest) -> Redirect {
-    log::debug!("software_releases_latest");
-    let headers = request.headers;
-    let host = get_host(headers);
-    let version = extract_version()
-        .await
-        .map_err(|e| status::NotFound(Box::new(e)));
-    if version.is_err() {
-        return Redirect::to(format!("{}/api/software/releases/tag/0.0.0", host));
-    }
-    let version = version.unwrap();
-    let url = format!("{}/api/software/releases/tag/{}", host, version);
-    Redirect::to(url)
+    let host = get_host(request.headers);
+    Redirect::to(format!(
+        "{host}/api/software/releases/tag/{CLIENT_RELEASE_VERSION}"
+    ))
 }
 
 /// # Check for a newer client (RustDesk protocol)
@@ -2699,15 +2725,9 @@ async fn software_releases_latest(request: ExtendedRequest) -> Redirect {
 /// `client/` points at this endpoint instead (see the client patches).
 #[openapi(tag = "software")]
 #[post("/api/software/version/latest", format = "json", data = "<_body>")]
-async fn software_version_latest(
-    request: ExtendedRequest,
-    _body: Json<serde_json::Value>,
-) -> Json<SoftwareResponse> {
-    log::debug!("software_version_latest");
-    let host = get_host(request.headers);
-    let version = extract_version().await.unwrap_or("0.0.0".to_string());
+async fn software_version_latest(_body: Json<serde_json::Value>) -> Json<SoftwareResponse> {
     Json(SoftwareResponse {
-        url: format!("{}/api/software/releases/tag/{}", host, version),
+        url: format!("{CLIENT_RELEASES}/tag/v{CLIENT_RELEASE_VERSION}"),
     })
 }
 
@@ -2738,15 +2758,12 @@ async fn software_releases_tag(
 /// # Redirect to the software download page
 ///
 /// This function is an API endpoint that redirects to the software download page.
-/// You must set the `Page` key in the `s3config` of the S3 configuration file.
+/// Opens the published client releases from tony-cloud/rustdesk.
 ///
 #[openapi(tag = "software")]
 #[get("/api/software/download")]
 async fn software_download() -> Redirect {
-    let url = get_software_download_page()
-        .await
-        .unwrap_or("https://github.com/sctg-development/sctgdesk".to_string());
-    Redirect::to(url)
+    Redirect::to(CLIENT_DOWNLOAD_PAGE)
 }
 /// # List the rules
 ///
@@ -3056,12 +3073,17 @@ impl StaticFileResponse {
 #[async_trait]
 impl<'r> Responder<'r, 'r> for StaticFileResponse {
     fn respond_to(self, _: &'r Request<'_>) -> rocket::response::Result<'static> {
+        let cache_control = if self.content_type == ContentType::HTML {
+            "no-cache"
+        } else {
+            "max-age=604800"
+        };
         let mut response = Response::build();
         response
             .header(self.content_type)
             .header(Header {
                 name: "Cache-Control".into(),
-                value: "max-age=604800".into(), // 1 week
+                value: cache_control.into(),
             })
             // the same address answers differently according to Accept-Encoding: caches must know
             .header(Header {
@@ -3087,7 +3109,7 @@ async fn openapi_snippet(gzip: AcceptsGzip) -> Option<StaticFileResponse> {
 
 #[get("/favicon.ico")]
 async fn favicon() -> Redirect {
-    Redirect::to(uri!("/ui/favicon.ico"))
+    Redirect::to(uri!("/ui/tcdesk.png"))
 }
 
 /// Retrieves a static file from the webconsole/dist directory
@@ -3251,19 +3273,86 @@ async fn readyz(state: &State<ApiState>) -> status::Custom<&'static str> {
 mod settings_tests {
     use super::*;
 
-    /// Only `http(s)` URLs with a host reach the console; placeholders are accepted.
     #[test]
     fn web_client_url_validation() {
-        assert!(is_valid_web_client_url("https://web.example.org/"));
-        assert!(is_valid_web_client_url("http://localhost:8080/index.html"));
-        assert!(is_valid_web_client_url(
-            "https://x.org/#id={id}&t={token}&u={user}"
-        ));
-        assert!(!is_valid_web_client_url("javascript:alert(1)"));
-        assert!(!is_valid_web_client_url("rustdesk://abc"));
-        assert!(!is_valid_web_client_url("not a url"));
-        assert!(!is_valid_web_client_url("https://"));
-        assert!(!is_valid_web_client_url(""));
+        for url in [
+            "https://web.example.org/",
+            "http://localhost:8080/index.html",
+            "http://127.0.0.1:8080/index.html",
+            "http://[::1]:8080/index.html",
+            "https://x.org/connect?id={id}",
+        ] {
+            assert!(web_client_location(url).is_some(), "{url}");
+        }
+        for url in [
+            "http://web.example.org/",
+            "http://localhost.example.org/",
+            "https://x.org/#t={token}",
+            "https://x.org/?t={token}",
+            "https://x.org/{token}/",
+            "https://x.org/#u={user}",
+            "https://user:secret@x.org/",
+            "javascript:alert(1)",
+            "tcdesk://abc",
+            "not a url",
+            "https://",
+            "",
+        ] {
+            assert!(web_client_location(url).is_none(), "{url}");
+        }
+    }
+
+    #[rocket::async_test]
+    async fn cors_is_limited_to_configured_origins() {
+        use rocket::local::asynchronous::Client;
+
+        let allowed = "https://web.example.org";
+        let app = rocket::build()
+            .attach(BrowserCors {
+                allowed_origins: vec![allowed.to_owned()],
+            })
+            .mount("/", routes![options, livez]);
+        let client = Client::untracked(app).await.unwrap();
+        let response = client
+            .options("/api/login")
+            .header(Header::new("Origin", allowed))
+            .header(Header::new("Access-Control-Request-Method", "POST"))
+            .header(Header::new(
+                "Access-Control-Request-Headers",
+                "authorization,content-type",
+            ))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(
+            response.headers().get_one("Access-Control-Allow-Origin"),
+            Some(allowed)
+        );
+        assert_eq!(
+            response.headers().get_one("Access-Control-Allow-Headers"),
+            Some("Authorization, Content-Type")
+        );
+        assert!(response
+            .headers()
+            .get_one("Access-Control-Allow-Credentials")
+            .is_none());
+
+        let response = client
+            .get("/livez")
+            .header(Header::new("Origin", "https://elsewhere.example.org"))
+            .dispatch()
+            .await;
+        assert!(response
+            .headers()
+            .get_one("Access-Control-Allow-Origin")
+            .is_none());
+
+        let response = client.get("/livez").dispatch().await;
+        assert_eq!(response.status(), Status::Ok);
+        assert!(response
+            .headers()
+            .get_one("Access-Control-Allow-Origin")
+            .is_none());
     }
 
     /// Saving keeps the previous content in `.bak`, replaces the file and leaves no temporary file.

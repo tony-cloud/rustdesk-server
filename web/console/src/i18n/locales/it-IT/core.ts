@@ -32,12 +32,9 @@ export default {
     available: 'SCTGDesk server {latest} è disponibile (stai usando {current}). Clicca per vedere la versione su GitHub.',
     dontShowAgain: 'Non mostrare più',
   },
-  footer: {
-    github: 'Codice sorgente su GitHub',
-    line: '© 2024-{year} Ronan LE MEILLAT for SCTG Development - sctgdesk-api-server v{serverVersion} - ultima versione del client: v{clientVersion}',
-  },
+  footer: { github: 'Versioni del server', clientReleases: 'Download del client' },
   login: {
-    title: 'Server SCTGDesk v{version}',
+    title: 'Server TcDesk v{version}',
     username: 'Nome utente', password: 'Password', signIn: 'Accedi', signInWith: 'Accedi con {provider}',
     wrongCredentials: 'Nome utente o password errati!', language: 'Lingua',
     oauthWaiting: 'In attesa di {provider}…',
@@ -49,7 +46,7 @@ export default {
     oauthCancelled: 'La finestra di accesso è stata chiusa.',
   },
   connect: {
-    webTitle: 'Connetti a {device} con il client web', nativeTitle: 'Connetti a {device} con il client SCTGDesk', webLabel: 'Client web', nativeLabel: 'Client SCTGDesk',
+    webTitle: 'Connetti a {device} con il client web', nativeTitle: 'Connetti a {device} con il client TcDesk', webLabel: 'Client web', nativeLabel: 'Client TcDesk',
   },
   dashboard: {
     os: 'Sistemi', cpus: 'Processori', others: 'Altri',

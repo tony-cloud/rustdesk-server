@@ -11,44 +11,10 @@ use rocket::{
 
 use std::thread;
 mod json_log;
-use sctgdesk_api_server::build_rocket;
+use sctgdesk_api_server::{build_rocket, rocket_secret_key};
 
 const RMEM: usize = 0;
 const API_PORT: i32 = 21114;
-
-/// The Rocket `secret_key` (signs the private cookies): `ROCKET_SECRET_KEY` when set,
-/// else `secret_key.txt` next to the database, created with a random key on first start.
-/// It used to be one constant in the source, the same on every deployment.
-fn get_or_create_secret_key() -> String {
-    use base64::prelude::{Engine as _, BASE64_STANDARD};
-    use hbb_common::rand::RngCore;
-    if let Ok(key) = std::env::var("ROCKET_SECRET_KEY") {
-        if !key.is_empty() {
-            return key;
-        }
-    }
-    let path = "secret_key.txt";
-    if let Ok(key) = std::fs::read_to_string(path) {
-        let key = key.trim().to_string();
-        if !key.is_empty() {
-            return key;
-        }
-    }
-    let mut bytes = [0u8; 64];
-    hbb_common::rand::thread_rng().fill_bytes(&mut bytes);
-    let key = BASE64_STANDARD.encode(bytes);
-    match std::fs::write(path, &key) {
-        Ok(()) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-            }
-        }
-        Err(e) => hbb_common::log::error!("cannot persist {path}: {e}; the key changes at every start"),
-    }
-    key
-}
 
 fn get_rocket_log_level() -> LogLevel {
     let log_level_env = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
@@ -59,24 +25,19 @@ fn get_rocket_log_level() -> LogLevel {
         "info" => return LogLevel::Normal,
         "debug" => return LogLevel::Debug,
         "trace" => return LogLevel::Debug,
-        _ => return LogLevel::Off
-        
+        _ => return LogLevel::Off,
     }
 }
-#[rocket::main]
-async fn start_rocket() -> ResultType<()> {
-    let port = get_arg_or("api-port", API_PORT.to_string()).parse::<i32>()?;
-    // --logged-in-only validates tokens against this server; follow --api-port, a reverse proxy
-    // in front of the API usually speaks TLS and cannot be reached in clear text.
-    if std::env::var("API_SERVER").map_or(true, |v| v.is_empty()) {
-        std::env::set_var("API_SERVER", format!("http://127.0.0.1:{port}"));
-    }
+async fn start_rocket(port: i32) -> ResultType<()> {
     let figment = rocket::Config::figment()
         .merge(("address", "0.0.0.0"))
         .merge(("port", port))
         .merge(("log_level", get_rocket_log_level()))
-        .merge(("secret_key", get_or_create_secret_key()))
-        .merge(("ident",  format!("SCTGDeskServer/{}", env!("CARGO_PKG_VERSION"))))
+        .merge(("secret_key", rocket_secret_key()))
+        .merge((
+            "ident",
+            format!("SCTGDeskServer/{}", env!("CARGO_PKG_VERSION")),
+        ))
         .merge(("limits", Limits::new().limit("json", 2.mebibytes())));
     let _rocket = build_rocket(figment).await.ignite().await?.launch().await;
     Ok(())
@@ -117,8 +78,17 @@ fn run_server() -> ResultType<()> {
     // a service has no console: its log goes to files (rotated) in the data directory
     let logger = match hbbs::windows_service::log_dir() {
         Some(dir) => logger
-            .log_to_file(FileSpec::default().directory(dir).basename("hbbs").suppress_timestamp())
-            .rotate(Criterion::Size(10_000_000), Naming::Numbers, Cleanup::KeepLogFiles(5))
+            .log_to_file(
+                FileSpec::default()
+                    .directory(dir)
+                    .basename("hbbs")
+                    .suppress_timestamp(),
+            )
+            .rotate(
+                Criterion::Size(10_000_000),
+                Naming::Numbers,
+                Cleanup::KeepLogFiles(5),
+            )
             .append(),
         None => logger.log_to_stdout(),
     };
@@ -147,19 +117,36 @@ fn run_server() -> ResultType<()> {
     if port < 3 {
         bail!("Invalid port");
     }
+    let api_port = get_arg_or("api-port", API_PORT.to_string()).parse::<i32>()?;
+    if std::env::var("API_SERVER").map_or(true, |value| value.is_empty()) {
+        std::env::set_var("API_SERVER", format!("http://127.0.0.1:{api_port}"));
+    }
     let rmem = get_arg("rmem").parse::<usize>().unwrap_or(RMEM);
     let serial: i32 = get_arg("serial").parse().unwrap_or(0);
 
+    // Keep the API, rendezvous and grant validation on the same database.
+    let db_path = sctgdesk_api_server::database_path();
+    #[cfg(all(windows, not(debug_assertions)))]
+    let db_path = if std::env::var_os("DB_URL").is_none() && !db_path.exists() {
+        hbb_common::config::Config::icon_path()
+            .parent()
+            .map(|parent| parent.join(&db_path))
+            .filter(|legacy_path| legacy_path.is_file())
+            .unwrap_or(db_path)
+    } else {
+        db_path
+    };
+    std::env::set_var("DB_URL", &db_path);
     std::env::set_var("MAIN_PKG_VERSION", env!("CARGO_PKG_VERSION"));
-    let handle = thread::spawn(|| {
+    let handle = thread::spawn(move || {
         let rt = rocket::tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            let _ = sctgdesk_api_server::ApiState::new_with_db("db_v2.sqlite3").await;
+            let _ = sctgdesk_api_server::ApiState::new_with_db(&db_path).await;
         });
     });
     handle.join().unwrap();
-    let rocket_thread = thread::spawn(|| {
-        let _ = start_rocket();
+    let rocket_thread = thread::spawn(move || {
+        let _ = rocket::async_main(start_rocket(api_port));
     });
 
     RendezvousServer::start(port, serial, &get_arg_or("key", "-".to_owned()), rmem)?;

@@ -101,6 +101,23 @@ impl Database {
         .await?)
     }
 
+    pub async fn redeem_switch_grant(
+        &self,
+        id: &str,
+        code: &str,
+        source: &str,
+        allow_first_use: bool,
+    ) -> ResultType<bool> {
+        Ok(sctgdesk_api_server::redeem_switch_grant(
+            self.pool.get().await?.deref_mut(),
+            id,
+            code,
+            source,
+            allow_first_use,
+        )
+        .await?)
+    }
+
     pub async fn insert_peer(
         &self,
         id: &str,

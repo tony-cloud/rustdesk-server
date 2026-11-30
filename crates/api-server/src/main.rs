@@ -18,7 +18,7 @@ use rocket::{
     config::LogLevel,
     data::{Limits, ToByteUnit},
 };
-use sctgdesk_api_server::build_rocket;
+use sctgdesk_api_server::{build_rocket, rocket_secret_key};
 
 #[rocket::main]
 async fn main() -> Result<(), rocket::Error> {
@@ -48,15 +48,14 @@ async fn main() -> Result<(), rocket::Error> {
                 .value_name("LOG_LEVEL")
                 .help("Sets the log level for the server")
                 .to_owned()
-                .default_value("debug"),
+                .default_value("normal"),
         )
         .arg(
             Arg::new("secret_key")
                 .long("secret_key")
                 .value_name("SECRET_KEY")
                 .help("Sets the secret key for the server")
-                .to_owned()
-                .default_value("wJq+s/xvwZjmMX3ev0p4gQTs9Ej5wt0brsk3ZGhoBTg="),
+                .to_owned(),
         )
         .get_matches();
 
@@ -73,9 +72,12 @@ async fn main() -> Result<(), rocket::Error> {
         "critical" => LogLevel::Critical,
         "normal" => LogLevel::Normal,
         "debug" => LogLevel::Debug,
-        _ => LogLevel::Debug,
+        _ => LogLevel::Normal,
     };
-    let secret_key = matches.get_one::<String>("secret_key").unwrap();
+    let secret_key = matches
+        .get_one::<String>("secret_key")
+        .cloned()
+        .unwrap_or_else(rocket_secret_key);
 
     // Configure Rocket
     let figment = rocket::Config::figment()
@@ -89,7 +91,6 @@ async fn main() -> Result<(), rocket::Error> {
         ))
         .merge(("limits", Limits::new().limit("json", 2.mebibytes())));
 
-    // Launch Rocket
     let _rocket = build_rocket(figment).await.ignite().await?.launch().await?;
 
     // End of API Server start

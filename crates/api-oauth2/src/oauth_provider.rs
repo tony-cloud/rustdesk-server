@@ -13,35 +13,16 @@
 //
 // You should have received a copy of the Affero General Public License
 // along with SCTGDesk. If not, see <https://www.gnu.org/licenses/agpl-3.0.html>.
-use crate::{
-    errors::Oauth2Error, get_providers_config_file, get_providers_config_from_file, Claims,
-    Provider, ProviderConfig,
-};
+use crate::{errors::Oauth2Error, Provider};
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
+use serde::Deserialize;
 use std::{future::Future, pin::Pin};
 
 pub struct OAuthResponse {
-    pub access_token: String,
+    pub issuer: String,
+    pub subject: String,
     pub username: String,
     pub email: String,
-}
-pub trait OAuthProviderFactory {
-    fn new() -> Self;
-    /// Get the provider config for the given provider name
-    ///
-    /// # Arguments
-    /// * `provider_name` - The name of the provider
-    ///
-    /// # Returns
-    /// The provider config
-    fn get_provider_config(tprovider: Provider) -> ProviderConfig {
-        let provider_config = get_providers_config_from_file(get_providers_config_file().as_str());
-        provider_config
-            .iter()
-            .find(|&provider| provider.provider == tprovider)
-            .expect("Provider not found")
-            .clone()
-    }
 }
 
 pub trait OAuthProvider: Send + Sync {
@@ -64,32 +45,37 @@ pub trait OAuthProvider: Send + Sync {
     fn get_provider_type(&self) -> Provider;
 }
 
-/// Decode the Oauth id token
-/// # Arguments
-/// * `id_token` - The jwt id token
-///
-/// # Returns
-/// the username and email
-pub fn decode_oauth_id_token(id_token: &str) -> Result<(String, String), Oauth2Error> {
-    let parts: Vec<&str> = id_token.split('.').collect();
+/// Extract identity claims from the ID token returned by the configured token endpoint.
+pub fn decode_oauth_id_token(
+    id_token: &str,
+    token_endpoint: &str,
+) -> Result<OAuthResponse, Oauth2Error> {
+    #[derive(Deserialize)]
+    struct Claims {
+        iss: String,
+        sub: String,
+        name: String,
+        #[serde(default)]
+        email: String,
+    }
+
+    let encoded = id_token
+        .split('.')
+        .nth(1)
+        .ok_or(Oauth2Error::DecodeIdTokenError)?;
     let claims = BASE64_URL_SAFE_NO_PAD
-        .decode(parts[1])
+        .decode(encoded)
         .map_err(|_| Oauth2Error::DecodeIdTokenError)?;
     let claims: Claims =
         serde_json::from_slice(&claims).map_err(|_| Oauth2Error::DecodeIdTokenError)?;
-    Ok((claims.name, claims.email))
-}
-
-/// Decode the standard Oauth2 id token
-pub fn decode_oauth2_id_token(id_token: &str) -> Result<(String, String), Oauth2Error> {
-    let parts: Vec<&str> = id_token.split('.').collect();
-    let claims = BASE64_URL_SAFE_NO_PAD
-        .decode(parts[1])
-        .map_err(|_| Oauth2Error::DecodeIdTokenError)?;
-    let claims: serde_json::Value =
-        serde_json::from_slice(&claims).map_err(|_| Oauth2Error::DecodeIdTokenError)?;
-    Ok((
-        claims["name"].as_str().unwrap().to_string(),
-        claims["email"].as_str().unwrap().to_string(),
-    ))
+    if claims.iss.is_empty() || claims.sub.is_empty() || claims.name.trim().is_empty() {
+        return Err(Oauth2Error::DecodeIdTokenError);
+    }
+    Ok(OAuthResponse {
+        // A different configured endpoint cannot claim identities issued by this endpoint.
+        issuer: format!("{token_endpoint}\n{}", claims.iss),
+        subject: claims.sub,
+        username: claims.name,
+        email: claims.email,
+    })
 }

@@ -9,7 +9,7 @@ This website use:
 <template>
     <div class="flex min-h-full flex-1 flex-col justify-center px-6 py-12 lg:px-8">
         <div class="sm:mx-auto sm:w-full sm:max-w-sm">
-            <img class="mx-auto h-10 w-auto" :src="$require('@/assets/sctg.svg')" alt="Your Company" />
+            <img class="mx-auto h-14 w-14" :src="tcDeskLogo" alt="" />
             <h2 class="mt-10 text-center text-2xl font-bold leading-9 tracking-tight text-gray-900">{{ t('login.title', { version: serverVersion }) }}</h2>
         </div>
 
@@ -75,7 +75,7 @@ This website use:
     </div>
 </template>
 <script setup lang="ts">
-import { $require, generateUUIDBase64Encoded } from '@/utilities/viteHelper.js'
+import { tcDeskLogo, generateUUIDBase64Encoded } from '@/utilities/viteHelper.js'
 import { useUserStore } from '@/stores/sctgDeskStore';
 import { useRouter } from 'vue-router';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
@@ -119,26 +119,20 @@ const oauthproviders = ref([] as OauthProvider[]);
  */
 function handleLogin(e: SubmitEvent): void {
     e.preventDefault();
-    const configuration = new Configuration({
-        // Workaround for development environment
-        basePath: basePath,
-        username: name.value,
-        password: password.value
-    });
+    const configuration = new Configuration({ basePath });
     const loginApi = new LoginApi(configuration);
     loginApi.login({ username: name.value, password: password.value, id: "", uuid: "" }).then((response) => {
         if (response.status == 200) {
             const data = response.data;
+            password.value = '';
             userStore.user = data.user;
             userStore.api_configuration = configuration;
             userStore.api_configuration.accessToken = data.access_token as any;
             useProfileStore().load().finally(() => router.push({ name: 'index' }));
         } else {
-            console.log(response.data);
             setLoginResult(t('login.wrongCredentials'));
         }
-    }).catch((error) => {
-        console.log(error);
+    }).catch(() => {
         setLoginResult(t('login.wrongCredentials'));
     });
 
@@ -270,11 +264,7 @@ async function oidcAuth_step1(provider: OauthProvider): Promise<void> {
     const popupOpened = openOauthWindow("about:blank") !== null;
     oauthPending.value = providerName;
     userStore.oidc_provider = providerName;
-    const configuration = new Configuration({
-        basePath: basePath,
-        username: name.value,
-        password: password.value
-    });
+    const configuration = new Configuration({ basePath });
     const loginApi = new LoginApi(configuration);
     const oidcAuthRequest = {
         deviceInfo: {
@@ -316,8 +306,7 @@ async function oidcAuth_step1(provider: OauthProvider): Promise<void> {
         if (!oauthCancelled) {
             oauthError.value = t('login.oauthTimeout');
         }
-    } catch (error) {
-        console.log(error);
+    } catch {
         oauthError.value = t('login.oauthFailed', { provider: providerName });
     }
     cancelOauth();
@@ -329,33 +318,26 @@ async function oidcAuth_step1(provider: OauthProvider): Promise<void> {
  * @return {Promise<boolean>} A promise that resolves to true if the authentication is successful,
  *                           or false otherwise.
  */
-function oidcAuth_step2(): Promise<boolean> {
-    const configuration = new Configuration({
-        basePath: basePath,
-        username: name.value,
-        password: password.value
-    });
+async function oidcAuth_step2(): Promise<boolean> {
+    const configuration = new Configuration({ basePath });
     const loginApi = new LoginApi(configuration);
-    return new Promise((resolve, reject) => {
-        loginApi.oidcState(userStore.oidc_code, userStore.id, userStore.uuid_base64).then((response) => {
-            console.log(response);
-            if (response.data.access_token !== undefined) {
-                userStore.user = {
-                    name: response.data.user.name,
-                    admin: response.data.user.is_admin,
-                    email: response.data.user.email,
-                };
-                userStore.api_configuration = configuration;
-                userStore.api_configuration.accessToken = response.data.access_token;
-                resolve(true);
-            } else {
-                resolve(false);
-            }
-        }).catch((error) => {
-            console.log(error);
-            resolve(false);
-        });
-    });
+    try {
+        const { data } = await loginApi.oidcState(userStore.oidc_code, userStore.id, userStore.uuid_base64);
+        if (!data?.access_token || oauthCancelled) {
+            return false;
+        }
+        configuration.accessToken = data.access_token;
+        userStore.user = {
+            name: data.user.name,
+            admin: data.user.is_admin,
+            email: data.user.email,
+        };
+        userStore.api_configuration = configuration;
+        password.value = '';
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -387,11 +369,7 @@ onMounted(() => {
         userStore.uuid_base64 = generateUUIDBase64Encoded();
         userStore.id = Math.random().toString(36).substring(2, 15);
     }
-    const configuration = new Configuration({
-        basePath: basePath,
-        username: name.value,
-        password: password.value
-    });
+    const configuration = new Configuration({ basePath });
     const loginApi = new LoginApi(configuration);
     loginApi.loginOptions().then((_providers) => {
         for (const _provider of _providers.data) {
@@ -400,8 +378,8 @@ onMounted(() => {
                 rustdesk_name: _provider.split("/")[1]
             });
         }
-    }).catch((error) => {
-        console.log(error);
+    }).catch(() => {
+        oauthproviders.value = [];
     });
 })
 </script>

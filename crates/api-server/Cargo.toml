@@ -1,6 +1,6 @@
 [package]
 name = "sctgdesk-api-server"
-version = "1.1.16-sctg.7"
+version = "1.1.16-tony.1"
 edition = "2021"
 build = "build.rs"
 
@@ -14,6 +14,7 @@ log = "0.4"
 include_dir = "0.7"
 tokio = { version = "1", features = ["full"] }
 bcrypt = "0.15"
+rand = "0.8"
 rocket = { version = "0.5", default-features = false, features = ["json", "secrets"] }
 sqlx = { version = "0.9", features = ["sqlite", "runtime-tokio", "macros", "chrono", "json"] }
 reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls"] }

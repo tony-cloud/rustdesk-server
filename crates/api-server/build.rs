@@ -115,14 +115,21 @@ fn compress_web_assets(console: &Path, rapidoc: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SCTGDESK_SKIP_WEB_BUILD");
+    println!("cargo:rerun-if-env-changed=RUSTDESK_REQUIRE_WEB_BUILD");
     let web: PathBuf = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../web");
     let (console, rapidoc) = (web.join("console"), web.join("rapidoc"));
     for watched in [
         console.join("src"),
         console.join("index.html"),
         console.join("package.json"),
+        console.join("package-lock.json"),
+        console.join("public"),
+        console.join("vite.config.ts"),
         rapidoc.join("index.ts"),
         rapidoc.join("package.json"),
+        rapidoc.join("package-lock.json"),
+        rapidoc.join("openapi3.ts"),
+        rapidoc.join("webpack.config.cjs"),
         // the built assets, which are compressed below (also when they were built by hand)
         console.join("dist"),
         rapidoc.join("dist/sctgdesk-server.min.js"),
@@ -133,6 +140,10 @@ fn main() {
     // SCTGDESK_SKIP_WEB_BUILD=1 builds the server without Node.js; the embedded web console
     // and API documentation are then placeholders.
     if env::var_os("SCTGDESK_SKIP_WEB_BUILD").is_some() {
+        assert!(
+            env::var_os("RUSTDESK_REQUIRE_WEB_BUILD").is_none(),
+            "release builds must embed the web console"
+        );
         ensure_placeholder(
             &console.join("dist/index.html"),
             "<!doctype html><title>SCTGDesk</title><p>Web console not built (SCTGDESK_SKIP_WEB_BUILD).",
@@ -144,13 +155,13 @@ fn main() {
 
     npm(
         &console,
-        &["install", "--force"],
+        &["ci", "--force"],
         "install npm dependencies of web/console",
     );
     npm(&console, &["run", "build"], "build web/console");
     npm(
         &rapidoc,
-        &["install", "--force"],
+        &["ci", "--force"],
         "install npm dependencies of web/rapidoc",
     );
     npm(&rapidoc, &["run", "build"], "build web/rapidoc");

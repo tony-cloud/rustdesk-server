@@ -69,6 +69,26 @@ macro_rules! unwrap_or_return_tuple {
     };
 }
 
+fn bootstrap_password() -> Option<String> {
+    if let Some(path) =
+        std::env::var_os("RUSTDESK_ADMIN_PASSWORD_FILE").filter(|value| !value.is_empty())
+    {
+        return match std::fs::read_to_string(path) {
+            Ok(secret) => Some(secret.trim_end_matches(['\r', '\n']).to_string()),
+            Err(err) => {
+                log::error!("cannot read RUSTDESK_ADMIN_PASSWORD_FILE: {err}");
+                None
+            }
+        };
+    }
+    std::env::var("RUSTDESK_ADMIN_PASSWORD").ok()
+}
+
+fn valid_bootstrap_password(password: &str) -> Option<&str> {
+    (password.chars().count() >= 12 && password.len() <= 72 && password != "Hello,world!")
+        .then_some(password)
+}
+
 impl Database {
     pub async fn open<P: AsRef<Path>>(db_filename: P) -> Self {
         let db_opts = SqliteConnectOptions::new()
@@ -85,37 +105,20 @@ impl Database {
 
     async fn init_db(pool: &SqlitePool) {
         let mut conn = pool.acquire().await.unwrap();
-        // default admin password is "Hello,world!"
 
-        // run migrations only if the db is empty
-        let res = sqlx::query!(
-            r#"
-            SELECT
-                name
-            FROM
-                sqlite_master
-            WHERE
-                type='table'
-        "#
-        )
-        .fetch_all(&mut *conn)
-        .await;
-        if res.is_err() {
-            log::debug!("init_db error: {:?}", res);
-            return;
+        let schema = include_str!("../../api-server/db_v2/create/db.sql");
+        let has_schema: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table')")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        if !has_schema {
+            sqlx::raw_sql(schema).execute(&mut *conn).await.unwrap();
         }
-        let res = res.unwrap();
-        if res.len() > 0 {
-            let migrator = sqlx::migrate!("../api-server/db_v2/migrations/");
-            migrator.run(pool).await.unwrap();
-        }
-
-        // query_file! macro use path relative to Cargo.toml
-        sqlx::query_file!("../api-server/db_v2/create/db.sql")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        // Load and run migrations
+        let migrator = sqlx::migrate!("../api-server/db_v2/migrations/");
+        migrator.run(pool).await.unwrap();
+        // Recreate baseline indexes after migrations that rebuild a table.
+        sqlx::raw_sql(schema).execute(&mut *conn).await.unwrap();
 
         // The sessions of the API server. A plain query and not db.sql: the sqlx macros check db.sql at
         // compile time against a database that does not have this table yet.
@@ -125,6 +128,21 @@ impl Database {
                 user blob not null, \
                 created_at datetime not null default(current_timestamp)) without rowid",
             "CREATE INDEX IF NOT EXISTS index_api_session_user ON api_session (user)",
+            "CREATE TRIGGER IF NOT EXISTS revoke_sessions_on_user_change
+             AFTER UPDATE OF password, status, role, grp, team, tfa ON user
+             WHEN NEW.password IS NOT OLD.password OR NEW.status IS NOT OLD.status
+               OR NEW.role IS NOT OLD.role OR NEW.grp IS NOT OLD.grp
+               OR NEW.team IS NOT OLD.team OR NEW.tfa IS NOT OLD.tfa
+             BEGIN DELETE FROM api_session WHERE user = OLD.guid; END",
+            "CREATE TRIGGER IF NOT EXISTS revoke_sessions_on_user_delete
+             AFTER DELETE ON user
+             BEGIN DELETE FROM api_session WHERE user = OLD.guid; END",
+            "CREATE TABLE IF NOT EXISTS oauth_identity (
+                issuer text not null, subject text not null, user blob not null REFERENCES user(guid) ON DELETE CASCADE,
+                PRIMARY KEY (issuer, subject)) WITHOUT ROWID",
+            "CREATE TRIGGER IF NOT EXISTS delete_oauth_identity_on_user_delete
+             AFTER DELETE ON user
+             BEGIN DELETE FROM oauth_identity WHERE user = OLD.guid; END",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -149,6 +167,57 @@ impl Database {
                 .unwrap();
             }
         }
+        crate::switch_grant::create_table(&mut conn).await.unwrap();
+        drop(conn);
+        Self::provision_admin(pool, bootstrap_password().as_deref())
+            .await
+            .expect("cannot provision the administrator");
+    }
+
+    async fn provision_admin(pool: &SqlitePool, password: Option<&str>) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        // Forget any sessions issued to the installation's unchanged legacy bootstrap account.
+        sqlx::query(
+            "UPDATE user SET status = 0, password = '!setup-required'
+             WHERE guid = X'018f2556230179eb91a2cffe5ced4236' AND password = ?",
+        )
+        .bind("$2b$12$.SfrHeV5frv0FQTM8X33OerLMu1YthqJdMP1oqpFUGh7dfgr41iGG")
+        .execute(&mut *tx)
+        .await?;
+
+        let needs_setup: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM user WHERE role = 1 AND password <> '!setup-required')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if needs_setup {
+            if let Some(password) = password.and_then(valid_bootstrap_password) {
+                sqlx::query(
+                    "INSERT INTO user (guid, name, email, password, status, grp, team, role)
+                     SELECT X'018f2556230179eb91a2cffe5ced4236', 'admin', 'admin@example.org', ?, 1,
+                            (SELECT guid FROM grp WHERE name = 'Default'),
+                            (SELECT guid FROM team WHERE name = 'Default'), 1
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM user WHERE name = 'admin' AND guid <> X'018f2556230179eb91a2cffe5ced4236'
+                     )
+                     ON CONFLICT(guid) DO UPDATE SET password = excluded.password, status = 1
+                     WHERE user.password = '!setup-required' AND user.role = 1",
+                )
+                .bind(UserPasswordInfo::hash_password(password))
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT OR IGNORE INTO ab (guid, name, owner, personal, info)
+                     SELECT X'018f255623117efa9d25470a9160c6d5', 'admin''s Personal Address Book', guid, 1, '{}'
+                     FROM user WHERE guid = X'018f2556230179eb91a2cffe5ced4236' AND status = 1 AND role = 1",
+                )
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                log::warn!("Administrator setup requires RUSTDESK_ADMIN_PASSWORD or RUSTDESK_ADMIN_PASSWORD_FILE.");
+            }
+        }
+        tx.commit().await
     }
 
     /// Sessions older than this are forgotten.
@@ -159,58 +228,78 @@ impl Database {
         Sha256::digest(token.to_base64().as_bytes()).to_vec()
     }
 
-    /// Remembers a session across restarts (a hash of the token is stored, not the token).
-    pub async fn save_session(&self, token: &utils::Token, user_id: &UserId) {
-        let res =
-            sqlx::query("INSERT OR REPLACE INTO api_session (token_hash, user) VALUES (?, ?)")
-                .bind(Self::token_hash(token))
-                .bind(user_id.clone())
-                .execute(&self.pool)
-                .await;
-        if let Err(e) = res {
-            log::error!("cannot save the session: {}", e);
-        }
+    /// Accept proof only for the current credentials and an enabled account.
+    pub async fn save_session(
+        &self,
+        token: &utils::Token,
+        user_id: &UserId,
+        is_admin: bool,
+        password_hash: Option<&str>,
+    ) -> Option<()> {
+        let inserted = sqlx::query(
+            "INSERT INTO api_session (token_hash, user)
+             SELECT ?, guid FROM user
+             WHERE guid = ? AND status = 1 AND (role = 1) = ?
+                   AND (? IS NULL OR password = ?)",
+        )
+        .bind(Self::token_hash(token))
+        .bind(user_id)
+        .bind(is_admin)
+        .bind(password_hash)
+        .bind(password_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| log::error!("cannot save the session: {e}"))
+        .ok()?;
+        (inserted.rows_affected() == 1).then_some(())
     }
 
-    pub async fn delete_session(&self, token: &utils::Token) {
-        let res = sqlx::query("DELETE FROM api_session WHERE token_hash = ?")
+    pub async fn delete_session(&self, token: &utils::Token) -> Option<()> {
+        sqlx::query("DELETE FROM api_session WHERE token_hash = ?")
             .bind(Self::token_hash(token))
             .execute(&self.pool)
-            .await;
-        if let Err(e) = res {
-            log::error!("cannot delete the session: {}", e);
-        }
+            .await
+            .map_err(|e| log::error!("cannot delete the session: {e}"))
+            .ok()?;
+        Some(())
+    }
+
+    pub async fn delete_user_sessions(&self, user: &UserId) -> Option<()> {
+        sqlx::query("DELETE FROM api_session WHERE user = ?")
+            .bind(user)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| log::error!("cannot delete the user's sessions: {e}"))
+            .ok()?;
+        Some(())
     }
 
     pub async fn purge_old_sessions(&self) {
-        let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DELETE FROM api_session WHERE created_at < datetime('now', '-{} days')",
-            Self::SESSION_LIFETIME_DAYS
-        )))
+        let res = sqlx::query(
+            "DELETE FROM api_session
+             WHERE created_at <= datetime('now', printf('-%d days', ?))
+                OR user NOT IN (SELECT guid FROM user WHERE status = 1)",
+        )
+        .bind(Self::SESSION_LIFETIME_DAYS)
         .execute(&self.pool)
         .await;
         if let Err(e) = res {
-            log::error!("cannot purge the old sessions: {}", e);
+            log::error!("cannot purge the old sessions: {e}");
         }
     }
 
-    /// The user of a remembered session, if the session and its (active) user still exist:
-    /// (user id, name, admin).
     pub async fn find_session_user(&self, token: &utils::Token) -> Option<(UserId, String, bool)> {
-        use sqlx::Row;
-        let row = sqlx::query(
-            "SELECT u.guid, u.name, u.role FROM api_session s JOIN user u ON u.guid = s.user \
-             WHERE s.token_hash = ? AND u.status = 1",
+        sqlx::query_as(
+            "SELECT u.guid, u.name, u.role = 1 FROM api_session s JOIN user u ON u.guid = s.user
+             WHERE s.token_hash = ? AND u.status = 1
+               AND s.created_at > datetime('now', printf('-%d days', ?))",
         )
         .bind(Self::token_hash(token))
+        .bind(Self::SESSION_LIFETIME_DAYS)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| log::error!("cannot read the session: {}", e))
-        .ok()??;
-        let guid: Vec<u8> = row.try_get(0).ok()?;
-        let name: String = row.try_get(1).ok()?;
-        let role: i64 = row.try_get(2).ok()?;
-        Some((guid, name, role == 1))
+        .map_err(|e| log::error!("cannot read the session: {e}"))
+        .ok()?
     }
 
     pub async fn find_user_by_name(
@@ -382,7 +471,7 @@ impl Database {
         let dbpi = dbpi.unwrap();
         let user_id = dbpi.user_id.clone();
         let old_password_info = UserPasswordInfo::from_password(old_password.as_str());
-        if !old_password_info.check(dbpi) {
+        if !old_password_info.check(&dbpi) {
             return None;
         }
         let new_password_hashed = UserPasswordInfo::hash_password(new_password.as_str());
@@ -394,10 +483,11 @@ impl Database {
             SET
                 password = ?
             WHERE
-                guid = ?
+                guid = ? AND password = ?
         "#,
             new_password_hashed,
-            user_id
+            user_id,
+            dbpi.password
         )
         .execute(&mut *tx)
         .await
@@ -676,88 +766,64 @@ impl Database {
         None
     }
 
-    /// Get user for oauth2 flow
-    /// if the user does not exist, create it with status=0 and role=0
-    /// if environment variable OAUTH2_CREATE_USER is set to 1, create the user with status=1 and role=0
-    /// if the user exists return its guid
-    ///
-    /// # Arguments
-    /// * `id` - peer id
-    /// * `uuid` - peer uuid
-    ///
-    /// # Returns
-    /// Option<(UserId, name: String,DatabaseUserInfo)>
-    ///
     pub async fn get_user_for_oauth2(
         &self,
-        id: String,
-        email: String,
-        uuid: String,
+        identity: &oauth2::oauth_provider::OAuthResponse,
     ) -> Option<(UserId, String, DatabaseUserInfo)> {
-        let mut conn = DatabaseConnection {
-            conn: self.pool.acquire().await.unwrap(),
-        };
-        let status = { env::var("OAUTH2_CREATE_USER").unwrap_or("0".to_string()) == "1" };
-        let ab_guid = Uuid::new_v4().as_bytes().to_vec();
-        let user_guid = Uuid::new_v4().as_bytes().to_vec();
-        let random_password = Uuid::new_v4().to_string();
-        let hashed_random_password = UserPasswordInfo::hash_password(random_password.as_str());
-        log::debug!(
-            "user: {:?}/{:?} has random_password: {:?}",
-            uuid,
-            id,
-            random_password
-        );
-        let name = format!("{}'s Personal Address Book", id);
-        let res = sqlx::query!(
-            r#"
-            INSERT OR IGNORE INTO user(guid, grp, team, status, role, name, email, password)
-                VALUES (?,
-                    (SELECT guid FROM grp  WHERE name = 'Default'),
-                    (SELECT guid FROM team  WHERE name = 'Default'), ?, 0, ?, ?, ?);
-            INSERT OR IGNORE INTO ab(guid, name, owner, personal, info)
-                VALUES (?,?,?,1,'{}');
-            "#,
-            user_guid,
-            status,
-            id,
-            email,
-            hashed_random_password,
-            ab_guid,
-            name,
-            user_guid
+        let mut tx = self.pool.begin().await.ok()?;
+        // Serialize the name check and insert with other account creation and identity linking.
+        let user_id = Uuid::new_v4().as_bytes().to_vec();
+        let enabled = env::var("OAUTH2_CREATE_USER").as_deref() == Ok("1");
+        let inserted = sqlx::query(
+            "INSERT INTO user (guid, grp, team, status, role, name, email, password)
+             SELECT ?, (SELECT guid FROM grp WHERE name = 'Default'),
+                       (SELECT guid FROM team WHERE name = 'Default'), ?, 0, ?, ?, ''
+             WHERE ? <> 'admin' COLLATE NOCASE
+               AND NOT EXISTS (SELECT 1 FROM user WHERE name = ? COLLATE NOCASE)
+               AND NOT EXISTS (SELECT 1 FROM oauth_identity WHERE issuer = ? AND subject = ?)",
         )
-        .execute(&mut *conn.conn)
-        .await;
-        if res.is_err() {
-            log::error!(
-                "get_user_for_oauth2 error while creating/getting user: {:?}",
-                res
-            );
+        .bind(&user_id)
+        .bind(enabled)
+        .bind(&identity.username)
+        .bind(&identity.email)
+        .bind(&identity.username)
+        .bind(&identity.username)
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .execute(&mut *tx)
+        .await
+        .ok()?;
+        if inserted.rows_affected() == 1 {
+            sqlx::query("INSERT INTO oauth_identity (issuer, subject, user) VALUES (?, ?, ?)")
+                .bind(&identity.issuer)
+                .bind(&identity.subject)
+                .bind(&user_id)
+                .execute(&mut *tx)
+                .await
+                .ok()?;
+            sqlx::query(
+                "INSERT INTO ab (guid, name, owner, personal, info) VALUES (?, ?, ?, 1, '{}')",
+            )
+            .bind(Uuid::new_v4().as_bytes().to_vec())
+            .bind(format!("{}'s Personal Address Book", identity.username))
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await
+            .ok()?;
         }
-        let res = sqlx::query!(
-            r#"  
-            SELECT guid, status, role, name FROM user WHERE name = ?;
-            "#,
-            id
-        )
-        .fetch_one(&mut *conn.conn)
-        .await;
 
-        if res.is_err() {
-            log::error!(
-                "get_user_for_oauth2 error while creating/getting user: {:?}",
-                res
-            );
-            return None;
-        }
-        let res = res.unwrap();
-        let user_id: UserId = res.guid;
-        let dbi = DatabaseUserInfo {
-            active: res.status == 1,
-            admin: res.role == 1,
-        };
-        Some((user_id, res.name, dbi))
+        let (user_id, name, active, admin): (UserId, String, bool, bool) = sqlx::query_as(
+            "SELECT u.guid, u.name, u.status = 1, u.role = 1
+             FROM oauth_identity i JOIN user u ON u.guid = i.user
+             WHERE i.issuer = ? AND i.subject = ?",
+        )
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()??;
+        tx.commit().await.ok()?;
+        Some((user_id, name, DatabaseUserInfo { active, admin }))
     }
 
     pub async fn get_personal_address_book(&self, user_id: UserId) {
@@ -890,7 +956,6 @@ impl Database {
         let mut ab_peers = Vec::new();
         for row in res {
             let ab_peer: AbPeer = rocket::serde::json::from_str(&row.info).unwrap();
-            log::debug!("ab_peer: {:?}", ab_peer);
             ab_peers.push(ab_peer);
         }
         Some(ab_peers)
@@ -1308,58 +1373,47 @@ impl Database {
         user_id: UserId,
         user_parameters: UpdateUserRequest,
     ) -> Option<()> {
-        let mut conn = self.pool.acquire().await.unwrap();
-        let mut query = "UPDATE user SET ".to_string();
-        let mut query_params = Vec::new();
-        if user_parameters.name.is_some() && user_parameters.name.clone().unwrap().len() > 0 {
-            query.push_str("name = ?, ");
-            query_params.push(user_parameters.name.unwrap());
-        }
-        if user_parameters.email.is_some() && user_parameters.email.clone().unwrap().len() > 0 {
-            query.push_str("email = ?, ");
-            query_params.push(user_parameters.email.unwrap());
-        }
-        if user_parameters.note.is_some() && user_parameters.note.clone().unwrap().len() > 0 {
-            query.push_str("note = ?, ");
-            query_params.push(user_parameters.note.unwrap());
-        }
-        if user_parameters.password.is_some()
-            && user_parameters.confirm_password.is_some()
-            && user_parameters.password.clone().unwrap().len() > 0
-            && user_parameters.confirm_password.clone().unwrap().len() > 0
-        {
-            let password = user_parameters.password.unwrap();
-            let confirm_password = user_parameters.confirm_password.unwrap();
-            if password == confirm_password {
-                let password_hashed = UserPasswordInfo::hash_password(password.as_str());
-                query.push_str("password = ?, ");
-                query_params.push(password_hashed);
-            }
-        }
-        if let Some(status) = user_parameters.status {
-            query.push_str("status = ?, ");
-            query_params.push(status.to_string());
-        }
-        if let Some(is_admin) = user_parameters.is_admin {
-            query.push_str("role = ?, ");
-            query_params.push(if is_admin { "1" } else { "0" }.to_string());
-        }
-        query.pop();
-        query.pop();
-
-        query.push_str(" WHERE guid = ?");
-
-        log::debug!("query: {:?}", query);
-        let mut res = sqlx::query(sqlx::AssertSqlSafe(query));
-        for param in query_params {
-            res = res.bind(param);
-        }
-        let res = res.bind(user_id).execute(&mut *conn).await;
-        if res.is_err() {
-            log::error!("user_update error: {:?}", res);
+        let password = user_parameters
+            .password
+            .as_deref()
+            .filter(|p| !p.is_empty());
+        let confirmation = user_parameters
+            .confirm_password
+            .as_deref()
+            .filter(|p| !p.is_empty());
+        if password != confirmation {
             return None;
         }
-        Some(())
+        let password_hash = password.map(UserPasswordInfo::hash_password);
+        let group = user_parameters.group_name.as_deref();
+        let result = sqlx::query(
+            "UPDATE user SET
+                name = COALESCE(NULLIF(?, ''), name),
+                email = COALESCE(NULLIF(?, ''), email),
+                note = COALESCE(NULLIF(?, ''), note),
+                password = COALESCE(?, password),
+                status = COALESCE(?, status),
+                role = COALESCE(?, role),
+                grp = CASE WHEN ? IS NULL THEN grp ELSE (SELECT guid FROM grp WHERE name = ?) END
+             WHERE guid = ?
+               AND (? IS NULL OR EXISTS (SELECT 1 FROM grp WHERE name = ?))",
+        )
+        .bind(user_parameters.name)
+        .bind(user_parameters.email)
+        .bind(user_parameters.note)
+        .bind(password_hash)
+        .bind(user_parameters.status)
+        .bind(user_parameters.is_admin)
+        .bind(group)
+        .bind(group)
+        .bind(user_id)
+        .bind(group)
+        .bind(group)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| log::warn!("cannot update user: {e}"))
+        .ok()?;
+        (result.rows_affected() == 1).then_some(())
     }
 
     pub async fn get_all_peers(&self) -> Option<Vec<Peer>> {
@@ -2205,5 +2259,120 @@ impl Database {
         }
         tx.commit().await.ok()?;
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod database_tests {
+    use super::*;
+    use crate::state::ApiState;
+
+    #[tokio::test]
+    async fn fresh_schema_includes_migrations_and_reopens_with_existing_records() {
+        let path = std::env::temp_dir().join(format!("fresh-db-{}.sqlite3", Uuid::new_v4()));
+        let db = Database::open(&path).await;
+        sqlx::query("SELECT src, dst FROM grp_access")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("SELECT nonce, at FROM conn_history_nonce")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO conn_history (guid, device_id, conn_id, session_id, note, ended_at)
+             VALUES (randomblob(16), 'test-device', 1, '123', 'test note', current_timestamp)",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let peer_index: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'index_peer_id')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(peer_index);
+        db.pool.close().await;
+
+        let db = Database::open(&path).await;
+        let note: String =
+            sqlx::query_scalar("SELECT note FROM conn_history WHERE device_id = 'test-device'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(note, "test note");
+        db.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn legacy_bootstrap_is_disabled_until_provisioned() {
+        let path = std::env::temp_dir().join(format!("bootstrap-{}.sqlite3", Uuid::new_v4()));
+        let state = ApiState::new_with_db(&path).await;
+        let legacy = Uuid::parse_str("018f2556-2301-79eb-91a2-cffe5ced4236")
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let old_hash = "$2b$12$.SfrHeV5frv0FQTM8X33OerLMu1YthqJdMP1oqpFUGh7dfgr41iGG";
+        sqlx::query(
+            "INSERT INTO user (guid, name, password, status, grp, team, role)
+             VALUES (?, 'admin', ?, 1, (SELECT guid FROM grp WHERE name = 'Default'),
+                     (SELECT guid FROM team WHERE name = 'Default'), 1)
+             ON CONFLICT(guid) DO UPDATE SET password = excluded.password, status = 1",
+        )
+        .bind(&legacy)
+        .bind(old_hash)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+
+        let token = utils::Token::new_random();
+        state
+            .db
+            .save_session(&token, &legacy, true, Some(old_hash))
+            .await
+            .unwrap();
+
+        Database::provision_admin(&state.db.pool, None)
+            .await
+            .unwrap();
+        assert!(state.find_session(&token).await.is_none());
+        assert!(state
+            .user_login(
+                &"admin".to_string(),
+                UserPasswordInfo::from_password("Hello,world!"),
+                true,
+            )
+            .await
+            .is_none());
+
+        let supplied = "operator-bootstrap-password";
+        Database::provision_admin(&state.db.pool, Some(supplied))
+            .await
+            .unwrap();
+        let (_, token) = state
+            .user_login(
+                &"admin".to_string(),
+                UserPasswordInfo::from_password(supplied),
+                true,
+            )
+            .await
+            .unwrap();
+        Database::provision_admin(&state.db.pool, Some("another-bootstrap-password"))
+            .await
+            .unwrap();
+        assert!(state.find_session(&token).await.is_some());
+        assert!(state
+            .user_login(
+                &"admin".to_string(),
+                UserPasswordInfo::from_password(supplied),
+                true
+            )
+            .await
+            .is_some());
+
+        state.db.pool.close().await;
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -17,7 +17,7 @@ use std::{future::Future, pin::Pin};
 
 use crate::{
     errors::Oauth2Error,
-    oauth_provider::{decode_oauth2_id_token, OAuthProvider, OAuthProviderFactory, OAuthResponse},
+    oauth_provider::{decode_oauth_id_token, OAuthProvider, OAuthResponse},
     Provider, ProviderConfig, TokenResponse,
 };
 use base64::prelude::{Engine as _, BASE64_STANDARD};
@@ -45,9 +45,8 @@ fn get_authorization_header(provider_config: &ProviderConfig) -> String {
     )
 }
 
-impl OAuthProviderFactory for Oauth2Provider {
-    fn new() -> Self {
-        let provider_config = Self::get_provider_config(Provider::Oauth2);
+impl Oauth2Provider {
+    pub fn new(provider_config: ProviderConfig) -> Self {
         Self { provider_config }
     }
 }
@@ -106,12 +105,7 @@ impl OAuthProvider for Oauth2Provider {
                 .map_err(|_| Oauth2Error::ExchangeCodeError)?;
 
             if let Some(id_token) = body.id_token {
-                let (username, email) = decode_oauth2_id_token(&id_token)?;
-                Ok(OAuthResponse {
-                    access_token: body.access_token,
-                    username,
-                    email,
-                })
+                decode_oauth_id_token(&id_token, provider_config.token_exchange_url.as_str())
             } else {
                 Err(Oauth2Error::ExchangeCodeError)
             }

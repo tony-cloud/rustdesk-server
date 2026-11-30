@@ -50,9 +50,23 @@ so they follow the user from one browser to another.
         <div>
           <button type="submit"
             class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500">{{ t('userSettings.passwordChange') }}</button>
-          <p v-if="passwordMessage" role="status" class="mt-2 text-sm" :class="passwordFailed ? 'text-red-700' : 'text-green-700'">{{ passwordMessage }}</p>
+          <p v-if="passwordMessage" role="status" class="mt-2 text-sm text-red-700">{{ passwordMessage }}</p>
         </div>
       </form>
+    </section>
+
+    <section class="rounded-3xl bg-white p-6 shadow-xl">
+      <h2 class="text-lg font-semibold text-gray-900">{{ t('userSettings.sessionsTitle') }}</h2>
+      <p class="mt-2 text-sm text-gray-600">{{ t('userSettings.sessionsHelp') }}</p>
+      <button type="button" :disabled="signingOut" @click="confirmSignOut = true"
+        class="mt-4 rounded-md border border-red-600 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
+        {{ t('userSettings.signOutAll') }}
+      </button>
+      <p v-if="signOutFailed" role="alert" class="mt-2 text-sm text-red-700">{{ t('userSettings.signOutFailed') }}</p>
+      <Modal v-if="confirmSignOut" :title="t('userSettings.signOutAll')" :okLabel="t('userSettings.signOutAll')"
+        @modalOk="signOutAll" @modalCancel="confirmSignOut = false">
+        <p class="text-sm text-gray-700">{{ t('userSettings.sessionsHelp') }}</p>
+      </Modal>
     </section>
 
     <!-- Language -->
@@ -74,8 +88,13 @@ import { ref } from 'vue'
 import { LOCALES, locale, t } from '@/i18n'
 import { useProfileStore } from '@/stores/profileStore'
 import { apiRequest } from '@/utilities/http'
+import Modal from '@/components/Modal.vue'
 
 const profile = useProfileStore()
+const emit = defineEmits<{ (event: 'signed-out'): void }>()
+const confirmSignOut = ref(false)
+const signingOut = ref(false)
+const signOutFailed = ref(false)
 
 /** Side of the stored avatar. Resizing in the browser keeps the upload tiny and the header sharp enough. */
 const AVATAR_SIZE = 128
@@ -90,7 +109,6 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
 const passwordMessage = ref('')
-const passwordFailed = ref(false)
 
 const languageMessage = ref('')
 const languageFailed = ref(false)
@@ -127,8 +145,7 @@ async function onFile(event: Event): Promise<void> {
     await profile.saveAvatar(await toAvatarDataUrl(file))
     avatarFailed.value = false
     avatarMessage.value = t('userSettings.avatarSaved')
-  } catch (error) {
-    console.error(error)
+  } catch {
     avatarMessage.value = t('userSettings.avatarFailed')
   }
 }
@@ -138,8 +155,7 @@ async function removeAvatar(): Promise<void> {
     await profile.saveAvatar(null)
     avatarFailed.value = false
     avatarMessage.value = t('userSettings.avatarSaved')
-  } catch (error) {
-    console.error(error)
+  } catch {
     avatarFailed.value = true
     avatarMessage.value = t('userSettings.avatarFailed')
   }
@@ -147,7 +163,6 @@ async function removeAvatar(): Promise<void> {
 
 /** Checks the form like the server will (length, confirmation), then sends it. */
 async function changePassword(): Promise<void> {
-  passwordFailed.value = true
   if (newPassword.value.length < 8) {
     passwordMessage.value = t('userSettings.passwordTooShort')
     return
@@ -160,14 +175,27 @@ async function changePassword(): Promise<void> {
     await apiRequest('put', '/api/user/password', {
       data: { current_password: currentPassword.value, new_password: newPassword.value },
     })
-    passwordFailed.value = false
-    passwordMessage.value = t('userSettings.passwordSaved')
     currentPassword.value = newPassword.value = confirmPassword.value = ''
+    emit('signed-out')
   } catch (error: any) {
-    console.error(error)
     // 400/403 = the current password is wrong; anything else is a failure we cannot explain better
     const status = error?.response?.status
     passwordMessage.value = status === 400 || status === 403 ? t('userSettings.passwordWrong') : t('userSettings.passwordFailed')
+  }
+}
+
+async function signOutAll(): Promise<void> {
+  confirmSignOut.value = false
+  signingOut.value = true
+  signOutFailed.value = false
+  try {
+    // A 401 also means this session has already ended.
+    await apiRequest('post', '/api/logout-all', { accept: [401] })
+    emit('signed-out')
+  } catch {
+    signOutFailed.value = true
+  } finally {
+    signingOut.value = false
   }
 }
 
@@ -177,8 +205,7 @@ async function changeLanguage(code: string): Promise<void> {
     await profile.saveLanguage(code)
     languageFailed.value = false
     languageMessage.value = t('userSettings.languageSaved')
-  } catch (error) {
-    console.error(error)
+  } catch {
     // the language still changed in this browser (see saveLanguage): only the server copy is missing
     languageFailed.value = true
     languageMessage.value = t('userSettings.languageFailed')

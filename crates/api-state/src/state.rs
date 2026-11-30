@@ -16,8 +16,7 @@
 use crate::database::DatabaseUserInfo;
 use crate::types;
 use crate::{
-    bearer::AuthenticatedUserInfo, database::Database, password::UserPasswordInfo, SessionId,
-    UserId,
+    bearer::AuthenticatedUserInfo, database::Database, password::UserPasswordInfo, UserId,
 };
 use std::{
     collections::HashMap,
@@ -37,9 +36,6 @@ use utils::{
 
 pub struct ApiState {
     last_maintenance_time: AtomicU64,
-    access_tokens: RwLock<HashMap<Token, AccessTokenInfo>>,
-    sessions: RwLock<SessionsState>,
-    users: RwLock<HashMap<UserId, UserInfo>>,
     address_books: RwLock<HashMap<UserId, AddressBookInfo>>,
     oidc_sessions: RwLock<HashMap<String, OidcState>>,
     pub(crate) db: Database,
@@ -59,34 +55,8 @@ impl ApiState {
 }
 
 #[derive(Debug, Clone)]
-pub struct AccessTokenInfo {
-    pub session_id: SessionId,
-    pub user_id: UserId,
-}
-
-#[derive(Debug, Default)]
-struct SessionsState {
-    counter: SessionId,
-    sessions: HashMap<SessionId, SessionInfo>,
-}
-
-#[derive(Debug, Default)]
-pub struct UserInfo {
-    sessions_count: usize,
-    pub username: String,
-    pub admin: bool,
-}
-
-#[derive(Debug, Default)]
-struct SessionInfo {
-    #[allow(dead_code)]
-    user_id: UserId,
-}
-
-#[derive(Debug, Clone)]
 pub struct AddressBookInfo {
     modified: bool,
-    remove_after_flush: bool,
     pub address_book: AddressBook,
 }
 
@@ -105,9 +75,6 @@ impl ApiState {
         db.purge_old_sessions().await;
         Self {
             last_maintenance_time: AtomicU64::new(0),
-            access_tokens: Default::default(),
-            sessions: Default::default(),
-            users: Default::default(),
             address_books: Default::default(),
             db,
             oidc_sessions: Default::default(),
@@ -137,6 +104,7 @@ impl ApiState {
 
     pub async fn maintenance(&self) {
         self.maintenance_flush_address_books().await;
+        self.db.purge_old_sessions().await;
     }
 
     pub async fn check_maintenance(&self) {
@@ -184,15 +152,19 @@ impl ApiState {
             _ => return None,
         };
 
-        if !password_info.check(db_password_info) {
+        if !password_info.check(&db_password_info) {
             return None;
         }
 
         drop(conn);
 
         let access_token = self
-            .get_access_token(user_id, username, db_user_info.admin)
-            .await;
+            .get_access_token(
+                &user_id,
+                db_user_info.admin,
+                Some(&db_password_info.password),
+            )
+            .await?;
 
         Some((
             utils::UserInfo {
@@ -205,75 +177,27 @@ impl ApiState {
         ))
     }
 
-    async fn get_access_token(&self, user_id: Vec<u8>, username: &String, is_admin: bool) -> Token {
-        let access_token = Token::new_random();
-        self.register_session(access_token, user_id.clone(), username, is_admin)
-            .await;
-        self.db.save_session(&access_token, &user_id).await;
-        access_token
-    }
-
-    /// Adds a session to the state (a new login, or one restored from the database).
-    async fn register_session(
+    async fn get_access_token(
         &self,
-        access_token: Token,
-        user_id: Vec<u8>,
-        username: &String,
+        user_id: &UserId,
         is_admin: bool,
-    ) {
-        let mut state_access_tokens = self.access_tokens.write().await;
-        let mut state_sessions = self.sessions.write().await;
-        let mut state_users = self.users.write().await;
-
-        state_sessions.counter += 1;
-        let session_id = state_sessions.counter;
-
-        if let Some(user_info) = state_users.get_mut(&user_id) {
-            user_info.sessions_count += 1;
-        } else {
-            let user_info = UserInfo {
-                sessions_count: 1,
-                username: username.clone(),
-                admin: is_admin,
-            };
-            state_users.insert(user_id.clone(), user_info);
-
-            let mut state_address_books = self.address_books.write().await;
-            if let Some(abi) = state_address_books.get_mut(&user_id) {
-                abi.remove_after_flush = false;
-            }
-        }
-
-        let session_info = SessionInfo {
-            user_id: user_id.clone(),
-        };
-
-        let access_token_info = AccessTokenInfo {
-            session_id,
-            user_id,
-        };
-
-        let _ = state_sessions.sessions.insert(session_id, session_info);
-        let _ = state_access_tokens.insert(access_token, access_token_info);
+        password_hash: Option<&str>,
+    ) -> Option<Token> {
+        let token = Token::new_random();
+        self.db
+            .save_session(&token, user_id, is_admin, password_hash)
+            .await?;
+        Some(token)
     }
 
-    /// A session that the state does not know (the server was restarted since the login) is looked up in the
-    /// database, and restored when it is still valid.
-    pub async fn find_session(&self, access_token: &Token) -> Option<AccessTokenInfo> {
-        if let Some(info) = self.access_tokens.read().await.get(access_token) {
-            return Some(info.clone());
-        }
-        let (user_id, username, is_admin) = self.db.find_session_user(access_token).await?;
-        // two requests can restore the same session at once: the second one finds it
-        {
-            let state_access_tokens = self.access_tokens.read().await;
-            if let Some(info) = state_access_tokens.get(access_token) {
-                return Some(info.clone());
-            }
-        }
-        self.register_session(*access_token, user_id, &username, is_admin)
-            .await;
-        self.access_tokens.read().await.get(access_token).cloned()
+    pub async fn find_session(&self, access_token: &Token) -> Option<AuthenticatedUserInfo> {
+        let (user_id, username, admin) = self.db.find_session_user(access_token).await?;
+        Some(AuthenticatedUserInfo {
+            user_id,
+            username,
+            admin,
+            access_token: *access_token,
+        })
     }
 
     pub async fn get_user_address_book(&self, user_id: UserId) -> Option<AddressBook> {
@@ -292,7 +216,6 @@ impl ApiState {
         let ab = self.db.get_legacy_address_book(user_id.clone()).await?;
         let abi = AddressBookInfo {
             modified: false,
-            remove_after_flush: false,
             address_book: ab.clone(),
         };
 
@@ -318,7 +241,6 @@ impl ApiState {
         } else {
             let abi = AddressBookInfo {
                 modified: false,
-                remove_after_flush: false,
                 address_book,
             };
             state_address_books.insert(user_id, abi);
@@ -331,66 +253,24 @@ impl ApiState {
         Some(())
     }
 
-    /// Log out the given user from the state.
-    ///
-    /// This function is used to log out a user when the user's session is
-    /// invalidated (e.g. when the user changes their password).
-    ///
-    /// This function removes the user's access token and session from the
-    /// state, and decrements the number of sessions for the user. If the number
-    /// of sessions for the user reaches 0, the user is removed from the state
-    /// entirely.
-    ///
-    /// # Returns
-    ///
-    /// This function returns `None` if the user is not present in the state,
-    /// or if removing their session and access token from the state fails.
-    /// If the function returns `Some(())`, the logout was successful.
     pub async fn user_logout(&self, user: &AuthenticatedUserInfo) -> Option<()> {
-        let mut state_access_tokens = self.access_tokens.write().await;
-        let mut state_sessions = self.sessions.write().await;
-        let mut state_users = self.users.write().await;
+        self.db.delete_session(&user.access_token).await
+    }
 
-        let user_info = state_users.get_mut(&user.user_id)?;
-        user_info.sessions_count -= 1;
-
-        if user_info.sessions_count == 0 {
-            state_users.remove(&user.user_id);
-
-            let mut state_address_books = self.address_books.write().await;
-            if let Some(abi) = state_address_books.get_mut(&user.user_id) {
-                abi.remove_after_flush = true;
-            }
-        }
-
-        state_sessions.sessions.remove(&user.session_id);
-        state_access_tokens.remove(&user.access_token);
-        self.db.delete_session(&user.access_token).await;
-
-        Some(())
+    pub async fn user_logout_all(&self, user: &AuthenticatedUserInfo) -> Option<()> {
+        self.db.delete_user_sessions(&user.user_id).await
     }
 
     pub async fn get_current_user_name(&self, user: &AuthenticatedUserInfo) -> Option<String> {
-        let state_users = self.users.read().await;
-        state_users.get(&user.user_id).map(|ui| ui.username.clone())
+        self.find_session(&user.access_token)
+            .await
+            .map(|info| info.username)
     }
 
     pub async fn is_current_user_admin(&self, user: &AuthenticatedUserInfo) -> Option<bool> {
-        let state_users = self.users.read().await;
-        state_users.get(&user.user_id).map(|ui| ui.admin)
-    }
-
-    pub async fn with_user_info<R>(
-        &self,
-        user_id: &UserId,
-        mut f: impl FnMut(&UserInfo) -> R,
-    ) -> Option<R> {
-        let state_users = self.users.read().await;
-        if let Some(user_info) = state_users.get(user_id) {
-            Some(f(user_info))
-        } else {
-            None
-        }
+        self.find_session(&user.access_token)
+            .await
+            .map(|info| info.admin)
     }
 
     pub async fn ui_get_all_users(&self) -> Option<Vec<types::UserInfo>> {
@@ -506,98 +386,42 @@ impl ApiState {
         &self,
         authorization_code: String,
         uuid_code: String,
-    ) -> Option<String> {
-        let mut oidc_sessions = self.oidc_sessions.write().await;
-        let oidc_session = oidc_sessions.get_mut(&uuid_code);
-        if oidc_session.is_none() {
-            return None;
-        }
-        let oidc_session = oidc_session.unwrap();
-        oidc_session.code = Some(authorization_code.clone());
-        if oidc_session.provider.is_some()
-            && oidc_session.code.is_some()
-            && oidc_session.callback_url.is_some()
-        {
-            let provider = oidc_session.clone().provider.unwrap();
-            let callback_url = oidc_session.clone().callback_url.unwrap();
-            let exchange_result = provider
-                .exchange_code(authorization_code.as_str(), callback_url.as_str())
-                .await;
-
-            if exchange_result.is_ok() {
-                let access_token = exchange_result.unwrap();
-                let username = access_token.username.clone();
-
-                oidc_session.auth_token = Some(access_token.access_token.clone());
-                oidc_session.name = Some(if username.len() > 0 {
-                    username.clone()
-                } else {
-                    oidc_session.id.clone()
-                });
-                oidc_session.email = Some(access_token.email.clone());
-                log::debug!("oidc_session_exchange_code {:?}", oidc_session.auth_token);
-                return Some(access_token.access_token);
-            }
-        }
-        None
+    ) -> Option<()> {
+        let session = self.oidc_sessions.read().await.get(&uuid_code)?.clone();
+        let identity = session
+            .provider?
+            .exchange_code(&authorization_code, session.callback_url.as_deref()?)
+            .await
+            .ok()?;
+        self.oidc_sessions
+            .write()
+            .await
+            .get_mut(&uuid_code)?
+            .identity = Some(std::sync::Arc::new(identity));
+        Some(())
     }
 
-    /// Check if the client uuid has completed the authorization flow
-    /// If yes drop the session and provide the access token
-    /// If not return None
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid_code` - The uuid code of the client
-    ///
-    /// # Returns
-    ///
-    /// * `Option<(Token,String,DatabaseUserInfo)>`
-    /// - The access token
-    /// - The username
-    /// - The database user info
     pub async fn oidc_check_session(
         &self,
-        uuid_code: String,
+        code: &str,
+        id: &str,
+        uuid: &str,
     ) -> Option<(Token, String, DatabaseUserInfo)> {
-        let mut oidc_sessions = self.oidc_sessions.write().await;
-        let oidc_session = oidc_sessions.get_mut(&uuid_code);
-        if oidc_session.is_none() {
+        let mut sessions = self.oidc_sessions.write().await;
+        let session = sessions.get(code)?;
+        if session.id != id || session.uuid != uuid {
             return None;
         }
-        let oidc_session = oidc_session.unwrap();
-        let name = if let Some(name) = oidc_session.name.clone() {
-            name
-        } else {
-            oidc_session.id.clone()
-        };
-        let email = if let Some(email) = oidc_session.email.clone() {
-            email
-        } else {
-            "tobefilled@example;org".to_string()
-        };
-        if oidc_session.auth_token.is_some() {
-            let res = self
-                .db
-                .get_user_for_oauth2(name, email, oidc_session.uuid.clone())
-                .await;
-            if res.is_none() {
-                log::debug!("oidc_check_session user not found");
-                return None;
-            }
-            let (uuid_vec, username, db_user_info) = res.unwrap();
-            if !db_user_info.active {
-                log::debug!("oidc_check_session user not active");
-                return None;
-            }
-            let token = self
-                .get_access_token(uuid_vec, &username, db_user_info.admin)
-                .await;
-            // User has completed the authorization flow
-            oidc_sessions.remove(&uuid_code);
-            return Some((token, username, db_user_info));
+        let identity = session.identity.clone()?;
+        sessions.remove(code);
+        drop(sessions);
+
+        let (user_id, username, info) = self.db.get_user_for_oauth2(&identity).await?;
+        if !info.active {
+            return None;
         }
-        None
+        let token = self.get_access_token(&user_id, info.admin, None).await?;
+        Some((token, username, info))
     }
 
     /// Get the users's personal address book guid
@@ -832,7 +656,6 @@ impl ApiState {
 #[cfg(test)]
 mod session_tests {
     use super::*;
-    use crate::bearer::AuthenticatedUserInfo;
     use crate::password::UserPasswordInfo;
 
     fn temp_db(name: &str) -> std::path::PathBuf {
@@ -876,15 +699,10 @@ mod session_tests {
 
         // a new process: nothing in memory
         let state = ApiState::new_with_db(&path).await;
-        let info = state
+        let who = state
             .find_session(&token)
             .await
             .expect("session restored after the restart");
-        let who = AuthenticatedUserInfo {
-            session_id: info.session_id,
-            user_id: info.user_id,
-            access_token: token,
-        };
         assert_eq!(
             state.get_current_user_name(&who).await.as_deref(),
             Some("alice")
@@ -898,6 +716,168 @@ mod session_tests {
             state.find_session(&token).await.is_none(),
             "a logged out session is not restored"
         );
+    }
+
+    async fn login(state: &ApiState, password: &str) -> Token {
+        state
+            .user_login(
+                &"alice".to_string(),
+                UserPasswordInfo::from_password(password),
+                false,
+            )
+            .await
+            .expect("login")
+            .1
+    }
+
+    #[tokio::test]
+    async fn sessions_expire_without_a_restart() {
+        let path = temp_db("expiry");
+        let state = state_with_user(&path).await;
+        let token = login(&state, "pw-alice").await;
+        assert!(state.find_session(&token).await.is_some());
+        sqlx::query("UPDATE api_session SET created_at = datetime('now', '-91 days')")
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        assert!(state.find_session(&token).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn account_mutations_revoke_sessions_and_prevent_stale_password_login() {
+        let path = temp_db("revoke");
+        let state = state_with_user(&path).await;
+        let token_a = login(&state, "pw-alice").await;
+        let token_b = login(&state, "pw-alice").await;
+        let user = state.find_session(&token_a).await.unwrap();
+        let uuid = utils::guid_into_uuid(user.user_id.clone()).unwrap();
+        let old_hash: String = sqlx::query_scalar("SELECT password FROM user WHERE guid = ?")
+            .bind(&user.user_id)
+            .fetch_one(&state.db.pool)
+            .await
+            .unwrap();
+
+        state
+            .user_change_password(&user.user_id, Some("pw-alice"), "changed-password")
+            .await
+            .unwrap();
+        assert!(state.find_session(&token_a).await.is_none());
+        assert!(state.find_session(&token_b).await.is_none());
+        assert!(state
+            .db
+            .save_session(&Token::new_random(), &user.user_id, false, Some(&old_hash))
+            .await
+            .is_none());
+
+        let admin_token = login(&state, "changed-password").await;
+        state
+            .user_update(
+                user.user_id,
+                UpdateUserRequest {
+                    is_admin: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(state.find_session(&admin_token).await.is_none());
+        let disabled_token = login(&state, "changed-password").await;
+        assert!(state.find_session(&disabled_token).await.unwrap().admin);
+        state.user_change_status(&uuid, false).await.unwrap();
+        assert!(state.find_session(&disabled_token).await.is_none());
+        state.user_change_status(&uuid, true).await.unwrap();
+        assert!(state.find_session(&disabled_token).await.is_none());
+
+        let deleted_token = login(&state, "changed-password").await;
+        state.user_delete(&uuid).await.unwrap();
+        assert!(state.find_session(&deleted_token).await.is_none());
+        drop(state);
+
+        let state = ApiState::new_with_db(&path).await;
+        for token in [token_a, token_b, admin_token, disabled_token, deleted_token] {
+            assert!(state.find_session(&token).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn oidc_requires_a_bound_subject_instead_of_matching_a_local_name() {
+        use oauth2::oauth_provider::OAuthResponse;
+
+        let path = temp_db("oidc");
+        let state = state_with_user(&path).await;
+        let identity = |issuer: &str, subject: &str, username: &str| OAuthResponse {
+            issuer: issuer.into(),
+            subject: subject.into(),
+            username: username.into(),
+            email: String::new(),
+        };
+
+        assert!(state
+            .db
+            .get_user_for_oauth2(&identity("issuer", "subject", "ALICE"))
+            .await
+            .is_none());
+        let (user_id, name, info) = state
+            .db
+            .get_user_for_oauth2(&identity("issuer", "subject", "oidc-user"))
+            .await
+            .unwrap();
+        assert_eq!(name, "oidc-user");
+        assert!(!info.admin);
+        let (same_user_id, _, _) = state
+            .db
+            .get_user_for_oauth2(&identity("issuer", "subject", "renamed"))
+            .await
+            .unwrap();
+        assert_eq!(same_user_id, user_id);
+        assert!(state
+            .db
+            .get_user_for_oauth2(&identity("other-issuer", "subject", "oidc-user"))
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_federated_account_clears_its_binding_and_sessions() {
+        let path = temp_db("oidc-delete");
+        let state = state_with_user(&path).await;
+        let identity = oauth2::oauth_provider::OAuthResponse {
+            issuer: "test-issuer".into(),
+            subject: "test-subject".into(),
+            username: "federated-user".into(),
+            email: String::new(),
+        };
+        let (user_id, _, _) = state.db.get_user_for_oauth2(&identity).await.unwrap();
+        let uuid = utils::guid_into_uuid(user_id.clone()).unwrap();
+        state.user_change_status(&uuid, true).await.unwrap();
+        let token = Token::new_random();
+        state
+            .db
+            .save_session(&token, &user_id, false, None)
+            .await
+            .unwrap();
+        assert!(state.find_session(&token).await.is_some());
+
+        let mut conn = state.db.pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ab WHERE owner = ?")
+            .bind(&user_id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM user WHERE guid = ?")
+            .bind(&user_id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        let (new_user_id, _, _) = state.db.get_user_for_oauth2(&identity).await.unwrap();
+        assert_ne!(new_user_id, user_id);
+        assert!(state.find_session(&token).await.is_none());
     }
 
     #[tokio::test]
