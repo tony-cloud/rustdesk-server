@@ -81,11 +81,18 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
-    # The advisories that cannot be fixed from this repository are listed, with the reason, in
-    # .cargo/audit.toml. Any other one fails the job.
+    # Each exception in .cargo/audit.toml records why it applies.
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
+      - name: Check the Curve25519 audit exception
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_check_curve25519_audit_exception.py
+          cargo metadata --locked --all-features --format-version 1 | python3 scripts/check_curve25519_audit_exception.py
       - run: cargo audit

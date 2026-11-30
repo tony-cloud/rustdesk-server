@@ -467,10 +467,8 @@ mod tests {
         );
         let (e, _) = validate_config_toml(&bad);
         assert_eq!(e.len(), 1, "{e:?}");
-        let empty_key = CONFIG_TEMPLATE.replace(
-            "AccessKey = \"your-access-key\"",
-            "AccessKey = \"\"",
-        );
+        let empty_key =
+            CONFIG_TEMPLATE.replace("AccessKey = \"your-access-key\"", "AccessKey = \"\"");
         let (e, w) = validate_config_toml(&empty_key);
         assert!(e.is_empty());
         assert_eq!(w.len(), 1);

@@ -1,5 +1,4 @@
-# cargo audit configuration. Every entry is an advisory that cannot be fixed from this repository today:
-# say why, and remove the entry when the cause goes away.
+# Document each audit exception and remove it when the reason no longer holds.
 [advisories]
 ignore = [
     # crypto-bigint 0.5.5: timing variability. Pulled by webrtc-dtls (p256/p384) from the hbb_common submodule,
@@ -15,4 +14,9 @@ ignore = [
     # webpki-roots 0.26.5: bundled roots trust a distrusted emSign intermediate. Pulled by tokio-tungstenite
     # of hbb_common (submodule); the fix is the 1.x series that its pinned fork does not use.
     "RUSTSEC-2026-0381",
+    # curve25519-dalek 4.1.3 is used only by x25519-dalek 2.0.1 from WebRTC's DTLS dependency.
+    # RustSec excludes the X25519 operations from this AVX-512 bug.
+    # https://rustsec.org/advisories/RUSTSEC-2026-0620.html
+    # CI checks the exact dependency edge before running the audit.
+    "RUSTSEC-2026-0620",
 ]
