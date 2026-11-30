@@ -193,6 +193,39 @@ web client. The browser client signs in separately. The console can pass a devic
 The API permits browser requests from the configured web client's origin. Set `API_CORS_ALLOWED_ORIGINS` to a
 comma-separated list of additional trusted origins when needed. The built-in console uses the API on its own origin.
 
+## Managed settings
+
+Set `POLICY_AUTHORITY=https://api.example.com` on `hbbs` and forward `/api/policy/v1/` through the HTTPS
+reverse proxy. Use the same origin in the installed device's enrollment prompt. The value accepts an
+origin with an optional port. Serve the console over HTTPS when issuing tickets, and keep the internal
+API port reachable only by the reverse proxy and internal services.
+
+In **Managed settings**, choose Global, Device policy group or Device. Select **Inherit** to remove a
+setting at the selected scope. **Publish settings** saves the policy revision and makes it available
+to enrolled devices. The preview shows the source for each default and enforced value. To assign a device
+to a policy group, add or load its GUID under **Devices and groups**.
+
+1. On the installed device, the local administrator runs the elevated `--policy identity` command and
+   checks the GUID, policy public key and fingerprint. Obtain these values directly from that administrator.
+2. In **Devices and groups**, load the GUID and enter the verified policy public key and fingerprint.
+   Issue a ticket and give it to the local administrator through a protected channel. The ticket expires
+   after ten minutes.
+3. The local administrator runs the elevated `--policy enroll https://api.example.com` command and
+   supplies the ticket at the prompt. Reload the device status in the console to see its applied revision.
+   The device policy preview shows setting sources reported for that revision, such as a fixed build setting.
+   The desktop sends one source label per observed setting. An acknowledgement without source
+   observations clears the displayed report.
+   A revoked device can still retrieve and acknowledge its signed revocation while the original HTTPS
+   origin and signing key remain available.
+
+On Unix the API generates `policy_ed25519` next to its SQLite database, with mode `0600`. Store both files
+on the API's persistent, service-protected volume. Back up the signing key with the database through the
+host or volume backup, and restore it with its permissions. The console's backup download omits this key.
+On a non-Unix API host, provision a 32-byte random seed in that file and restrict access to the API account.
+The API keeps existing enrollment authority pinned to its original signing key and origin. A change to either
+requires local administrator re-enrollment. A missing key on a server with enrollment history disables delivery
+until the original key is restored or a new key is provisioned by the server operator.
+
 ## Login with OpenID Connect and OAuth2
 
 Providers are listed in a TOML file (`oauth2.toml` is a commented example) named by `OAUTH2_CONFIG_FILE`:

@@ -1,0 +1,136 @@
+import { apiRequest } from '@/utilities/http'
+
+export type PolicyValue = boolean | string | number
+export type Mode = 'defaults' | 'enforced'
+export type Rules = Record<Mode, Record<string, PolicyValue>>
+export type ScopeKind = 'global' | 'group' | 'device'
+export type Scope = { kind: ScopeKind; id: string }
+export type Resolved = { value: PolicyValue; scope: Scope }
+export type CatalogEntry = {
+  key: string
+  label: string
+  category: string
+  domain: string
+  value_type: 'boolean' | 'string' | 'enum' | 'integer'
+  allowed_values: PolicyValue[]
+  platforms: string[]
+  modes: ('default' | 'enforced')[]
+  effect: string
+  classification: string
+  reason: string
+}
+export type CatalogReply = {
+  catalog: { schema_version: number; sha256: string; entries: CatalogEntry[] }
+  delivery: { authority: string; fingerprint: string } | null
+}
+export type EffectiveSource = 'fixed' | 'enforced' | 'local' | 'default' | 'permission_ceiling' | 'session_dependent'
+export type EffectiveReport = { revision: string; at: number; sources: Record<string, EffectiveSource> }
+export type ScopeReply = {
+  revision: string
+  group_id: string | null
+  scope: Scope
+  rules: Rules
+  inherited: Record<Mode, Record<string, Resolved>>
+  effective_report: EffectiveReport | null
+  history: { revision: string; actor?: string; at?: number }[]
+}
+export type Group = { id: string; name: string; devices: number }
+export type Device = { guid: string; group_id: string | null }
+export type DeviceStatus = {
+  revision: string
+  group_id: string | null
+  ticket_pending: boolean
+  enrollment: {
+    fingerprint: string
+    authority: string
+    platform: string
+    disposition: 'active' | 'revoked'
+    status: 'pending' | 'applied' | 'revoked' | 'unsupported' | 'catalog_mismatch'
+    target_revision: string
+    delivered_revision: string | null
+    applied_revision: string | null
+    last_sync_at: number | null
+    unsupported: string[]
+    effective_report: EffectiveReport | null
+  } | null
+}
+export type AuditEvent = {
+  revision: string
+  actor: string
+  action: string
+  target_kind: ScopeKind
+  target_id: string
+  outcome: string
+  at: number
+}
+
+export const modes: Mode[] = ['defaults', 'enforced']
+export const modeLabels: Record<Mode, string> = { defaults: 'Default', enforced: 'Enforced' }
+export const sourceLabels: Record<EffectiveSource, string> = {
+  fixed: 'Fixed build or system setting',
+  enforced: 'Enforced policy',
+  local: 'Saved local setting',
+  default: 'Policy default',
+  permission_ceiling: 'Host permission restriction',
+  session_dependent: 'Varies by peer',
+}
+export const classes: Record<string, string> = {
+  runtime: 'Runtime setting',
+  'restrict-only': 'Restriction only',
+  'local-admin-only': 'Local administrator',
+  'build-only': 'Build only',
+  unsupported: 'Unsupported',
+}
+export const effects: Record<string, string> = {
+  'next-connection': 'Next connection',
+  'next-use': 'Next use',
+  'next-app-start': 'Next app start',
+}
+export const platforms: Record<string, string> = {
+  windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android', ios: 'iOS', web: 'Web',
+}
+
+export const emptyRules = (): Rules => ({ defaults: {}, enforced: {} })
+
+export function scopePath(scope: Scope): string {
+  return `/scopes/${scope.kind}/${encodeURIComponent(scope.id)}`
+}
+
+export function devicePath(guid: string): string {
+  return `/devices/${encodeURIComponent(guid)}`
+}
+
+export async function request<T>(
+  method: 'get' | 'post' | 'put' | 'delete', path: string, data?: object,
+): Promise<T> {
+  const response = await apiRequest<T | { error?: string; current_revision?: string }>(
+    method, `/api/policy/v1${path}`, { data, accept: [401, 403, 404, 409, 422, 503] },
+  )
+  if (response.status >= 400) {
+    const body = response.data as { error?: string; current_revision?: string } | undefined
+    throw new PolicyRequestError(
+      body?.error ?? `Managed settings request failed (${response.status}).`,
+      response.status === 409 && !!body?.current_revision,
+    )
+  }
+  return response.data as T
+}
+
+export class PolicyRequestError extends Error {
+  constructor(message: string, readonly conflict: boolean) {
+    super(message)
+  }
+}
+
+export function showError(error: unknown): string {
+  return error instanceof PolicyRequestError ? error.message : 'Could not reach the managed settings API.'
+}
+
+export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
+  if (value === false && entry?.classification === 'restrict-only') return 'Deny'
+  return typeof value === 'boolean' ? (value ? 'On' : 'Off') : String(value)
+}
+
+export function time(value: number | null | undefined): string {
+  return value ? new Date(value * 1000).toLocaleString() : '—'
+}

@@ -22,6 +22,7 @@ export default {
   },
   nav: {
     apiDocs: "API documentation",
+    policy: 'Managed settings',
     backup: 'Backup',
     dashboard: 'Dashboard', devices: 'Devices', users: 'Users', groups: 'Groups', addressBooks: 'Address books',
     connections: 'Connections', settings: 'Settings',

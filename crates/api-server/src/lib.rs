@@ -17,6 +17,7 @@ mod api;
 mod backup;
 mod extended_json;
 mod extended_request;
+mod policy;
 mod secret_key;
 mod switch_grant;
 
@@ -161,7 +162,9 @@ pub fn database_path() -> PathBuf {
 }
 
 pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
-    let state = ApiState::new_with_db(database_path()).await;
+    let database = database_path();
+    let state = ApiState::new_with_db(&database).await;
+    let policy_signer = policy::configure(&state, &database).await;
 
     let rocket = rocket::custom(figment)
         .attach(BrowserCors::configured())
@@ -279,6 +282,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
             }),
         )
         .manage(state);
+    let rocket = policy::mount(rocket, policy_signer);
 
     #[cfg(feature = "ui")]
     {

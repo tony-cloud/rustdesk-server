@@ -27,6 +27,7 @@ pub use password::UserPasswordInfo;
 pub use profile::ProfileError;
 pub use state::ApiState;
 
+pub mod policy;
 pub mod types;
 
 pub mod switch_grant;

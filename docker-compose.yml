@@ -18,6 +18,7 @@ services:
     command: hbbs -r sctgdesk.example.com:21117
     environment:
       RUSTDESK_ADMIN_PASSWORD_FILE: ${RUSTDESK_ADMIN_PASSWORD_FILE:-}
+      POLICY_AUTHORITY: ${POLICY_AUTHORITY:-}
     volumes:
       - ./data:/usr/local/share/sctgdesk
     networks:

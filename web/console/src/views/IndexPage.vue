@@ -144,6 +144,9 @@ This website use:
       <div v-if="isCurrentPage('connections')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
         <ConnectionsCard />
       </div>
+      <div v-if="isCurrentPage('policy') && isAdmin" class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+        <PolicyCard />
+      </div>
       <div v-if="isCurrentPage('backup') && isAdmin" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
         <BackupCard />
       </div>
@@ -172,7 +175,7 @@ import UsersCard from '@/components/UsersCard.vue';
 import DashboardCard from '@/components/DashboardCard.vue';
 import MainFooter from '@/footers/mainfooter.vue';
 import UpdateBanner from '@/components/UpdateBanner.vue';
-import { computed, ref } from 'vue';
+import { computed, defineAsyncComponent, ref } from 'vue';
 import { t } from '@/i18n';
 import { useProfileStore } from '@/stores/profileStore';
 import SettingsCard from '@/components/SettingsCard.vue';
@@ -181,6 +184,7 @@ import GroupsCard from '@/components/GroupsCard.vue';
 import AccessibleAddressBooks from '@/components/AccessibleAddressBooks.vue';
 import ConnectionsCard from '@/components/ConnectionsCard.vue';
 import BackupCard from '@/components/BackupCard.vue';
+const PolicyCard = defineAsyncComponent(() => import('@/components/policy/PolicyCard.vue'));
 const userStore = useUserStore();
 const router = useRouter();
 const profileStore = useProfileStore();
@@ -205,6 +209,7 @@ const navigation = ref([
   { key: 'groups', href: '#', current: false, adminOnly: false },
   { key: 'addressBooks', href: '#', current: false, adminOnly: false },
   { key: 'connections', href: '#', current: false, adminOnly: false },
+  { key: 'policy', href: '#', current: false, adminOnly: true },
   { key: 'backup', href: '#', current: false, adminOnly: true },
   { key: 'settings', href: '#', current: false, adminOnly: true },
 ].filter((item) => !item.adminOnly || userStore.user?.admin))

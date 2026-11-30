@@ -1,6 +1,8 @@
 target
 id*
 db*
+!/crates/api-server/db_v2/
+/crates/api-server/db_v2/*.sqlite*
 debian-build
 debian/.debhelper
 debian/debhelper-build-stamp
@@ -17,3 +19,6 @@ data
 /crates/api-oauth2/oauth2.toml
 /client/work/
 secret_key.txt
+
+policy_ed25519
+.policy-key-*

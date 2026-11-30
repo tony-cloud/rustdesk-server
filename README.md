@@ -118,6 +118,7 @@ file.
 | RUSTDESK_ADMIN_PASSWORD_FILE | hbbs | first-run administrator password file (prefer this over an environment variable) |
 | RUSTDESK_ADMIN_PASSWORD | hbbs | first-run administrator password when no password file is set |
 | LOGGED_IN_ONLY | hbbs | if set to **"Y"** only logged-in users can control a peer (same as `--logged-in-only`) |
+| POLICY_AUTHORITY | hbbs | public HTTPS origin for [managed settings enrollment](docs/deployment.md#managed-settings) |
 | ALLOW_REMOTE_BACKUP | hbbs | if set to **"Y"**, an administrator can download a backup (database, key pair, configuration) with `GET /api/backup` or from the console (same as `--allow-remote-backup`); off by default, see [the deployment guide](docs/deployment.md#download-a-backup) |
 | REQUIRE_KX_V1 | hbbs | if set to **"Y"** refuses clients that use the legacy (version 0) TCP key exchange (same as `--require-kx-v1`) |
 | DOWNGRADE_START_CHECK | hbbr | delay (in seconds) before downgrade check |

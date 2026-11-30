@@ -221,9 +221,9 @@ impl Database {
     }
 
     /// Sessions older than this are forgotten.
-    const SESSION_LIFETIME_DAYS: i64 = 90;
+    pub(crate) const SESSION_LIFETIME_DAYS: i64 = 90;
 
-    fn token_hash(token: &utils::Token) -> Vec<u8> {
+    pub(crate) fn token_hash(token: &utils::Token) -> Vec<u8> {
         use sha2::{Digest, Sha256};
         Sha256::digest(token.to_base64().as_bytes()).to_vec()
     }

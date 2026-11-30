@@ -21,3 +21,4 @@ bcrypt = "0.15"
 sha2 = "0.10"
 uuid = { version = "1.0", features = ["v4"] }
 sodiumoxide = "0.2"
+url = "2"
