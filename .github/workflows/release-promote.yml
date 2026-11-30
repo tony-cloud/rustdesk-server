@@ -1,0 +1,53 @@
+name: Promote server release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Server release run ID from the candidate branch
+        required: true
+        type: string
+      source_sha:
+        description: Full commit SHA tested by the release run and main CI
+        required: true
+        type: string
+      tag:
+        description: Release tag matching the source Cargo.toml version
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: promote-server-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.server_url == 'https://github.com' && github.repository == 'tony-cloud/rustdesk-server' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify candidate and stage draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python3 -B .github/scripts/promote_server_release.py \
+            --run-id "$RUN_ID" --source-sha "$SOURCE_SHA" --tag "$RELEASE_TAG" \
+            --report "$RUNNER_TEMP/server-release-promotion.json"
+      - name: Save verified release inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-release-promotion
+          path: ${{ runner.temp }}/server-release-promotion.json
+          if-no-files-found: error
