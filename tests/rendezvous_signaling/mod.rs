@@ -31,6 +31,27 @@ async fn recv(conn: &mut Stream) -> Union {
     }
 }
 
+async fn assert_no_peer_signaling(peer: &mut Stream) {
+    // A registered peer can receive an empty heartbeat during the signaling check.
+    let received = timeout(100, async {
+        loop {
+            let data = peer
+                .next()
+                .await
+                .expect("registered peer disconnected")
+                .expect("registered peer read failed");
+            if !data.is_empty() {
+                return RendezvousMessage::parse_from_bytes(&data);
+            }
+            peer.send_bytes(Bytes::new()).await.unwrap();
+        }
+    })
+    .await;
+    if let Ok(message) = received {
+        panic!("unexpected peer signaling: {message:?}");
+    }
+}
+
 async fn register(server: &Server, capable: bool, pk: &sign::PublicKey) -> Stream {
     let mut peer = connect_and_exchange_keys(&server.public_key())
         .await
@@ -392,7 +413,7 @@ async fn proxy_sessions_sharing_a_return_address_keep_their_own_controller_strea
             assert!(
                 matches!(ws_recv(&mut first).await, Union::PunchHoleResponse(r) if r.other_failure.contains("source port"))
             );
-            assert!(peer.next_timeout(100).await.is_none());
+            assert_no_peer_signaling(&mut peer).await;
             continue;
         }
         let Union::PunchHole(one) = recv(&mut peer).await else {
@@ -592,7 +613,7 @@ async fn classic_proxy_requires_the_origin_port_even_after_a_disconnect() {
     assert!(
         matches!(ws_recv(&mut next).await,Union::RelayResponse(r) if r.refuse_reason.contains("X-Real-Port"))
     );
-    assert!(peer.next_timeout(100).await.is_none());
+    assert_no_peer_signaling(&mut peer).await;
 
     let mut sourced = proxy_connection_with_port(Some(21766)).await;
     ws_send(&mut sourced, Union::PunchHoleRequest(punch(&server, ""))).await;
