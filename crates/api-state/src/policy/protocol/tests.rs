@@ -86,12 +86,15 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     );
     let stored = check_snapshot(&fixture["snapshot"], &signer.public).unwrap();
     assert!(check_snapshot(&fixture["tampered_snapshot"], &signer.public).is_none());
+    let predecessor = check_snapshot(&fixture["predecessor_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor["catalog_sha256"], PREDECESSOR_CATALOG_SHA256);
     let mut rules = ResolvedRules::default();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
         &Scope::global(),
         serde_json::from_value(json!({
-            "defaults": {"enable-confirm-closing-tabs": false, "show-remote-cursor": true, "view-style": "adaptive"},
+            "defaults": {"enable-confirm-closing-tabs": false, "show-monitors-toolbar": true,
+                "show-remote-cursor": true, "sync-ab-tags": true, "view-style": "adaptive"},
             "enforced": {},
         }))
         .unwrap(),
@@ -99,7 +102,8 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     rules.layer(
         &device,
         serde_json::from_value(json!({
-            "defaults": {}, "enforced": {"enable-clipboard": false, "image-quality": "balanced"},
+            "defaults": {}, "enforced": {"enable-clipboard": false,
+                "filter-ab-by-intersection": false, "image-quality": "balanced"},
         }))
         .unwrap(),
     );
@@ -410,7 +414,10 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         "permission_ceiling"
     );
     state.policy().publish(&admin, Scope::parse("device", GUID).unwrap(), serde_json::from_value(json!({
-        "base_revision": "2", "rules": {"defaults": {"view-style": "adaptive"}, "enforced": {}}
+        "base_revision": "2", "rules": {
+            "defaults": {"view-style": "adaptive", "show-monitors-toolbar": true, "sync-ab-tags": true},
+            "enforced": {"filter-ab-by-intersection": false}
+        }
     })).unwrap()).await.unwrap();
     let scope_reply = state
         .policy()
@@ -440,6 +447,9 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         .unwrap();
     let sent = check_snapshot(&serde_json::to_value(sent).unwrap(), &signer.public).unwrap();
     assert_eq!(sent["defaults"]["view-style"]["value"], "adaptive");
+    assert_eq!(sent["defaults"]["show-monitors-toolbar"]["value"], true);
+    assert_eq!(sent["defaults"]["sync-ab-tags"]["value"], true);
+    assert_eq!(sent["enforced"]["filter-ab-by-intersection"]["value"], false);
     assert!(sent["unsupported"].is_null());
 
     let nonce = challenge(&signer, "sync", Some(id));
@@ -569,6 +579,106 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         state.policy().status(GUID).await.unwrap()["enrollment"]["status"],
         "revoked"
     );
+}
+
+#[tokio::test]
+async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocations() {
+    let signer = fixture_signer();
+    let (public, secret) = sign::gen_keypair();
+    let id = "64b50163-f885-46d5-92b0-48dad72e4f4a";
+    for revocation in [None, Some(41_i64)] {
+        let temp = Sandbox::new();
+        let state = temp.state().await;
+        let old_revision = revocation.unwrap_or(40);
+        sqlx::query("UPDATE policy_authority SET revision = ?, catalog_sha256 = ? WHERE id = 1")
+            .bind(old_revision)
+            .bind(PREDECESSOR_CATALOG_SHA256)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO policy_device (guid) VALUES (?)")
+            .bind(GUID)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO policy_enrollment (id, device_guid, public_key, authority, signer_sha256,
+                platform, catalog_sha256, applied_revision, delivered_revision, revoked_revision)
+             VALUES (?, ?, ?, ?, ?, 'linux', ?, 40, 40, ?)",
+        )
+        .bind(id)
+        .bind(GUID)
+        .bind(public.as_ref())
+        .bind(ORIGIN)
+        .bind(&signer.fingerprint)
+        .bind(PREDECESSOR_CATALOG_SHA256)
+        .bind(revocation)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        state.policy().initialize_catalog().await.unwrap();
+        assert_eq!(
+            state.policy().groups().await.unwrap()["revision"],
+            (old_revision + 1).to_string()
+        );
+
+        let make_request = |applied: &str, status: &str| {
+            let nonce = challenge(&signer, "sync", Some(id));
+            device_proof(
+                &public,
+                &secret,
+                &nonce,
+                None,
+                Some(id),
+                Some((applied, None)),
+                status,
+            )
+        };
+        let mut old_request = make_request("40", "applied");
+        let bytes = BASE64_STANDARD
+            .decode(old_request["payload"].as_str().unwrap())
+            .unwrap();
+        let mut proof: Value = serde_json::from_slice(&bytes).unwrap();
+        proof["catalog_sha256"] = PREDECESSOR_CATALOG_SHA256.into();
+        let bytes = serde_json::to_vec(&proof).unwrap();
+        let signature = sign::sign_detached(&signed_bytes(PROOF_PREFIX, &bytes), &secret);
+        old_request["payload"] = BASE64_STANDARD.encode(bytes).into();
+        old_request["signature"] = BASE64_STANDARD.encode(signature.to_bytes()).into();
+        let old_reply = state
+            .policy()
+            .sync(&signer, serde_json::from_value(old_request).unwrap())
+            .await;
+
+        let reply = state
+            .policy()
+            .sync(
+                &signer,
+                serde_json::from_value(make_request("40", "applied")).unwrap(),
+            )
+            .await
+            .unwrap();
+        let signed = serde_json::to_value(reply).unwrap();
+        let delivered = check_snapshot(&signed, &signer.public).unwrap();
+        assert_eq!(delivered["revision"], "41");
+        if revocation.is_some() {
+            assert_eq!(serde_json::to_value(old_reply.unwrap()).unwrap(), signed);
+            assert_eq!(delivered["catalog_sha256"], PREDECESSOR_CATALOG_SHA256);
+            assert_eq!(delivered["disposition"], "revoked");
+            let ack = state
+                .policy()
+                .sync(
+                    &signer,
+                    serde_json::from_value(make_request("41", "revoked")).unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(serde_json::to_value(ack).unwrap(), signed);
+        } else {
+            assert!(matches!(old_reply, Err(PolicyError::CatalogMismatch)));
+            assert_eq!(delivered["catalog_sha256"], catalog().unwrap().sha256);
+            assert_eq!(delivered["disposition"], "active");
+        }
+    }
 }
 
 #[tokio::test]

@@ -20,6 +20,9 @@ use url::Url;
 use utils::Token;
 use uuid::Uuid;
 
+const PREDECESSOR_CATALOG_SHA256: &str =
+    "712b950634b3f917956a40e606255de739e0d81f1de60dbe3c04d556986db2ee";
+
 const SCHEMA: u32 = 1;
 const CHALLENGE_PREFIX: &[u8] = b"TcDesk/policy/v1/challenge\0";
 const CHALLENGE_TTL: i64 = 90;
@@ -568,7 +571,10 @@ impl PolicyStore<'_> {
         } else {
             catalog_hash
         };
-        if proof.catalog_sha256 != *expected {
+        let upgraded_client_awaiting_revocation = enrollment.revoked_revision.is_some()
+            && expected == PREDECESSOR_CATALOG_SHA256
+            && proof.catalog_sha256 == *catalog_hash;
+        if proof.catalog_sha256 != *expected && !upgraded_client_awaiting_revocation {
             sqlx::query("UPDATE policy_enrollment SET status = 'catalog_mismatch', effective_report = NULL, last_sync_at = unixepoch() WHERE id = ?")
                 .bind(id).execute(&mut *tx).await?;
             tx.commit().await?;
