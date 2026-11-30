@@ -232,6 +232,7 @@ enum EffectiveSource {
     Default,
     PermissionCeiling,
     SessionDependent,
+    Unsupported,
 }
 
 #[derive(Deserialize, Serialize)]

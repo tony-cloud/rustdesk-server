@@ -91,14 +91,15 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     rules.layer(
         &Scope::global(),
         serde_json::from_value(json!({
-            "defaults": {"enable-confirm-closing-tabs": false}, "enforced": {},
+            "defaults": {"enable-confirm-closing-tabs": false, "show-remote-cursor": true, "view-style": "adaptive"},
+            "enforced": {},
         }))
         .unwrap(),
     );
     rules.layer(
         &device,
         serde_json::from_value(json!({
-            "defaults": {}, "enforced": {"enable-clipboard": false},
+            "defaults": {}, "enforced": {"enable-clipboard": false, "image-quality": "balanced"},
         }))
         .unwrap(),
     );
@@ -408,8 +409,8 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         scope_reply["effective_report"]["sources"]["enable-clipboard"],
         "permission_ceiling"
     );
-    state.policy().publish(&admin, Scope::global(), serde_json::from_value(json!({
-        "base_revision": "2", "rules": {"defaults": {"enable-confirm-closing-tabs": true}, "enforced": {}}
+    state.policy().publish(&admin, Scope::parse("device", GUID).unwrap(), serde_json::from_value(json!({
+        "base_revision": "2", "rules": {"defaults": {"view-style": "adaptive"}, "enforced": {}}
     })).unwrap()).await.unwrap();
     let scope_reply = state
         .policy()
@@ -422,12 +423,109 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         "2"
     );
 
+    let nonce = challenge(&signer, "sync", Some(id));
+    let request = device_proof(
+        &public,
+        &secret,
+        &nonce,
+        None,
+        Some(id),
+        Some(("2", None)),
+        "applied",
+    );
+    let sent = state
+        .policy()
+        .sync(&signer, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    let sent = check_snapshot(&serde_json::to_value(sent).unwrap(), &signer.public).unwrap();
+    assert_eq!(sent["defaults"]["view-style"]["value"], "adaptive");
+    assert!(sent["unsupported"].is_null());
+
+    let nonce = challenge(&signer, "sync", Some(id));
+    let request = device_proof(
+        &public,
+        &secret,
+        &nonce,
+        None,
+        Some(id),
+        Some(("3", Some(json!({"view-style": "unsupported"})))),
+        "applied",
+    );
+    state
+        .policy()
+        .sync(&signer, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    let status = state.policy().status(GUID).await.unwrap();
+    let enrollment = &status["enrollment"];
+    assert_eq!(enrollment["applied_revision"], "3");
+    assert_eq!(enrollment["status"], "unsupported");
+    assert_eq!(enrollment["unsupported"], json!([]));
+    assert_eq!(
+        enrollment["effective_report"]["sources"]["view-style"],
+        "unsupported"
+    );
+
+    state
+        .policy()
+        .publish(
+            &admin,
+            Scope::parse("device", GUID).unwrap(),
+            serde_json::from_value(json!({
+                "base_revision": "3", "rules": {"defaults": {}, "enforced": {}}
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let nonce = challenge(&signer, "sync", Some(id));
+    let request = device_proof(
+        &public,
+        &secret,
+        &nonce,
+        None,
+        Some(id),
+        Some(("3", None)),
+        "applied",
+    );
+    let cleared = state
+        .policy()
+        .sync(&signer, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    let cleared = check_snapshot(&serde_json::to_value(cleared).unwrap(), &signer.public).unwrap();
+    assert_eq!(cleared["defaults"], json!({}));
+
+    let nonce = challenge(&signer, "sync", Some(id));
+    let request = device_proof(
+        &public,
+        &secret,
+        &nonce,
+        None,
+        Some(id),
+        Some(("4", Some(json!({"view-style": "unsupported"})))),
+        "applied",
+    );
+    state
+        .policy()
+        .sync(&signer, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    let status = state.policy().status(GUID).await.unwrap();
+    assert_eq!(status["enrollment"]["applied_revision"], "4");
+    assert_eq!(status["enrollment"]["status"], "applied");
+    assert_eq!(
+        status["enrollment"]["effective_report"]["sources"],
+        json!({})
+    );
+
     state
         .policy()
         .revoke(
             &admin,
             GUID,
-            serde_json::from_value(json!({"base_revision": "3"})).unwrap(),
+            serde_json::from_value(json!({"base_revision": "4"})).unwrap(),
         )
         .await
         .unwrap();
@@ -440,7 +538,7 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         &nonce,
         None,
         Some(id),
-        Some(("2", None)),
+        Some(("4", None)),
         "applied",
     );
     let revoked = state
@@ -449,7 +547,7 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         .await
         .unwrap();
     let revoked = check_snapshot(&serde_json::to_value(revoked).unwrap(), &signer.public).unwrap();
-    assert_eq!(revoked["revision"], "4");
+    assert_eq!(revoked["revision"], "5");
     assert_eq!(revoked["disposition"], "revoked");
     assert_eq!(revoked["enforced"], json!({}));
     let nonce = challenge(&signer, "sync", Some(id));
@@ -459,7 +557,7 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
         &nonce,
         None,
         Some(id),
-        Some(("4", None)),
+        Some(("5", None)),
         "revoked",
     );
     state

@@ -211,8 +211,9 @@ to a policy group, add or load its GUID under **Devices and groups**.
    Issue a ticket and give it to the local administrator through a protected channel. The ticket expires
    after ten minutes.
 3. The local administrator runs the elevated `--policy enroll https://api.example.com` command and
-   supplies the ticket at the prompt. Reload the device status in the console to see its applied revision.
-   The device policy preview shows setting sources reported for that revision, such as a fixed build setting.
+   supplies the ticket at the prompt. Reload the device status in the console to see its received revision.
+   The device policy preview shows sources reported for that revision, including settings the device build
+   cannot apply. The delivery status shows partial support when the device acknowledges such a revision.
    The desktop sends one source label per observed setting. An acknowledgement without source
    observations clears the displayed report.
    A revoked device can still retrieve and acknowledge its signed revocation while the original HTTPS

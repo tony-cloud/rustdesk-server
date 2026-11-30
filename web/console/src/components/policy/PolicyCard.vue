@@ -144,14 +144,17 @@
                   <dt class="text-gray-600">Key fingerprint</dt><dd class="break-all font-mono text-xs">{{ status.enrollment.fingerprint }}</dd>
                   <dt class="text-gray-600">Target revision</dt><dd>{{ status.enrollment.target_revision }}</dd>
                   <dt class="text-gray-600">Sent revision</dt><dd>{{ status.enrollment.delivered_revision ?? '—' }}</dd>
-                  <dt class="text-gray-600">Applied revision</dt><dd>{{ status.enrollment.applied_revision ?? '—' }}</dd>
+                  <dt class="text-gray-600">Received revision</dt><dd>{{ status.enrollment.applied_revision ?? '—' }}</dd>
                   <dt class="text-gray-600">Last sync</dt><dd>{{ time(status.enrollment.last_sync_at) }}</dd>
                   <template v-if="status.enrollment.effective_report">
                     <dt class="text-gray-600">Last desktop report</dt>
                     <dd>Revision {{ status.enrollment.effective_report.revision }} · {{ time(status.enrollment.effective_report.at) }}</dd>
                   </template>
                   <template v-if="status.enrollment.unsupported.length">
-                    <dt class="text-gray-600">Unsupported</dt><dd class="break-words">{{ status.enrollment.unsupported.join(', ') }}</dd>
+                    <dt class="text-gray-600">Unsupported on this platform</dt><dd class="break-words">{{ status.enrollment.unsupported.join(', ') }}</dd>
+                  </template>
+                  <template v-if="buildUnsupported.length">
+                    <dt class="text-gray-600">Unsupported in this build</dt><dd class="break-words">{{ buildUnsupported.join(', ') }}</dd>
                   </template>
                 </template>
               </dl>
@@ -270,9 +273,9 @@ const audit = ref<AuditEvent[]>([])
 
 const statusLabels = {
   pending: 'Pending device acknowledgement',
-  applied: 'Applied',
+  applied: 'Acknowledged',
   revoked: 'Revocation acknowledged',
-  unsupported: 'Applied with unsupported settings',
+  unsupported: 'Partially supported',
   catalog_mismatch: 'Catalog mismatch',
 }
 const statusLabel = computed(() => {
@@ -281,6 +284,12 @@ const statusLabel = computed(() => {
   if (!enrollment) return 'Unenrolled'
   if (enrollment.disposition === 'revoked' && enrollment.status === 'pending') return 'Revocation pending'
   return statusLabels[enrollment.status]
+})
+const buildUnsupported = computed(() => {
+  const enrollment = status.value?.enrollment
+  const report = enrollment?.effective_report
+  if (!report || report.revision !== enrollment?.target_revision) return []
+  return Object.keys(report.sources).filter(key => report.sources[key] === 'unsupported')
 })
 const actions: Record<string, string> = {
   catalog: 'Update catalog', publish: 'Publish settings', rollback: 'Restore settings',

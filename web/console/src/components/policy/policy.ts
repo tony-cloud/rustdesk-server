@@ -23,7 +23,7 @@ export type CatalogReply = {
   catalog: { schema_version: number; sha256: string; entries: CatalogEntry[] }
   delivery: { authority: string; fingerprint: string } | null
 }
-export type EffectiveSource = 'fixed' | 'enforced' | 'local' | 'default' | 'permission_ceiling' | 'session_dependent'
+export type EffectiveSource = 'fixed' | 'enforced' | 'local' | 'default' | 'permission_ceiling' | 'session_dependent' | 'unsupported'
 export type EffectiveReport = { revision: string; at: number; sources: Record<string, EffectiveSource> }
 export type ScopeReply = {
   revision: string
@@ -73,6 +73,7 @@ export const sourceLabels: Record<EffectiveSource, string> = {
   default: 'Policy default',
   permission_ceiling: 'Host permission restriction',
   session_dependent: 'Varies by peer',
+  unsupported: 'Unsupported in this build',
 }
 export const classes: Record<string, string> = {
   runtime: 'Runtime setting',

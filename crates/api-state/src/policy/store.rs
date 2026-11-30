@@ -607,23 +607,58 @@ impl PolicyStore<'_> {
             "SELECT public_key, authority, revoked_revision, delivered_revision, applied_revision, last_sync_at, status, platform, unsupported, effective_report
              FROM policy_enrollment WHERE device_guid = ? ORDER BY revoked_revision IS NULL DESC, revoked_revision DESC LIMIT 1",
         ).bind(guid).fetch_optional(&mut *tx).await?;
-        tx.commit().await?;
-        let enrollment = enrollment.map(|row| {
+        let enrollment = if let Some(row) = enrollment {
             let revoked: Option<i64> = row.get("revoked_revision");
             let delivered: Option<i64> = row.get("delivered_revision");
             let applied: Option<i64> = row.get("applied_revision");
             let status: &str = row.get("status");
             let target = revoked.unwrap_or(revision);
             let unsupported: Vec<String> = serde_json::from_str(row.get("unsupported"))?;
-            let effective_report = row.get::<Option<&str>, _>("effective_report")
-                .map(serde_json::from_str::<Value>).transpose()?;
-            let delivery = if status == "catalog_mismatch" { status } else if applied != Some(target) { "pending" } else if !unsupported.is_empty() { "unsupported" } else { status };
-            Ok::<Value, PolicyError>(json!({ "fingerprint": sha256_hex(row.get::<&[u8], _>("public_key")),
+            let mut effective_report = row
+                .get::<Option<&str>, _>("effective_report")
+                .map(serde_json::from_str::<Value>)
+                .transpose()?;
+            let sources = effective_report
+                .as_mut()
+                .and_then(|report| report.get_mut("sources"))
+                .and_then(Value::as_object_mut);
+            let build_unsupported = match sources {
+                Some(sources)
+                    if revoked.is_none()
+                        && applied == Some(revision)
+                        && sources.values().any(|source| source == "unsupported") =>
+                {
+                    let scope = Scope::parse("device", guid)?;
+                    let resolved = resolve(&mut tx, &scope, group_id.as_deref()).await?;
+                    sources.retain(|key, source| {
+                        source != "unsupported"
+                            || resolved.defaults.contains_key(key)
+                            || resolved.enforced.contains_key(key)
+                    });
+                    sources.values().any(|source| source == "unsupported")
+                }
+                _ => false,
+            };
+            let delivery = if status == "catalog_mismatch" {
+                status
+            } else if applied != Some(target) {
+                "pending"
+            } else if !unsupported.is_empty() || build_unsupported {
+                "unsupported"
+            } else {
+                status
+            };
+            Some(
+                json!({ "fingerprint": sha256_hex(row.get::<&[u8], _>("public_key")),
                 "authority": row.get::<&str, _>("authority"), "platform": row.get::<&str, _>("platform"), "unsupported": unsupported, "disposition": if revoked.is_some() { "revoked" } else { "active" },
                 "status": delivery, "target_revision": target.to_string(),
                 "delivered_revision": delivered.map(|n| n.to_string()),
-                "applied_revision": applied.map(|n| n.to_string()), "last_sync_at": row.get::<Option<i64>, _>("last_sync_at"), "effective_report": effective_report }))
-        }).transpose()?;
+                "applied_revision": applied.map(|n| n.to_string()), "last_sync_at": row.get::<Option<i64>, _>("last_sync_at"), "effective_report": effective_report }),
+            )
+        } else {
+            None
+        };
+        tx.commit().await?;
         Ok(
             json!({ "revision": revision.to_string(), "group_id": group_id, "ticket_pending": ticket_pending, "enrollment": enrollment }),
         )
