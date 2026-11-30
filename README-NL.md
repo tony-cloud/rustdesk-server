@@ -1,50 +1,127 @@
 <p align="center">
-  <a href="#how-to-build-manually">Manually</a> •
-  <a href="#docker-images">Docker</a> •
-  <a href="#how-to-create-a-keypair">Keypair</a> •
-  <a href="#packages">Binaries</a> •
-  <a href="#env-variables">Variables</a><br>
+  <a href="#install">Install</a> •
+  <a href="#first-run">First run</a> •
+  <a href="#configuration">Configuration</a> •
+  <a href="#clients">Clients</a> •
+  <a href="#build-it-yourself">Build</a> •
+  <a href="https://sctg-development.github.io/sctgdesk-server/">Manual</a><br>
   [<a href="README-FR.md">French</a>] | [<a href="README-DE.md">Deutsch</a>] | [<a href="README-NL.md">Nederlands</a>] | [<a href="README-TW.md">繁體中文</a>] | [<a href="README-ZH.md">简体中文</a>] | [<a href="README-RU.md">Русский</a>]<br>
 </p>
 
-# SctgDesk Server Programma
+# SCTGDesk
 
 ![Docker Pulls](https://img.shields.io/docker/pulls/sctg/sctgdesk-server)
-[![build](https://github.com/sctg-development/sctgdesk-server/actions/workflows/multiarch-docker-hub.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/multiarch-docker-hub.yml)
-[![build](https://github.com/sctg-development/sctgdesk-server/actions/workflows/macos-intel-build.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/macos-intel-build.yml)
-[![build](https://github.com/sctg-development/sctgdesk-server/actions/workflows/windows.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/windows.yml)
+[![CI](https://github.com/sctg-development/sctgdesk-server/actions/workflows/ci.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/ci.yml)
 
-[**Binaire download**](https://github.com/sctg-development/sctgdesk-server/releases)
+SCTGDesk is een zelfgehoste remote-desktopserver, met eigen clients, afgeleid van[RustDesk](https://github.com/rustdesk/rustdesk). Het is vrije software onder de**AGPL-3.0**.
 
-[**API-documentatie**](https://sctg-development.github.io/sctgdesk-api-server/)
+> **SCTGDesk is een onafhankelijk project. Het is niet gelieerd aan, niet gesponsord door of gesponsord door het RustDesk-project
+> of Purslane Ltd.**"RustDesk" is de naam van dat project; het wordt hier alleen gebruikt om aan te geven wat deze software is
+> afgeleid van en compatibel met.
 
-Dit is een aangepaste versie van RustDesk Server, die gratis en open source is.
+Deze repository is het hele project: de server, de API-server, de webconsole en de client-overlay. Het vervangt
+De voormalige repositories`sctgdesk-api-server`en`sctgdesk`, die zijn gearchiveerd.
 
-*   Het eerste verschil is dat deze versie de nieuwe *Tcp* modus inbegrepen in de RustDesk Server Pro-versie.
-*   Het tweede verschil is dat deze versie een voorlopige implementatie van de Rustdesk Server Pro API-server bevat.
-    *   Ondersteuning voor persoonlijk adresboek
-    *   Ondersteuning voor gedeeld adresboek op groepsniveau
-        *   alleen-lezen, lezen-schrijven, admin
-    *   Ondersteuning voor gedeeld adresboek op gebruikersniveau
-        *   alleen-lezen, lezen-schrijven, admin
-*   Het derde verschil is dat deze versie een voorlopige implementatie van een eenvoudige webconsole bevat.
+## Wat je krijgt
 
-De webconsole is toegankelijk op het adres `http://<server-ip>:21114/` met login "admin" en wachtwoord "Hallo, wereld!" .\
-U kunt de API-documentatie in de ingebouwde API-server doorzoeken op het adres `http://<server-ip>:21114/api/doc/`.
+*   De RustDesk-server:`hbbs`(ID en rendez-vousserver) en`hbbr`(relay), plus`rustdesk-utils`(sleutelparen, 
+    connectiviteitscontrole). Compatibel met de officiële RustDesk-clients.
+*   De serverzijde van de**versleutelde TCP- en WebSocket-verbinding**(sleuteluitwisselingsversies 0 en 1), waarvan de
+    open-source upstream server wordt niet geïmplementeerd. Dit is wat de**webclient**Werken.
+*   A**REST API**ingebed in`hbbs`, compatibel met de clients: login (wachtwoord, OpenID Connect / OAuth2: 
+    GitHub, Dex of een standaard OAuth2-provider), sessies die een herstart overleven, persoonlijke en gedeelde adresboeken (per gebruiker en
+    per groep, alleen-lezen / lezen-schrijven / beheerder), gebruikers en groepen, software-update-eindpunten.
+*   A**webconsole**om dat allemaal te beheren, en interactieve API-documentatie.
+*   A**Verbindingsgeschiedenis**met een aantekening bij elke verbinding (wat er is gedaan), doorzoekbaar en exporteerbaar naar CSV, ingevuld door de RustDesk-clients.
+*   Een optie om niet-geauthenticeerde controle te weigeren (`--logged-in-only`).
+*   A**cliënt**(`client/`): upstream RustDesk plus een kleine overlay, bij bouwtijd voorzien van jouw naam, servers en
+    key; en een**webclient**.
 
-Een niet-interactieve API-documentatie is beschikbaar op [sctgdesk-api-server opslagplaats](https://sctg-development.github.io/sctgdesk-api-server/).
+## Eén server, elk platform
 
-## Geef het project een ster
+Dezelfde server draait op een datacenter, een Windows-server, een Mac, een Raspberry Pi of een router, vanaf dezelfde
+Release, met de formaten die elk platform verwacht:
 
-**Als je mijn werk waardeert, overweeg dan om het een ster te geven! 🤩 of een** [![](https://img.shields.io/static/v1?label=Sponsor\&message=%E2%9D%A4\&logo=GitHub\&color=%23fe8e86)](https://github.com/sponsors/sctg-development)
+| Platform | Architecturen | Hoe je het krijgt |
+|---|---|---|
+|**Linux**| amd64, arm64, armv7 (armhf) |`deb`en`rpm`pakketten,**ondertekende apt- en dnf-repositories**, statische binairs, Docker-afbeelding (amd64, arm64) |
+|**OpenWrt**25,12+ | x86\_64, aarch64, armv7,**MIPS big endian**(ath79) en**MIPS kleine endian**(ramips) |**ondertekend`apk`repository**, met een`procd`service en UCI-configuratie |
+|**Windows**| amd64, arm64 | zip,**Winget**, en**native Windows-services**(`sc.exe`) |
+|**macOS**| Intel, Apple Silicon | zip |
 
-## TL; DR
+Elke Linux- en OpenWrt-binary is**statisch**(musl): geen bibliotheek om te installeren, hetzelfde bestand op welke distributie dan ook.
 
-U kunt het volgende gebruiken `docker-compose.yml` bestand om de server te starten:
+Compatibiliteit komt voorop: de server moet blijven werken met officiële RustDesk-clients en onze wijzigingen voor upstream
+bestanden worden klein gehouden zodat nieuwe upstream-releases kunnen worden samengevoegd.
+
+## Installeren
+
+Kies er één. Wat je ook kiest, je hebt een**Sleutelpaar**en de poorten daaronder.
+
+### Linux-pakketten (deb, rpm) en pakketrepositories
+
+Elke release heeft`sctgdesk-server-hbbs`,`sctgdesk-server-hbbr`en`sctgdesk-server-utils`voor**amd64**,**arm64**en**armv7**(32-bit ARM,`armhf`), als`.deb`en`.rpm`, opgebouwd uit statische musl-binaries (geen bibliotheekafhankelijkheid). Zij
+vervang de eerste`rustdesk-server-*`pakketten.
+
+**Uit de ondertekende repositories**(updates met het systeem):
+
+```bash
+# Debian, Ubuntu
+sudo mkdir -p /etc/apt/keyrings
+sudo curl -fsSL https://sctg-development.github.io/sctgdesk-server/apt/sctgdesk.gpg -o /etc/apt/keyrings/sctgdesk.gpg
+echo "deb [signed-by=/etc/apt/keyrings/sctgdesk.gpg] https://sctg-development.github.io/sctgdesk-server/apt stable main" |
+  sudo tee /etc/apt/sources.list.d/sctgdesk.list
+sudo apt update && sudo apt install sctgdesk-server-hbbs sctgdesk-server-hbbr
+
+# Fedora, RHEL and clones: see docs/repositories.md for the .repo file, then
+sudo dnf install sctgdesk-server-hbbs sctgdesk-server-hbbr
+```
+
+**Of uit de bestanden van een release:**
+
+```bash
+sudo apt install ./sctgdesk-server-hbbs_*_amd64.deb ./sctgdesk-server-hbbr_*_amd64.deb ./sctgdesk-server-utils_*_amd64.deb
+# or: sudo dnf install ./sctgdesk-server-*.rpm
+```
+
+Een eerste installatie op een lege datamap start beide services met een willekeurig toetspaar; opties gaan in`/etc/default/sctgdesk-hbbs`en`-hbbr`(zie[De Implementatiegids](docs/deployment.md), wat ook de
+Migratie uit het eerste`rustdesk-server-*`Pakketten:**verwijder ze niet**). Een upgrade start de diensten opnieuw op
+die draaien. Data is binnen`/var/lib/rustdesk-server`, logt in`/var/log/rustdesk-server`; De eenheden draaien als root.
+
+De repositories en de ondertekeningssleutels worden beschreven in[Pakketrepositories](docs/repositories.md).
+
+### OpenWrt
+
+Voor OpenWrt 25.12 en later (`apk`), op x86\_64, ARM (aarch64, armv7) en MIPS (`mips_24kc`voor ath79,`mipsel_24kc`voor
+ramips) routers:
+
+```sh
+wget -O /etc/apk/keys/sctgdesk.rsa.pub https://sctg-development.github.io/sctgdesk-server/apk/sctgdesk.rsa.pub
+. /etc/openwrt_release        # DISTRIB_ARCH: the architecture of the packages of your router, for example mips_24kc
+echo "https://sctg-development.github.io/sctgdesk-server/apk/$DISTRIB_ARCH/APKINDEX.tar.gz" > /etc/apk/repositories.d/sctgdesk.list
+apk update && apk add sctgdesk-server-hbbs sctgdesk-server-hbbr
+```
+
+Elk programma is een`procd`service geconfigureerd met UCI (`/etc/config/sctgdesk-hbbs`).`hbbs`is ongeveer 13 MB op MIPS (gebouwd
+voor grootte) en 33 MB op de andere architecturen: tenzij de flash ruimte heeft, zet deze en zijn data op een USB-schijf of een
+extroot;`hbbr`is 3 MB. De`mips_24kc`build werd getest op twee echte ath79-routers (QCA9558 en QCA956X); de andere
+architecturen werden uitgevoerd onder QEMU of alleen op andere hardware. Oudere OpenWrt-releases en andere
+architecturen kunnen de statische binaries van een release gebruiken. Details:[Pakketrepositories](docs/repositories.md).
+
+### Binaries (Linux, Windows, macOS)
+
+De[Releases](https://github.com/sctg-development/sctgdesk-server/releases)pagina heeft ook zip-archieven met`hbbs`,`hbbr`en`rustdesk-utils`voor Windows (amd64, arm64) en macOS (Intel, Apple Silicon), met`SHA256SUMS-*`bestanden. 
+Pak ze uit en voer ze vervolgens uit vanuit de map waar de data zich zouden moeten bevinden (zie[Eerste run](#first-run)).
+
+Aan**Windows**ze kunnen worden geïnstalleerd met`winget install SCTG.SCTGDeskServer --scope machine`en als diensten worden uitgevoerd
+(`hbbs.exe --windows-service`, aangemaakt met`sc.exe`): zie[Op Windows](docs/windows.md).
+
+### Docker
+
+Afbeeldingen worden gepubliceerd op[Docker-hub](https://hub.docker.com/r/sctg/sctgdesk-server/)als`sctg/sctgdesk-server`. 
+Opslaan als`docker-compose.yml`, ter vervanging`sctgdesk.example.com`met het adres van uw server:
 
 ```yaml
-version: '3'
-
 networks:
   sctgdesk-net:
     external: false
@@ -82,35 +159,121 @@ services:
     restart: unless-stopped
 ```
 
-en start de server met:
-
 ```bash
-mkdir -p data
-docker-compose up 
+mkdir -p data && docker compose up -d
 ```
 
-## Binaries
+Voor SELinux, voeg toe`:z`naar het volume, of gebruik`--security-opt label=disable`. Zonder`--net=host`Directe peer-to-peer
+verbindingen werken niet (alles gaat via het relais). Een helmkaart staat in`deploy/helm`(te herstructureren) en
+een voorbeeld manifest in`kubernetes/`.
 
-Binaire bestanden zijn beschikbaar voor de volgende platforms:
+### Ports
 
-*   Linux x86\_64 statisch gekoppeld
-*   Linux arm64 statisch gekoppeld
-*   Linux armv7 statisch gekoppeld
-*   MacOS Intel
-*   MacOS Apple Silicium
-*   Windows x86\_64
+| Port | Protocol | Gebruikt door | Doel |
+|---|---|---|---|
+| 21114 | TCP |`hbbs`| REST API, webconsole, API-documentatie (`--api-port`) |
+| 21115 | TCP |`hbbs`| NAT-typetest |
+| 21116 | TCP +**UDP**|`hbbs`| ID / rendezvous |
+| 21117 | TCP |`hbbr`| relay |
+| 21118 | TCP |`hbbs`| WebSocket (webclient) |
+| 21119 | TCP |`hbbr`| WebSocket (webclient) |
 
-### Standaard admin-gebruiker
+Open ze op uw firewall. De API- en WebSocket-poorten moeten zich achter een TLS-reverse proxy op het internet bevinden: zie
+de[Implementatiegids](docs/deployment.md).
 
-De standaard admin-gebruiker wordt gemaakt met de gebruikersnaam `admin` en het wachtwoord `Hello,world!`. U kunt het wachtwoord wijzigen na de eerste keer inloggen op de webconsole.
+## Eerste run
 
-## API Standalone versie
+`hbbs`en`hbbr`bewaar hun gegevens (sleutelpaar, SQLite-database) in de**Huidige directory**.
 
-De api standalone versie is een versie van de server die de API-server en de webconsole bevat, maar niet de rendez-vous server.\
-De standalone versie is beschikbaar in een eigen repository [sctgdesk-api-server](https://github.com/sctg-development/sctgdesk-api-server).\
-Voor alle api- of webconsole-gerelateerde problemen verwijzen wij u naar de [sctgdesk-api-server](https://github.com/sctg-development/sctgdesk-api-server) opslagplaats.
+```bash
+mkdir -p /var/lib/sctgdesk && cd /var/lib/sctgdesk
+hbbr &
+hbbs -r relay.example.com &
+```
 
-## Schermafbeeldingen
+Bij de eerste start`hbbs`aanmaakt`id_ed25519`(geheim) en`id_ed25519.pub`(de**publieke sleutel**, die je aan geeft
+je klanten). Om zelf een sleutelpaar te maken, of om er één te controleren:
+
+```bash
+rustdesk-utils genkeypair
+rustdesk-utils validatekeypair <public key> <secret key>
+```
+
+Om clients die de sleutel niet hebben te weigeren, start je beide servers met`-k <key>`(of`KEY=<key>`). Controleer of een
+server antwoordt op al zijn poorten met`rustdesk-utils doctor <server>`.
+
+**Standaard admin.**De webconsole staat op`http://<server>:21114/`en de API-documentatie op`http://<server>:21114/api/doc/`. Een nieuwe database heeft de gebruiker`admin`met het wachtwoord`Hello,world!`, wat is
+Publiek:**wijzig het bij de eerste aanmelding**.
+
+## Configuratie
+
+`hbbs`en`hbbr`Opties kiezen op de opdrachtregel (`hbbs --help`) en vanuit omgevingsvariabelen, of een`.env`Bestand.
+
+| variabele | binair | beschrijving |
+| --- | --- | --- |
+| ALWAYS_USE_RELAY | hbbs | indien ingesteld op**"Y"**Directe peerverbinding wordt niet toegestaan |
+| DB_URL | hbbs | pad van de SQLite-database (standaard`./db_v2.sqlite3`) |
+| LOGGED_IN_ONLY | HBBS | indien ingesteld op**"Y"**alleen ingelogde gebruikers kunnen een peer bedienen (hetzelfde als`--logged-in-only`) |
+| ALLOW_REMOTE_BACKUP | hbbs | indien ingesteld op**"Y"**, een beheerder kan een back-up downloaden (database, sleutelpaar, configuratie) met`GET /api/backup`of vanaf de console (hetzelfde als`--allow-remote-backup`); standaard uit, zie[De Implementatiegids](docs/deployment.md#download-a-backup)|
+| REQUIRE_KX_V1 | HBBS | indien ingesteld op**"Y"**weigert clients die de legacy (versie 0) TCP-sleuteluitwisseling gebruiken (hetzelfde als`--require-kx-v1`) |
+| DOWNGRADE_START_CHECK | HBR | vertraging (in seconden) vóór downgrade-controle |
+| DOWNGRADE_THRESHOLD | HBBR | Drempel voor downgrade check (bit/ms) |
+| KEY | hbbs/hbbr | als ingesteld dwing je het gebruik van een specifieke sleutel af, als ingesteld op**"\_"**het gebruik van willekeurige toets afdwingen |
+| LIMIT_SPEED | HBBR | snelheidslimiet (in Mb/s) |
+| OAUTH2\_CONFIG_FILE | hbbs | pad van het OAuth2 / OpenID Connect-providerbestand (`oauth2.toml`) |
+| OAUTH2\_CREATE_USER | HBBS | indien ingesteld op**"1"**Een gebruiker aanmaken bij de eerste login met een provider |
+| PORT | HBBS/HBBR | Luisterpoort (21116 voor HBBS - 21117 voor HBBR) |
+| HEALTH_PORT | hbbr | indien ingesteld, antwoordt HBBR`GET /livez`en`GET /readyz`(HTTP) op deze poort; standaard uit |
+| RELAY | HBBS | IP-adres/DNS-naam van de machines waarop HBR draait (gescheiden door komma) |
+| LOG_FORMAT | HBBS, HBB |**"JSON"**: één JSON-object per loglijn (`time`,`level`,`target`,`file`,`line`,`msg`); Standaard: tekst |
+| RUST_LOG | alles | debugniveau instellen (fout|waarschuwing|info|debug|trace) |
+| ROCKET_SECRET_KEY | hbbs | sleutel die de cookies van de API-server ondertekent (base64, 64 bytes). Standaard: gegenereerd bij de eerste start in`secret_key.txt`naast de database |
+| S3CONFIG_FILE | hbbs | pad van het software-updatebestand (`s3config.toml`) |
+| SINGLE_BANDWIDTH | HBBR | maximale bandbreedte voor één enkele verbinding (in Mb/s) |
+| TOTAL_BANDWIDTH | HBBR | maximale totale bandbreedte (in Mb/s) |
+
+### Alleen ingelogde gebruikers kunnen het bedienen
+
+`--logged-in-only`(of`LOGGED_IN_ONLY=Y`) maakt`hbbs`vraag de API-server of het token van de client een live is
+sessie voordat het twee peers verbindt. Iedereen kan zijn apparaat nog steeds registreren, maar niemand kan een apparaat bedienen
+zonder in te loggen. Een client die niet is ingelogd ziet "De verbinding is niet toegestaan. U bent niet ingelogd."; één
+wiens sessie eindigde toont "Uw sessie is verlopen."
+
+### Log in met GitHub, Dex of een andere OAuth2-provider
+
+Kopieer`oauth2.toml`en vul de aanbieders in die u gebruikt (elk heeft een aanvraag nodig die geregistreerd is bij de aanbieder, wiens aanbieder
+callback is uw API-server). De aanbiedertypes die kunnen inloggen zijn`Github`,`Dex`en het generieke`Oauth2`(any
+standaard OAuth2 / OpenID Connect-provider: u geeft de adressen op). De webconsole controleert een bestand tegen het echte
+provider voordat je het opslaat. Stel dan in`OAUTH2_CONFIG_FILE=oauth2.toml`, en`OAUTH2_CREATE_USER=1`om de
+gebruiker bij de eerste inlog. Zie de[Implementatiegids](docs/deployment.md#login-with-openid-connect-and-oauth2).
+
+### Updates van de client
+
+De clients kunnen op uw API-server naar nieuwe versies zoeken in plaats van op GitHub: dat antwoordt`POST /api/software/version/latest`(de controle van huidige RustDesk-clients) en`GET /api/software/releases/latest`. 
+De nieuwste versie en de downloadlinks worden voorgelezen vanaf`s3config.toml`(S3-compatibele opslag), zie[de REST API](docs/api.md#software-update-endpoints).
+
+## Klanten
+
+*   **Officiële RustDesk-clients**Werk samen met deze server: geef ze je server en je publieke sleutel.
+*   **De SCTGDesk-client**is upstream RustDesk plus onze overlay (naam, iconen, standaardservers en sleutel). Jij bouwt het
+    Voor uw eigen servers, zie[aangepaste builds](docs/custom-builds.md#the-client). De**webclient**is gebouwd uit
+    Dezelfde overlay.
+
+## Bouw het zelf
+
+Je hebt een Rust-toolchain nodig en, voor de webconsole, Node.js 20.
+
+```bash
+git clone --recurse-submodules https://github.com/sctg-development/sctgdesk-server
+cd sctgdesk-server
+export DATABASE_URL=sqlite://$(pwd)/db_v2.sqlite3     # the sqlx macros check queries at compile time
+cargo build --release --locked                         # hbbs, hbbr, rustdesk-utils in target/release
+```
+
+Set`SCTGDESK_SKIP_WEB_BUILD=1`om te bouwen zonder Node.js (de console is dan een tijdelijke aanduiding). De[Ontwikkelaarshandleiding](https://sctg-development.github.io/sctgdesk-server/)Omvat het bouwen, testen, aangepaste servers en
+Client builds, verpakkingen, releases en synchronisatie met upstream.
+
+## Screenshots
 
 ### Webconsole
 
@@ -130,11 +293,11 @@ Voor alle api- of webconsole-gerelateerde problemen verwijzen wij u naar de [sct
 
 <img width="621" alt="add rules" src="https://github.com/sctg-development/sctgdesk-api-server/assets/165936401/355f3903-2b54-4b08-abd0-e33c84a260ed">
 
-### Api-documentatie
+### API-documentatie
 
 <img width="1502" alt="apidoc" src="https://github.com/sctg-development/sctgdesk-server/assets/165936401/88fe7910-fe62-43e5-a16c-70dc1201e040">
 
-### Gebruik in Rustdesk client
+### In de client
 
 <img width="913" alt="Capture d’écran 2024-05-24 à 12 14 34" src="https://github.com/sctg-development/sctgdesk-server/assets/165936401/1b253577-dce2-4163-9a49-ba4b3da37812">
 
@@ -142,321 +305,24 @@ Voor alle api- of webconsole-gerelateerde problemen verwijzen wij u naar de [sct
 
 <img width="927" alt="Capture d’écran 2024-05-24 à 12 07 32" src="https://github.com/sctg-development/sctgdesk-server/assets/165936401/f447f5fa-bc77-4bc6-858a-c6cadf9b7f6c">
 
-## Autoupdate-links genereren
+## Beveiliging
 
-We hebben onze client aangepast om de autoupdate-links van de api-server op te halen in plaats van uit Github-releases.\
-Om de autoupdate-links te laten werken, moet u uw client wijzigen om de autoupdate-links van de api-server op te halen. Dit [Hoe je het kunt doen](https://github.com/sctg-development/sctgdesk/blob/481d3516fef1daa145d8044594187cb11959f8be/src/common.rs#L953L972):
+*   De ingebedde API-server is niet beschermd tegen misbruik: zet een TLS-reverse proxy (HAProxy, NGINX, Caddy...) vooraan
+    ervan, en van de WebSocket-poorten. Een voorbeeld van HAProxy is te vinden in de[Implementatiegids](docs/deployment.md#tls-reverse-proxy).
+*   Wijzig het standaard adminwachtwoord, behoud`id_ed25519`Geheim en back-up maken: het wijzigen ervan zorgt ervoor dat elke klant het afwijst
+    jouw server.
+*   Rapporteer kwetsbaarheden zoals beschreven in[SECURITY.md](SECURITY.md).
 
-```rust
-// src/common.rs
-#[tokio::main(flavor = "current_thread")]
-async fn check_software_update_() -> hbb_common::ResultType<()> {
-    let url=format!("{}/api/software/releases/latest",get_api_server("".to_owned(), "".to_owned())).to_owned();
-    log::info!("URL for checking software updates: {}", url);
-    //let url = "https://github.com/rustdesk/rustdesk/releases/latest";
-    let latest_release_response = create_http_client_async().get(url).send().await?;
-    let latest_release_version = latest_release_response
-        .url()
-        .path()
-        .rsplit('/')
-        .next()
-        .unwrap_or_default();
+## Licentie en broncode
 
-    let response_url = latest_release_response.url().to_string();
+SCTGDesk wordt gedistribueerd onder de[GNU Affero General Public License v3](LICENSE). De broncode van elke release
+bevindt zich in deze repository, op de tag van die release. Als je deze software wijzigt en anderen toestaat deze te gebruiken over een
+Network, sectie 13 van de licentie vereist dat u hen de bijbehorende broncode van uw gewijzigde versie aanbiedt.
 
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
-    }
-    Ok(())
-}
-```
+Controleer de SHA-256-bedragen die bij elke release zijn gepubliceerd voordat je een gedownloade binaire bestand uitvoert.
 
-# Veiligheid
+## Bijdragen
 
-De embedded API-server is niet beveiligd of beschermd tegen DDOS-aanvallen. Een goede gewoonte is om een reverse proxy voor de API-server te gebruiken. NGINX is hiervoor een goede keuze. HAProxy is ook een goede keuze.\
-Wij gebruiken HAProxy voor de API-server in onze productieomgeving.
-Dit is ons configuratiebestand voor HAProxy, het wordt alleen als voorbeeld gegeven. Je moet het aanpassen aan je eigen behoeften.:
+[Ontwikkelaarshandleiding](https://sctg-development.github.io/sctgdesk-server/)·[CONTRIBUTING.md](CONTRIBUTING.md)·[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)·[SECURITY.md](SECURITY.md). Voor algemene vragen over zelfhosting is de[RustDesk-documentatie](https://rustdesk.com/docs/en/self-host/)Ook van toepassing.
 
-```haproxy
-global
-    log /dev/log    local0
-    log /dev/log    local1 notice
-    chroot /var/lib/haproxy
-    stats socket /run/haproxy/admin.sock mode 660 level admin expose-fd listeners
-    stats timeout 30s
-    user haproxy
-    group haproxy
-    daemon
-
-defaults
-    log global
-    retries 2
-    timeout connect 3000ms
-    timeout server 5000ms
-    timeout client 5000ms
-
-frontend hbbs_wss
-    bind 0.0.0.0:21120 ssl crt /etc/haproxy/hbb.pem
-    default_backend hbbs_wss_backend
-
-frontend hbbs_api
-    mode http
-    option forwardfor
-    bind 0.0.0.0:21114 ssl crt /etc/haproxy/api.pem
-    http-request set-header X-Forwarded-Proto https
-    default_backend hbbs_api_backend
-
-frontend hbbs_api_443
-    mode http
-    option forwardfor
-    bind 0.0.0.0:443 ssl crt /etc/haproxy/api.pem
-    http-request set-header X-Forwarded-Proto https
-    filter compression
-    compression algo gzip
-    compression type text/css text/html text/javascript application/javascript text/plain text/xml application/json
-    compression offload
-    default_backend hbbs_api_backend
-
-frontend hbbr_wss
-    bind 0.0.0.0:21121 ssl crt /etc/haproxy/hbb.pem
-    default_backend hbbr_wss_backend
-
-backend hbbs_api_backend
-    mode http
-    server srv_main 127.0.0.1:21113
-
-backend hbbs_wss_backend
-    server srv_main 127.0.0.1:21118
-
-backend hbbr_wss_backend
-    server srv_main 127.0.0.1:21119
-```
-
-De hbbs-server wordt gestart met
-
-```service
-[Unit]
-Description=Rustdesk Signal Server
-
-[Service]
-Type=simple
-LimitNOFILE=1000000
-ExecStart=/usr/bin/hbbs --api-port=21113 -k AucFCOYVWNHRkJnx13FFh7C0tmUZ3nei5wXKmlfK6WPYthz65fRavaA5HO/OIz2kq+bCSlAqBkZgvikwVGqw/Q== --mask=10.10.0.235/24 -r rendez-vous.example.org -R rendez-vous.example.org
-#Environment="RUST_LOG=debug"
-Environment="ALWAYS_USE_RELAY=Y"
-Environment="OAUTH2_CREATE_USER=1"
-Environment="S3CONFIG_FILE=s3config.toml"
-Environment="OAUTH2_CONFIG_FILE=oauth2.toml"
-WorkingDirectory=/var/lib/rustdesk-server/
-User=
-Group=
-Restart=always
-StandardOutput=append:/var/log/rustdesk-server/hbbs.log
-StandardError=append:/var/log/rustdesk-server/hbbs.error
-# Restart service after 10 seconds if node service crashes
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
-
-# Beperk ongewenste toegang
-
-Om de toegang tot uw server te beperken, kunt u de `--logged-in-only` optie of stel de knop in `LOGGED_IN_ONLY=Y` omgevingsvariabele voor de `hbbs` server. Dit beperkt de controle tot alleen ingelogde gebruikers.
-
-Zelfs als deze optie is ingeschakeld, kunnen gebruikers zich nog steeds registreren op de Rendez-vous-server, maar kunnen ze de peer van een andere gebruiker niet beheren. Als iemand een peer probeert te beheren zonder ingelogd te zijn, krijgt hij of zij een foutmelding:
-
-<img width="524" alt="Error message for unauthenticated control attempt" src="https://github.com/user-attachments/assets/cfa46504-39d8-46a7-9072-3ece6818b4a3">
-
-Door deze functie in te schakelen, kunt u een extra beveiligingslaag aan uw server toevoegen en ongeoorloofde toegang voorkomen.
-
-**Configureren `LOGGED_IN_ONLY`**
-
-Om deze functie in te schakelen:
-
-1.  Stel de knop in `LOGGED_IN_ONLY=Y` omgevingsvariabele voor de `hbbs` server.
-2.  Als alternatief kunt u de `--logged-in-only` optie bij het uitvoeren van de `hbbs` server.
-
-**Voorbeeld**
-
-Om de `LOGGED_IN_ONLY` omgevingsvariabele, kunt u de volgende regel toevoegen aan uw `~/.bashrc` bestand of gelijkwaardig:
-
-```bash
-export LOGGED_IN_ONLY=Y
-```
-
-# RustDesk Server Programma
-
-[![build](https://github.com/sctg-development/sctgdesk-server/actions/workflows/multiarch-docker-hub.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/multiarch-docker-hub.yml)
-[![build](https://github.com/sctg-development/sctgdesk-server/actions/workflows/macos-intel-build.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/macos-intel-build.yml)
-[![build](https://github.com/sctg-development/sctgdesk-server/actions/workflows/windows.yml/badge.svg)](https://github.com/sctg-development/sctgdesk-server/actions/workflows/windows.yml)
-
-[**Downloaden**](https://github.com/sctgdesk/sctgdesk-server/releases)
-
-[**Handmatig**](https://rustdesk.com/docs/en/self-host/)
-
-[**FAQ**](https://github.com/rustdesk/rustdesk/wiki/FAQ)
-
-Zelf uw eigen RustDesk-server hosten, deze is gratis en open source.
-
-## Handmatig bouwen
-
-Eerst moet je een werkende Rust-ontwikkelingstoolchain en een Node ≥ 20 werkende installatie hebben.
-
-*   Unices (Linux, MacOS, enz.):
-
-```bash
-DATABASE_URL=sqlite://$(pwd)/db_v2.sqlite3 cargo build --release
-```
-
-*   Vensters met cmd.exe shell:
-
-```cmd
-set "DATABASE_URL=sqlite://%CD%/db_v2.sqlite3" && cargo build --release
-```
-
-Er worden drie uitvoerbare bestanden gegenereerd in target/release.
-
-*   hbbs - RustDesk ID/Rendezvous server met API server
-*   hbbr - RustDesk relay server
-*   rustdesk-utils - RustDesk CLI hulpprogramma's
-
-U kunt bijgewerkte binaire bestanden vinden op de [Releases](https://github.com/sctg-development/sctgdesk-server/releases) bladzijde.
-
-Alle vrijgegeven binaire bestanden na release v1.1.99-40 worden geattesteerd met Github-acties. U kunt de attestatie controleren door de sha256som van het binaire bestand te controleren met `https://search.sigstore.dev/?hash=<sha256>` bijvoorbeeld.
-
-Als je extra functies wilt [RustDesk Server Pro](https://rustdesk.com/pricing.html) zou misschien beter bij je passen.
-
-Als u uw eigen server wilt ontwikkelen, [rustdesk-server-demo](https://github.com/rustdesk/rustdesk-server-demo) is misschien een betere en eenvoudigere start voor u dan deze repo.
-
-## Docker-afbeeldingen
-
-Docker-afbeeldingen worden automatisch gegenereerd en gepubliceerd op elke github-release.
-
-Deze beelden zijn gebouwd tegen `ubuntu-22.04` met de enige toevoeging van de belangrijkste binaire bestanden (`hbbr` en `hbbs`). Ze zijn beschikbaar op [Docker-hub](https://hub.docker.com/r/sctg/sctgdesk-server/) met deze tags:
-
-| Architectuur | Afbeelding:Tag |
-| --- | --- |
-| AMD64 | `sctg/sctgdesk-server:latest` |
-| arm64v8 | `sctg/sctgdesk-server:latest` |
-| arm32v7 | `sctg/sctgdesk-server:latest` |
-
-U kunt deze afbeeldingen direct starten met `docker run` met deze commando's:
-
-```bash
-docker run --name hbbs --net=host -v "$PWD/data:/usr/local/share/sctgdesk" -d sctg/sctgdesk-server:latest hbbs -r <relay-server-ip[:port]> 
-docker run --name hbbr --net=host -v "$PWD/data:/usr/local/share/sctgdesk" -d sctg/sctgdesk-server:latest hbbr 
-```
-
-of zonder `--net=host`, maar directe P2P-verbinding kan niet werken.
-
-Voor systemen die SELinux gebruiken, moet de `/root` bij `/root:z` is nodig om de containers correct te laten werken. Als alternatief kan SELinux-containerscheiding volledig worden uitgeschakeld, waardoor de optie wordt toegevoegd `--security-opt label=disable`.
-
-```bash
-docker run --name hbbs -p 21114:21114 -p 21115:21115 -p 21116:21116 -p 21116:21116/udp -p 21118:21118 -v "$PWD/data:/usr/local/share/sctgdesk" -d sctg/sctgdesk-server:latest hbbs -r <relay-server-ip[:port]> 
-docker run --name hbbr -p 21117:21117 -p 21119:21119 -v "$PWD/data:/usr/local/share/sctgdesk" -d sctg/sctgdesk-serverlatest hbbr 
-```
-
-De `relay-server-ip` parameter is het IP-adres (of DNS-naam) van de server waarop deze containers worden uitgevoerd. De **facultatief** `port` parameter moet worden gebruikt als u een andere poort gebruikt dan **21117** voor `hbbr`.
-
-U kunt ook docker-compose gebruiken, waarbij u deze configuratie als sjabloon gebruikt:
-
-```yaml
-version: '3'
-
-networks:
-  sctgdesk-net:
-    external: false
-
-services:
-  hbbs:
-    container_name: hbbs
-    ports:
-      - 21114:21114
-      - 21115:21115
-      - 21115:21115
-      - 21116:21116
-      - 21116:21116/udp
-      - 21118:21118
-    image: sctg/sctgdesk-server:latest
-    command: hbbs -r sctgdesk.example.com:21117
-    volumes:
-      - ./data:/usr/local/share/sctgdesk
-    networks:
-      - sctgdesk-net
-    depends_on:
-      - hbbr
-    restart: unless-stopped
-
-  hbbr:
-    container_name: hbbr
-    ports:
-      - 21117:21117
-      - 21119:21119
-    image: sctg/sctgdesk-server-server:latest
-    command: hbbr
-    volumes:
-      - ./data:/usr/local/share/sctgdesk
-    networks:
-      - sctgdesk-net
-    restart: unless-stopped
-```
-
-Bewerk regel 16 om naar uw relay-server te verwijzen (degene die luistert op poort 21117). U kunt ook de volumelijnen (lijn 18 en lijn 33) bewerken als dat nodig is.
-
-(Docker-Compose Credits gaat naar @lukebarone en @QuiGonLeong)
-
-> Merk op dat hier de sctg/sctgdesk-server-server:latest in China kan worden vervangen door het nieuwste versienummer op dockerhub, zoals sctg/sctgdesk-server-server:1.1.99-37. Anders kan de oude versie worden teruggetrokken vanwege beeldversnelling.
-
-## Hoe maak je een sleutelpaar aan?
-
-Voor versleuteling is een sleutelpaar nodig; Je kunt het verstrekken, zoals eerder uitgelegd, maar je hebt een manier nodig om er een te maken.
-
-U kunt deze opdracht gebruiken om een sleutelpaar te genereren:
-
-```bash
-/usr/bin/rustdesk-utils genkeypair
-```
-
-Als je de `rustdesk-utils` pakket dat op uw systeem is geïnstalleerd, kunt u dezelfde opdracht aanroepen met Docker:
-
-```bash
-docker run --rm --entrypoint /usr/bin/rustdesk-utils  sctg/sctgdesk-server-server:latest genkeypair
-```
-
-De uitvoer ziet er ongeveer zo uit:
-
-```text
-Public Key:  8BLLhtzUBU/XKAH4mep3p+IX4DSApe7qbAwNH9nv4yA=
-Secret Key:  egAVd44u33ZEUIDTtksGcHeVeAwywarEdHmf99KM5ajwEsuG3NQFT9coAfiZ6nen4hfgNICl7upsDA0f2e/jIA==
-```
-
-## Pakketten
-
-Voor elk binair bestand zijn aparte .deb pakketten beschikbaar, deze vind je in de [Releases](https://github.com/sctg-development/sctgdesk-server/releases).
-Deze pakketten zijn bedoeld voor de volgende distributies:
-
-*   Ubuntu 22.04 LTS
-*   MacOS Intel of Apple Silicium
-*   Windows x86\_64 en i686
-
-## ENV-variabelen
-
-hbbs en hbbr kunnen worden geconfigureerd met behulp van deze ENV-variabelen.
-U kunt de variabelen zoals gewoonlijk specificeren of een `.env` bestand.
-
-| variabel | binair | Beschrijving |
-| --- | --- | --- |
-| ALWAYS_USE_RELAY | hbbs | indien ingesteld op **"Y"** Directe peer-verbinding is niet toegestaan |
-| DOWNGRADE_START_CHECK | HBBR | Vertraging (in seconden) voor downgradecontrole |
-| DOWNGRADE_THRESHOLD | HBBR | Drempel voor downgradecontrole (bit/ms) |
-| SLEUTEL | HBBS/HBBR | indien ingesteld dwingt u het gebruik van een specifieke toets af, indien ingesteld op **"\_"** Forceer het gebruik van een sleutel |
-| LIMIT_SPEED | HBBR | snelheidslimiet (in Mb/s) |
-| OAUTH2\_CONFIG_FILE | hbbs | Pad voor OAUTH2 configuratiebestand |
-| OAUTH2\_CREATE_USER | hbbs | indien ingesteld op **"1"** Een gebruiker maken als deze niet bestaat |
-| HAVEN | HBBS/HBBR | Luisterpoort (21116 voor HBBS - 21117 voor HBBR) |
-| RELAIS | hbbs | IP-adres/DNS-naam van de machines waarop hbbr draait (gescheiden door komma's) |
-| RUST_LOG | allemaal | Foutopsporingsniveau instellen (fout|waarschuwen|info|debuggen|traceren) |
-| S3CONFIG_FILE | hbbs | Pad voor S3 configuratiebestand |
-| SINGLE_BANDWIDTH | HBBR | maximale bandbreedte voor een enkele verbinding (in Mb/s) |
-| TOTAL_BANDWIDTH | HBBR | maximale totale bandbreedte (in Mb/s) |
+Als je dit werk leuk vindt, overweeg dan om het een ster te geven, of[Sponsoring ervan](https://github.com/sponsors/sctg-development).

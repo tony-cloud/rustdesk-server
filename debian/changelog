@@ -1,3 +1,70 @@
+rustdesk-server (1.1.16-sctg.11) UNRELEASED; urgency=medium
+
+  * fix issue #105 (follow-up) - GET /api/login-options answered 401 when no oauth2 provider is configured, so the client could not display the login page. It now returns an empty list. Thanks to @danilkinvv for reporting this.
+
+rustdesk-server (1.1.16-sctg.10) UNRELEASED; urgency=medium
+
+  * fix issue #105 - an empty oauth2.toml cause a panic on hbbs. Thanks to @danilkinvv for reporting this.
+
+rustdesk-server (1.1.16-sctg.9) UNRELEASED; urgency=medium
+
+  * smaller binaries for small routers: the web console and the API documentation are embedded gzip-compressed (served as gzip or decompressed on the fly), the source maps are no longer embedded
+  * new Cargo feature `s3` (enabled by default) so the AWS SDK can be left out; the MIPS builds are made without it and optimized for size (hbbs 32.9 MB to 12.6 MB)
+  * OpenWrt: the init scripts use SCTGDESK_DATA_DIR and the packages detect the architecture from DISTRIB_ARCH
+  * README: multi-platform and multi-architecture releases put forward
+
+rustdesk-server (1.1.16-sctg.8) UNRELEASED; urgency=medium
+
+  * hbbs and hbbr run as Windows services with --windows-service (service manager, %ProgramData%\SCTGDesk or SCTGDESK_DATA_DIR, rotated log files, clean stop); the services are created with sc.exe
+  * winget package SCTG.SCTGDeskServer, with a flat sctgdesk-server-<version>-winget-<arch>.zip on each release and the pull request to winget-pkgs opened when a full release is published
+  * armv7 (hard float) deb and rpm packages from static musl binaries, cross-compiled with cargo-zigbuild and tested under QEMU
+  * OpenWrt apk packages (procd service, UCI configuration) for x86_64, aarch64, armv7 and MIPS ath79/ramips
+  * signed apt, rpm and apk repositories published on GitHub Pages next to the manual, rebuilt from the latest full releases
+  * docs: windows.md (services, firewall, file locations) and repositories.md (repository use and signing keys)
+
+rustdesk-server (1.1.16-sctg.7) UNRELEASED; urgency=medium
+
+  * web console: administrators purge the connection history, edit s3config.toml and oauth2.toml with validation, users set their avatar, password and language, and open the web client on a device (WEB_CLIENT_URL)
+  * API: DELETE /api/audit/conn, /api/settings/config/<s3|oauth2>, /api/user/profile, /api/user/password, /api/webclient
+
+rustdesk-server (1.1.16-sctg.5) UNRELEASED; urgency=medium
+
+  * fix: a failed login answers a JSON error body, which the clients can read
+  * the Rocket secret key is generated at the first start (secret_key.txt or ROCKET_SECRET_KEY) instead of being one constant of the source
+  * /livez and /readyz probes on hbbs, and on hbbr with HEALTH_PORT; optional probes in the Helm chart
+  * dependencies updated: 30 security advisories down to 4, listed with their reason; cargo audit is blocking in the CI
+  * the client is built on upstream RustDesk 1.5.3, and its Apple Silicon build on Flutter 3.44.9
+
+rustdesk-server (1.1.16-sctg.4) UNRELEASED; urgency=medium
+
+  * fix: users only reach the address books their rights allow, and only see the users, groups and devices of their group and of the groups it may connect to
+  * fix: a user can no longer make itself an administrator
+  * the groups store the groups they may connect to
+  * history of the connections, with a note on each, in the API and the console
+  * releases are published by a pipeline: image, packages, binaries and clients
+
+rustdesk-server (1.1.16-sctg.3) UNRELEASED; urgency=medium
+
+  * fix: sessions survive a restart of hbbs (stored in the database), and the group endpoint answers the Flutter client
+  * fix: currentUser no longer answers with an error key, which the Flutter client took for a failure
+  * the web client: OAuth2 login, access token read for the rendezvous request, API server and device info stubs
+  * the native client settings link points to the project instead of rustdesk.com
+  * deb and rpm packages (amd64, arm64) from static musl binaries, built by a manual workflow
+
+rustdesk-server (1.1.16-sctg.2) UNRELEASED; urgency=medium
+
+  * fix: a request with a malformed bearer token no longer aborts hbbs
+  * fix: --logged-in-only answers the client when the API server cannot be reached, and follows --api-port
+  * the release profile unwinds on panic instead of aborting
+  * end-to-end tests of hbbs in the CI
+
+rustdesk-server (1.1.16-sctg.1) UNRELEASED; urgency=medium
+
+  * first release of the monorepo (server, API server and web console, client overlay)
+  * based on upstream rustdesk-server 1.1.16, hbb_common as a git submodule
+  * TCP key exchange version 1 (--require-kx-v1 refuses legacy clients)
+  * the 32-bit ARM binaries and the .deb packages are no longer produced
+
 rustdesk-server (1.1.99-38) UNRELEASED; urgency=low
 
   * supports windows and macos
@@ -170,18 +237,26 @@ rustdesk-server (1.1.10-3) UNRELEASED; urgency=medium
 
   * fix on -2
 
+ -- rustdesk <info@rustdesk.com>  Wed, 31 Jan 2024 11:30:42 +0800
+
 rustdesk-server (1.1.10-2) UNRELEASED; urgency=medium
 
   * fix hangup signal exit when run with nohup
   * some minors
 
+ -- rustdesk <info@rustdesk.com>  Tue, 30 Jan 2024 19:23:36 +0800
+
 rustdesk-server (1.1.9) UNRELEASED; urgency=medium
 
   * remove unsafe
 
+ -- rustdesk <info@rustdesk.com>  Tue, 5 Dec 2023 17:22:40 +0800
+
 rustdesk-server (1.1.8) UNRELEASED; urgency=medium
 
   * fix test_hbbs and mask in lan
+
+ -- rustdesk <info@rustdesk.com>  Thu, 6 Jul 2023 00:50:11 +0800
 
 rustdesk-server (1.1.7) UNRELEASED; urgency=medium
 

@@ -1,1 +1,4 @@
-
+[submodule "libs/hbb_common"]
+	path = libs/hbb_common
+	url = https://github.com/tony-cloud/hbb_common
+	branch = tonycloud/server-20261130
