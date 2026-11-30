@@ -1,0 +1,35 @@
+# TcDesk server implementation goals and status
+
+This is the server continuation record for the work started on 2026-12-01. The canonical project checklist is `/Users/tonylu/git/rustdesk/docs/implementation-status.md` in the client checkout. The client implementation design was committed at `8dd9a3b1569cc87b4bae46af3481c48764d3f73e`. [Client status](https://github.com/tony-cloud/rustdesk/blob/tonycloud/web-policy-rkmpp-20261201/docs/implementation-status.md) · [Pinned client design](https://github.com/tony-cloud/rustdesk/blob/8dd9a3b1569cc87b4bae46af3481c48764d3f73e/docs/design-web-policy-rkmpp.md)
+
+## Active goals
+
+| Goal | Server responsibilities and current evidence |
+| --- | --- |
+| Source-built Web V2 parity | The client owner is building the complete browser runtime from open sources and targeting the current Dart ABI. Keep the configured `WEB_CLIENT_URL` and `/api/webclient` console handoff. Validate deployed static assets, origin-specific CORS, authenticated API flows and WSS rendezvous/relay routes with the actual browser client. The replacement and deployment checks are in progress or pending. |
+| Server-managed advanced settings | Deliver an authenticated RDGen-style runtime editor, versioned catalog, global/group/device defaults and enforcement, protected enrollment, signed delivery, visible status and offline OS-admin recovery. Native preferences remain intact and policy changes require no client rebuild. Catalog/wire coordination is in progress. No integrated delivery evidence is recorded. |
+| RKMPP on Ubuntu arm64 | The client owner is adding an opt-in RK3588 package and a software fallback. Accept only actual H.264 and HEVC encode/decode and host/controller sessions on the NanoPi-M6. Current dependency effort and board inventory are tracked in the client status. Initial access displayed Ubuntu. Keyboard input did not arrive, and board OS/driver details and codec operation are unverified. |
+| Agentless KVM | The TcDesk host captures an authorized second PC through MS2130/MS2131 USB UVC and controls it through CH9329 keyboard/mouse HID with no target agent. Integration uses the existing authenticated session, permissions and UI. Device setup and design are pending. No server protocol change is committed to this goal. |
+
+Continue autonomously and commit bounded milestones. Consult 6 Pro at chatgpt.com if a design decision needs it. No new release was requested this round. Leave already published tags fixed.
+
+## Baseline and ownership
+
+The upstream updates and previous TcDesk server authentication, session, OIDC and console hardening went into the owned forks. Published server `v1.1.16-tony.1` points to source `a13febeb77289ff1c0356cff57ae49c00c9658e3`. The policy branch `tonycloud/runtime-policy-20261201` at `/Users/tonylu/git/rustdesk-server` starts from `ed3a76b063a1abf66a439d12f861fef725de28e1`. The corresponding client branch is `tonycloud/web-policy-rkmpp-20261201` based on `120867433`. Published native client `v1.5.3` came from `e9a66be8`. Preserve the TcDesk identity, distinct profile and service, offline master password and its normal approval, 2FA and login lockout, and the opt-in OS-admin managed service and offline recovery. See the client notes for owned dependency pins, archived Web V1 and remaining binary provenance limits. [Server release instructions](releases.md) · [Server deployment](deployment.md) · [Client managed service](https://github.com/tony-cloud/rustdesk/blob/8dd9a3b1569cc87b4bae46af3481c48764d3f73e/docs/tcdesk-managed-service.md)
+
+`server_policy` owns the database, API and Vue console. `native_policy` owns the canonical catalog and client enrollment, effective reads and settings UI. They coordinate the signed wire fixtures and catalog digest. The main chat owns shared decisions, integration and milestone commits. Check both worktrees and live assignments before resuming so current edits and running checks are preserved.
+
+## Runtime settings delivery
+
+- Pin the same versioned catalog bytes as the client `libs/base` catalog. Expose supported, build-only, local-admin-only and unsupported RDGen entries with reasons and actual platform/mode availability. Support category/search filters, typed editing, inheritance and resolved preview, JSON import/export and delivery status. Validate edits and imports through the same publication path.
+- Manage one policy group per device independently of existing user/access groups. Resolve device, group and global assignments per mode and key. Use an admin bearer guard for management and recheck write authorization. Transactionally update the selected state and a durable authority revision. Reject a stale base revision and audit actor, target, revision and result. Preserve the baseline and migration paths for SQLite.
+- Use admin-issued short-lived single-use tickets scoped to the device GUID and pinned Ed25519 identity. Verify challenges and proof over operation, authority, device and enrollment, including the sync acknowledgment. Sign complete, revisioned snapshots and revocation tombstones with the API's protected key. Preserve exact signed bytes and lossless revisions. Keep enrollment secrets out of logs and export. Use verified HTTPS for device delivery.
+- Native clients apply enforced values separately from writable preferences and retain verified policy across offline restart. A signed higher revision can clear or revoke it. Local OS administrators can clear enrollment and use prior preferences offline. Restrictive host settings constrain the final permission decision. The policy catalog excludes credentials, authentication or approval, trust anchors/endpoints, service control and arbitrary executable/script/path settings. [Detailed policy contract](https://github.com/tony-cloud/rustdesk/blob/8dd9a3b1569cc87b4bae46af3481c48764d3f73e/docs/design-web-policy-rkmpp.md#managed-settings)
+
+| Milestone | Acceptance and status |
+| --- | --- |
+| P1. Server management | Verify fresh and migrated SQLite, admin-only management, publish at all scopes, group assignment/deletion, import/export, previews, conflicts, rollback and invalid/forbidden input rejection. Keep existing groups and unenrolled clients working. Implementation in progress. |
+| P2. Native enrollment and sync | Demonstrate authorized installed-device enrollment, authenticated delivery and acknowledgment, rejection of wrong proof/replay/binding/version/signature, offline restart, signed clear/revocation and local OS-admin recovery. Verify real OS ACLs. Pending. |
+| P3. Applied policy | Use the GUI to publish a permission denial and an overridable default. Confirm a real native session respects the denial, settings show applied sources, overrides work where allowed and removal restores both original values and original absence. Exercise IPC and ordinary offline login. Pending. |
+
+Record commands and revisions for builds and tests, and record outcomes of actual deployed sessions and physical hardware separately. Use the existing owners and `check_runner` for defined checks. Keep this record in sync with the client status and the next concrete milestone.
