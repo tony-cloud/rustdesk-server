@@ -7,6 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from zipfile import ZipFile, ZipInfo
 
 import promote_server_release as promotion
@@ -31,6 +32,8 @@ class FakeGitHub:
         self.assets = []
         self.uploaded_metadata = {}
         self.release = None
+        self.other_releases = []
+        self.list_draft = True
         self.refs = {"heads/main": PROMOTER, f"heads/{BRANCH}": SOURCE}
         repo = {"id": REPO_ID, "full_name": promotion.REPO, "default_branch": "main"}
         self.responses = {"": repo}
@@ -84,6 +87,18 @@ class FakeGitHub:
         return row
 
     def request(self, path, *, missing=False):
+        if path.startswith("/releases?per_page=100&page="):
+            start = (int(path.rsplit("=", 1)[1]) - 1) * 100
+            releases = self.other_releases + ([self.release] if self.release and self.list_draft else [])
+            return releases[start:start + 100]
+        if path == "/releases/1":
+            return self.release
+        if path == f"/releases/tags/{TAG}":
+            if self.release and self.release["draft"] is False:
+                return self.release
+            if missing:
+                return None
+            raise promotion.PromotionError(f"GitHub GET {path} returned HTTP 404")
         if path.startswith("/git/ref/"):
             ref = path.removeprefix("/git/ref/")
             if missing and ref not in self.refs:
@@ -95,7 +110,7 @@ class FakeGitHub:
         if path == "/actions/workflows/2/runs":
             assert query == {"head_sha": SOURCE, "branch": "main", "event": "push"}
         if path == "/releases":
-            return [self.release] if self.release else []
+            return promotion.GitHub.pages(self, path)
         if path == "/releases/1/assets":
             return list(self.assets)
         return self.collections[path]
@@ -110,8 +125,10 @@ class FakeGitHub:
         self.refs[f"tags/{tag}"] = source_sha
 
     def create_draft(self, tag, source_sha, notes):
+        assert self.refs[f"tags/{tag}"] == source_sha and self.release is None
         self.mutations.append(("draft", tag))
         self.release = {"id": 1, "tag_name": tag, "draft": True, "body": notes, "html_url": "https://draft.example"}
+        return self.release
 
     def upload_asset(self, release_id, path, size):
         assert release_id == 1
@@ -138,6 +155,7 @@ class PromoteTests(unittest.TestCase):
             return promotion.promote(self.api, CANDIDATE_ID, SOURCE, PROMOTER, TAG, Path(workspace))
 
     def test_stages_exact_candidate_and_resumes_partial_draft(self):
+        self.api.list_draft = False
         report = self.promote()
         self.assertEqual(report["source_sha"], SOURCE)
         self.assertEqual(report["candidate"], {"run_id": CANDIDATE_ID, "attempt": 1, "branch": BRANCH})
@@ -166,6 +184,8 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(self.api.mutations[:2], [("tag", TAG), ("draft", TAG)])
         missing = self.api.assets.pop()
         self.api.mutations.clear()
+        self.api.list_draft = True
+        self.api.other_releases = [{"tag_name": f"v1.0.{index}"} for index in range(100)]
         self.assertEqual(self.promote(), report)
         self.assertEqual(self.api.mutations, [("asset", missing["name"])])
 
@@ -230,7 +250,23 @@ class PromoteTests(unittest.TestCase):
         self.api.release["draft"] = False
         with self.assertRaisesRegex(promotion.PromotionError, "is public"):
             self.promote()
+        self.api.other_releases = [{"id": 2, "tag_name": TAG}]
+        self.api.other_releases.extend({"tag_name": f"v1.0.{index}"} for index in range(99))
+        with self.assertRaisesRegex(promotion.PromotionError, "More than one GitHub release"):
+            self.promote()
         self.assertEqual(self.api.mutations, [])
+
+    def test_rejects_wrong_release_tag_in_id_read_before_uploads(self):
+        request = self.api.request
+
+        def wrong_release(path, **query):
+            result = request(path, **query)
+            return result | {"tag_name": "v1.1.16-tony.2"} if path == "/releases/1" else result
+
+        with patch.object(self.api, "request", side_effect=wrong_release), \
+                self.assertRaisesRegex(promotion.PromotionError, "does not match the requested tag"):
+            self.promote()
+        self.assertEqual(self.api.mutations, [("tag", TAG), ("draft", TAG)])
 
     def test_rejects_extra_or_mismatched_draft_assets(self):
         self.promote()
@@ -245,6 +281,16 @@ class PromoteTests(unittest.TestCase):
                 with self.assertRaisesRegex(promotion.PromotionError, error):
                     self.promote()
         self.assertEqual(self.api.mutations, [])
+
+
+class GitHubTests(unittest.TestCase):
+    def test_release_discovery_propagates_permission_errors(self):
+        api = promotion.GitHub("test-token")
+        for status in (401, 403):
+            error = HTTPError(f"{promotion.API}/releases", status, "Permission denied", {}, None)
+            with self.subTest(status=status), patch.object(api.opener, "open", side_effect=error), \
+                    self.assertRaisesRegex(promotion.PromotionError, f"returned HTTP {status}"):
+                promotion.find_release(api, TAG)
 
 
 class ArchiveTests(unittest.TestCase):

@@ -160,10 +160,11 @@ class GitHub:
         self.request("/git/refs", method="POST", data=data, headers={"Content-Type": "application/json"})
 
     def create_draft(self, tag, source_sha, notes):
-        subprocess.run(
-            ["gh", "release", "create", tag, "--repo", REPO, "--verify-tag", "--draft",
-             "--title", tag, "--target", source_sha, "--notes-file", "-"],
-            input=notes, text=True, check=True,
+        data = json.dumps({
+            "tag_name": tag, "target_commitish": source_sha, "name": tag, "body": notes, "draft": True,
+        }).encode()
+        return self.request(
+            "/releases", method="POST", data=data, headers={"Content-Type": "application/json"},
         )
 
     def upload_asset(self, release_id, path, size):
@@ -493,6 +494,7 @@ def verify_draft(release, tag, marker):
             f"Release {tag} is public or does not match the requested tag")
     require(marker in (release.get("body") or "").splitlines(), f"Draft {tag} belongs to another candidate")
     require(positive_id(release.get("id")), f"Draft {tag} does not report an ID")
+    return release["id"]
 
 
 def verify_release_assets(api, release_id, expected):
@@ -517,21 +519,22 @@ def stage_draft(api, tag, source_sha, candidate, ci, dist, assets):
         if not exists:
             api.create_ref(tag, source_sha)
         verify_ref(api, ref, source_sha)
-        api.create_draft(tag, source_sha, release_notes(candidate, ci, source_sha))
-        release = find_release(api, tag)
-        require(release is not None, f"New draft {tag} could not be read back")
+        release = api.create_draft(tag, source_sha, release_notes(candidate, ci, source_sha))
     else:
         require(exists, f"Draft {tag} exists but its tag is missing")
-    verify_draft(release, tag, marker)
-    release_id = release["id"]
+    release_id = verify_draft(release, tag, marker)
+    release_path = f"/releases/{release_id}"
+    require(verify_draft(api.request(release_path), tag, marker) == release_id, f"Draft {tag} changed before uploads")
     observed = verify_release_assets(api, release_id, assets)
     for name in sorted(assets.keys() - observed.keys()):
         api.upload_asset(release_id, dist / name, assets[name]["size"])
 
     verify_ref(api, ref, source_sha)
-    release = find_release(api, tag)
-    require(release is not None and release.get("id") == release_id, f"Draft {tag} changed during uploads")
-    verify_draft(release, tag, marker)
+    listed = find_release(api, tag)
+    if listed is not None:
+        require(verify_draft(listed, tag, marker) == release_id, f"Draft {tag} changed during uploads")
+    release = api.request(release_path)
+    require(verify_draft(release, tag, marker) == release_id, f"Draft {tag} changed during uploads")
     observed = verify_release_assets(api, release_id, assets)
     require(observed.keys() == assets.keys(), f"Draft is missing assets: {sorted(assets.keys() - observed.keys())}")
     return release, [observed[name] for name in sorted(observed)]
