@@ -96,12 +96,14 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert_eq!(predecessor_38["catalog_sha256"], CATALOG_38_SHA256);
     let predecessor_50 = check_snapshot(&fixture["predecessor_50_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_50["catalog_sha256"], CATALOG_50_SHA256);
+    let predecessor_54 = check_snapshot(&fixture["predecessor_54_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_54["catalog_sha256"], CATALOG_54_SHA256);
     let mut rules = ResolvedRules::default();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
         &Scope::global(),
         serde_json::from_value(json!({
-            "defaults": {"allow-remove-wallpaper": true, "codec-preference": "vp9",
+            "defaults": {"allow-always-software-render": true, "allow-remove-wallpaper": true, "codec-preference": "vp9",
                 "collapse-toolbar": true, "custom-image-quality": 2000,
                 "displays-as-individual-windows": true, "edge-scroll-edge-thickness": 20, "enable-abr": false,
                 "enable-confirm-closing-tabs": false, "enable-udp-punch": true,
@@ -109,7 +111,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
                 "lang": "default", "peer-sorting": "Status", "relay-fallback-delay": 0.3,
                 "reverse-mouse-wheel": false, "scroll-style": "scrolledge",
                 "show-monitors-toolbar": true, "show-remote-cursor": true, "sync-ab-tags": true,
-                "theme": "system", "view-style": "adaptive", "zoom-cursor": true},
+                "theme": "system", "use-texture-render": false, "view-style": "adaptive", "zoom-cursor": true},
             "enforced": {},
         }))
         .unwrap(),
@@ -119,7 +121,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         serde_json::from_value(json!({
             "defaults": {}, "enforced": {"allow-auto-disconnect": true, "auto-disconnect-timeout": 7,
                 "custom-fps": 120, "i444": false,
-                "enable-clipboard": false, "enable-ipv6-punch": true,
+                "enable-clipboard": false, "enable-hwcodec": false, "enable-ipv6-punch": true,
                 "enable-tcp-punch": false, "enable-webrtc": false, "filter-ab-by-intersection": false,
                 "follow-remote-window": false,
                 "image-quality": "balanced", "keep-awake-during-incoming-sessions": false,
@@ -213,6 +215,32 @@ fn policy_video_rejects_invalid_values_and_keeps_custom_mode_local() {
         ("image-quality", json!("custom")),
     ] {
         assert!(!check(json!({"defaults": {}, "enforced": {(key): value}})));
+    }
+}
+
+#[test]
+fn policy_backend_preferences_reject_unsafe_polarity_in_both_modes() {
+    let catalog = catalog().unwrap();
+    for mode in ["defaults", "enforced"] {
+        for (key, yes, no) in [
+            ("use-texture-render", true, true),
+            ("enable-directx-capture", true, true),
+            ("allow-d3d-render", true, true),
+            ("allow-always-software-render", true, false),
+            ("enable-hwcodec", false, true),
+        ] {
+            let check = |value| {
+                let mut input = json!({"defaults": {}, "enforced": {}});
+                input[mode] = json!({(key): value});
+                serde_json::from_value::<Rules>(input)
+                    .unwrap()
+                    .validate(catalog)
+                    .is_ok()
+            };
+            assert_eq!(check(json!(true)), yes, "{mode} {key} true");
+            assert_eq!(check(json!(false)), no, "{mode} {key} false");
+            assert!(!check(json!("Y")), "{mode} {key} string");
+        }
     }
 }
 
@@ -707,6 +735,8 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         (CATALOG_38_SHA256, Some(41_i64)),
         (CATALOG_50_SHA256, None),
         (CATALOG_50_SHA256, Some(41_i64)),
+        (CATALOG_54_SHA256, None),
+        (CATALOG_54_SHA256, Some(41_i64)),
     ] {
         let temp = Sandbox::new();
         let state = temp.state().await;
