@@ -32,6 +32,8 @@ const CATALOG_50_SHA256: &str =
     "e33204b23a8184b5f572b1a1b95cddc12ac5e67613dd90340afd9122bb3a3d59";
 const CATALOG_54_SHA256: &str =
     "038a88189f4293b1cb58f1e8df470044a1ea7d95552062dd50a8760df28dbaef";
+const CATALOG_59_SHA256: &str =
+    "ea70e1e952d4740f2342a49417650b8d2f833996643fbd1ba50e0634c0707b9f";
 
 const SCHEMA: u32 = 1;
 const CHALLENGE_PREFIX: &[u8] = b"TcDesk/policy/v1/challenge\0";
@@ -590,6 +592,7 @@ impl PolicyStore<'_> {
                     | CATALOG_38_SHA256
                     | CATALOG_50_SHA256
                     | CATALOG_54_SHA256
+                    | CATALOG_59_SHA256
             )
             && proof.catalog_sha256 == *catalog_hash;
         if proof.catalog_sha256 != *expected && !upgraded_client_awaiting_revocation {

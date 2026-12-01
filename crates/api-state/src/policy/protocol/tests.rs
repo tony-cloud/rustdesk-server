@@ -98,6 +98,10 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert_eq!(predecessor_50["catalog_sha256"], CATALOG_50_SHA256);
     let predecessor_54 = check_snapshot(&fixture["predecessor_54_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_54["catalog_sha256"], CATALOG_54_SHA256);
+    let predecessor_59 = check_snapshot(&fixture["predecessor_59_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_59["catalog_sha256"], CATALOG_59_SHA256);
+    assert_eq!(predecessor_59["revision"], "9007199254740993");
+    assert_eq!(predecessor_59["disposition"], "active");
     let mut rules = ResolvedRules::default();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
@@ -119,15 +123,18 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     rules.layer(
         &device,
         serde_json::from_value(json!({
-            "defaults": {}, "enforced": {"allow-auto-disconnect": true, "auto-disconnect-timeout": 7,
-                "custom-fps": 120, "i444": false,
-                "enable-clipboard": false, "enable-hwcodec": false, "enable-ipv6-punch": true,
+            "defaults": {}, "enforced": {"allow-auto-disconnect": true, "allow-auto-record-incoming": false,
+                "allow-auto-record-outgoing": false, "auto-disconnect-timeout": 7,
+                "custom-fps": 120, "disable-audio": true, "disable-clipboard": true, "i444": false,
+                "enable-clipboard": false, "enable-file-copy-paste": false, "enable-hwcodec": false, "enable-ipv6-punch": true,
                 "enable-tcp-punch": false, "enable-webrtc": false, "filter-ab-by-intersection": false,
                 "follow-remote-window": false,
                 "image-quality": "balanced", "keep-awake-during-incoming-sessions": false,
-                "peer-card-ui-type": "2", "show-quality-monitor": true,
+                "lock-after-session-end": true, "one-way-clipboard-redirection": true, "one-way-file-transfer": true,
+                "peer-card-ui-type": "2", "privacy-mode": false, "show-quality-monitor": true,
                 "swap-left-right-mouse": true, "trackpad-speed": 1000,
-                "use-all-my-displays-for-the-remote-session": false},
+                "sync-ab-with-recent-sessions": false, "sync-init-clipboard": false, "terminal-persistent": false,
+                "use-all-my-displays-for-the-remote-session": false, "view-only": true},
         }))
         .unwrap(),
     );
@@ -146,6 +153,73 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     .unwrap();
     assert_eq!(serde_json::to_value(response).unwrap(), fixture["snapshot"]);
     assert_eq!(stored["revision"], "9007199254740993");
+    let predecessor_revocation = Snapshot {
+        schema_version: SCHEMA,
+        authority: &signer.authority,
+        device_guid: GUID,
+        enrollment_id: fixture["enrollment_id"].as_str().unwrap(),
+        revision: "9007199254740994".into(),
+        disposition: "revoked",
+        catalog_sha256: CATALOG_59_SHA256,
+        rules: ResolvedRules::default(),
+        unsupported: Vec::new(),
+    }
+    .sign(&signer)
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(predecessor_revocation).unwrap(),
+        fixture["predecessor_59_revocation"]
+    );
+}
+
+#[test]
+fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() {
+    let catalog = catalog().unwrap();
+    assert_eq!(catalog.schema_version, 1);
+    assert_eq!(catalog.entries.len(), 149);
+    assert_eq!(
+        catalog
+            .entries
+            .iter()
+            .filter(|entry| !entry.modes.is_empty())
+            .count(),
+        72
+    );
+    let check = |input| {
+        serde_json::from_value::<Rules>(input)
+            .unwrap()
+            .validate(catalog)
+            .is_ok()
+    };
+    assert!(check(json!({"defaults": {"show-remote-cursor": false}, "enforced": {}})));
+    for (key, allowed, domain, effect) in [
+        ("allow-auto-record-incoming", false, "host", "next-connection"),
+        ("allow-auto-record-outgoing", false, "local-ui", "next-connection"),
+        ("disable-audio", true, "session", "next-connection"),
+        ("disable-clipboard", true, "session", "next-connection"),
+        ("enable-file-copy-paste", false, "session", "next-connection"),
+        ("lock-after-session-end", true, "session", "next-connection"),
+        ("one-way-clipboard-redirection", true, "host", "next-connection"),
+        ("one-way-file-transfer", true, "host", "next-connection"),
+        ("privacy-mode", false, "session", "next-connection"),
+        ("sync-ab-with-recent-sessions", false, "local-ui", "next-use"),
+        ("sync-init-clipboard", false, "session", "next-connection"),
+        ("terminal-persistent", false, "session", "next-connection"),
+        ("view-only", true, "session", "next-connection"),
+    ] {
+        let entry = catalog.entry(key).unwrap();
+        assert_eq!(entry.classification, "restrict-only");
+        assert_eq!(entry.value_type, "boolean");
+        assert_eq!(entry.allowed_values, [json!(allowed)]);
+        assert_eq!(entry.modes, ["enforced"]);
+        assert_eq!(entry.platforms, ["windows", "macos", "linux"]);
+        assert_eq!(entry.details["domain"], domain);
+        assert_eq!(entry.details["effect"], effect);
+        assert!(check(json!({"defaults": {}, "enforced": {(key): allowed}})));
+        assert!(!check(json!({"defaults": {(key): allowed}, "enforced": {}})));
+        assert!(!check(json!({"defaults": {}, "enforced": {(key): !allowed}})));
+        assert!(!check(json!({"defaults": {}, "enforced": {(key): allowed.to_string()}})));
+    }
 }
 
 #[test]
@@ -737,6 +811,8 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         (CATALOG_50_SHA256, Some(41_i64)),
         (CATALOG_54_SHA256, None),
         (CATALOG_54_SHA256, Some(41_i64)),
+        (CATALOG_59_SHA256, None),
+        (CATALOG_59_SHA256, Some(41_i64)),
     ] {
         let temp = Sandbox::new();
         let state = temp.state().await;
@@ -767,6 +843,7 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         .execute(&state.db.pool)
         .await
         .unwrap();
+        state.policy().initialize_catalog().await.unwrap();
         state.policy().initialize_catalog().await.unwrap();
         assert_eq!(
             state.policy().groups().await.unwrap()["revision"],
