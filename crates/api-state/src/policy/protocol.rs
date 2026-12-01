@@ -28,6 +28,8 @@ const CATALOG_33_SHA256: &str =
     "95051e0567fe1b654caeb0cdc62c9e8303ccc66772e43b56c42a1de37ac4cba1";
 const CATALOG_38_SHA256: &str =
     "9a1007764213857e4b6852d4c05305c21892318630af1b42a246eaef75de4040";
+const CATALOG_50_SHA256: &str =
+    "e33204b23a8184b5f572b1a1b95cddc12ac5e67613dd90340afd9122bb3a3d59";
 
 const SCHEMA: u32 = 1;
 const CHALLENGE_PREFIX: &[u8] = b"TcDesk/policy/v1/challenge\0";
@@ -580,7 +582,11 @@ impl PolicyStore<'_> {
         let upgraded_client_awaiting_revocation = enrollment.revoked_revision.is_some()
             && matches!(
                 expected.as_str(),
-                PREDECESSOR_CATALOG_SHA256 | CATALOG_23_SHA256 | CATALOG_33_SHA256 | CATALOG_38_SHA256
+                PREDECESSOR_CATALOG_SHA256
+                    | CATALOG_23_SHA256
+                    | CATALOG_33_SHA256
+                    | CATALOG_38_SHA256
+                    | CATALOG_50_SHA256
             )
             && proof.catalog_sha256 == *catalog_hash;
         if proof.catalog_sha256 != *expected && !upgraded_client_awaiting_revocation {
