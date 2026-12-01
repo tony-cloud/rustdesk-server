@@ -11,8 +11,9 @@ export type CatalogEntry = {
   label: string
   category: string
   domain: string
-  value_type: 'boolean' | 'string' | 'enum' | 'integer'
+  value_type: 'boolean' | 'string' | 'enum' | 'integer' | 'decimal'
   allowed_values: PolicyValue[]
+  numeric_range?: { min: number; max: number; scale: number }
   platforms: string[]
   modes: ('default' | 'enforced')[]
   effect: string
@@ -72,7 +73,7 @@ export const sourceLabels: Record<EffectiveSource, string> = {
   local: 'Saved local setting',
   default: 'Policy default',
   permission_ceiling: 'Host permission restriction',
-  session_dependent: 'Varies by peer',
+  session_dependent: 'Depends on the session',
   unsupported: 'Unsupported in this build',
 }
 export const classes: Record<string, string> = {
@@ -129,7 +130,19 @@ export function showError(error: unknown): string {
 
 export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
   if (value === false && entry?.classification === 'restrict-only') return 'Deny'
+  if (entry?.key === 'relay-fallback-delay') return `${value} s`
+  if (entry?.key === 'peer-card-ui-type') {
+    return { '0': 'Big tiles', '1': 'Small tiles', '2': 'List' }[String(value)] ?? String(value)
+  }
   return typeof value === 'boolean' ? (value ? 'On' : 'Off') : String(value)
+}
+
+export function allowsValue(entry: CatalogEntry, value: unknown): value is PolicyValue {
+  if (entry.value_type !== 'decimal') return entry.allowed_values.includes(value as PolicyValue)
+  const range = entry.numeric_range
+  if (!range || typeof value !== 'number' || !Number.isFinite(value)) return false
+  const units = Math.round(value * range.scale)
+  return Number.isFinite(units) && units >= range.min && units <= range.max && units / range.scale === value
 }
 
 export function time(value: number | null | undefined): string {

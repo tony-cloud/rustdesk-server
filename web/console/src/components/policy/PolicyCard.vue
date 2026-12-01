@@ -232,8 +232,8 @@
 import { computed, onMounted, ref } from 'vue'
 import PolicyEditor from './PolicyEditor.vue'
 import {
-  devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
-  type AuditEvent, type CatalogReply, type Device, type DeviceStatus, type Group, type PolicyValue,
+  allowsValue, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
+  type AuditEvent, type CatalogReply, type Device, type DeviceStatus, type Group,
   type ScopeKind, type ScopeReply,
 } from './policy'
 
@@ -429,10 +429,10 @@ async function importRules(event: Event): Promise<void> {
       if (!plainObject(values)) throw new Error('Include defaults and enforced objects.')
       for (const [key, value] of Object.entries(values)) {
         const entry = catalog.find(item => item.key === key)
-        if (!entry?.modes.includes(mode === 'defaults' ? 'default' : mode) || !entry.allowed_values.includes(value as PolicyValue)) {
+        if (!entry?.modes.includes(mode === 'defaults' ? 'default' : mode) || !allowsValue(entry, value)) {
           throw new Error(`Invalid setting or value for ${key}.`)
         }
-        next[mode][key] = value as PolicyValue
+        next[mode][key] = value
       }
     }
     rules.value = next

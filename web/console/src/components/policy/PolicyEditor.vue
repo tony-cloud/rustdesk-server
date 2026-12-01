@@ -54,7 +54,21 @@
             </td>
             <td v-for="mode in modes" :key="mode" class="min-w-36 px-4 py-3">
               <template v-if="entry.modes.includes(mode === 'defaults' ? 'default' : 'enforced')">
+                <input
+                  v-if="entry.numeric_range"
+                  type="number"
+                  :min="entry.numeric_range.min / entry.numeric_range.scale"
+                  :max="entry.numeric_range.max / entry.numeric_range.scale"
+                  :step="1 / entry.numeric_range.scale"
+                  :value="rules[mode][entry.key] ?? ''"
+                  :aria-label="`${modeLabels[mode]} for ${entry.label}`"
+                  placeholder="Inherit"
+                  :disabled="busy"
+                  class="field w-full"
+                  @change="setNumber(entry, mode, $event)"
+                >
                 <select
+                  v-else
                   :value="selectValue(entry, mode)"
                   :aria-label="`${modeLabels[mode]} for ${entry.label}`"
                   :disabled="busy"
@@ -110,7 +124,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  classes, effects, formatValue, modeLabels, modes, platforms, sourceLabels, time,
+  allowsValue, classes, effects, formatValue, modeLabels, modes, platforms, sourceLabels, time,
   type CatalogEntry, type EffectiveReport, type Group, type Mode, type Resolved, type Rules, type Scope,
 } from './policy'
 
@@ -170,6 +184,21 @@ function setValue(entry: CatalogEntry, mode: Mode, event: Event): void {
   const next = { ...rules.value[mode] }
   if (selected === 'inherit') delete next[entry.key]
   else next[entry.key] = entry.allowed_values[Number(selected)]
+  rules.value = { ...rules.value, [mode]: next }
+}
+
+function setNumber(entry: CatalogEntry, mode: Mode, event: Event): void {
+  const input = event.target as HTMLInputElement
+  const next = { ...rules.value[mode] }
+  if (!input.validity.badInput && input.value === '') {
+    delete next[entry.key]
+  } else if (allowsValue(entry, input.valueAsNumber)) {
+    next[entry.key] = input.valueAsNumber
+  } else {
+    input.reportValidity()
+    input.value = String(next[entry.key] ?? '')
+    return
+  }
   rules.value = { ...rules.value, [mode]: next }
 }
 </script>

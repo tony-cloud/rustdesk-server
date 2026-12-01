@@ -88,13 +88,17 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert!(check_snapshot(&fixture["tampered_snapshot"], &signer.public).is_none());
     let predecessor = check_snapshot(&fixture["predecessor_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor["catalog_sha256"], PREDECESSOR_CATALOG_SHA256);
+    let predecessor_23 = check_snapshot(&fixture["predecessor_23_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_23["catalog_sha256"], CATALOG_23_SHA256);
     let mut rules = ResolvedRules::default();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
         &Scope::global(),
         serde_json::from_value(json!({
-            "defaults": {"enable-confirm-closing-tabs": false, "show-monitors-toolbar": true,
-                "show-remote-cursor": true, "sync-ab-tags": true, "view-style": "adaptive"},
+            "defaults": {"enable-confirm-closing-tabs": false, "enable-udp-punch": true,
+                "lang": "default", "peer-sorting": "Status", "relay-fallback-delay": 0.3,
+                "show-monitors-toolbar": true, "show-remote-cursor": true, "sync-ab-tags": true,
+                "theme": "system", "view-style": "adaptive"},
             "enforced": {},
         }))
         .unwrap(),
@@ -102,8 +106,9 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     rules.layer(
         &device,
         serde_json::from_value(json!({
-            "defaults": {}, "enforced": {"enable-clipboard": false,
-                "filter-ab-by-intersection": false, "image-quality": "balanced"},
+            "defaults": {}, "enforced": {"enable-clipboard": false, "enable-ipv6-punch": true,
+                "enable-tcp-punch": false, "enable-webrtc": false, "filter-ab-by-intersection": false,
+                "image-quality": "balanced", "peer-card-ui-type": "2"},
         }))
         .unwrap(),
     );
@@ -116,12 +121,30 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         disposition: "active",
         catalog_sha256: &catalog().unwrap().sha256,
         rules,
-        unsupported: Vec::new(),
+        unsupported: vec!["main-window-always-on-top".into()],
     }
     .sign(&signer)
     .unwrap();
     assert_eq!(serde_json::to_value(response).unwrap(), fixture["snapshot"]);
     assert_eq!(stored["revision"], "9007199254740993");
+}
+
+#[test]
+fn policy_relay_delay_accepts_only_tenths_between_point_one_and_ninety_nine_point_nine() {
+    let check = |value: &str| {
+        let rules: Rules = serde_json::from_str(&format!(
+            r#"{{"defaults": {{"relay-fallback-delay": {value}}}, "enforced": {{}}}}"#
+        ))
+        .unwrap();
+        rules.validate(catalog().unwrap()).is_ok()
+    };
+    for tenth in 1..=999 {
+        let value = format!("{}.{}", tenth / 10, tenth % 10);
+        assert!(check(&value), "rejected {value}");
+    }
+    for value in ["0", "100", "0.01", "99.91", "\"0.3\"", "null", "true"] {
+        assert!(!check(value), "accepted {value}");
+    }
 }
 
 fn challenge(signer: &Signer, operation: &str, id: Option<&str>) -> Value {
@@ -586,13 +609,18 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
     let signer = fixture_signer();
     let (public, secret) = sign::gen_keypair();
     let id = "64b50163-f885-46d5-92b0-48dad72e4f4a";
-    for revocation in [None, Some(41_i64)] {
+    for (old_catalog, revocation) in [
+        (PREDECESSOR_CATALOG_SHA256, None),
+        (PREDECESSOR_CATALOG_SHA256, Some(41_i64)),
+        (CATALOG_23_SHA256, None),
+        (CATALOG_23_SHA256, Some(41_i64)),
+    ] {
         let temp = Sandbox::new();
         let state = temp.state().await;
         let old_revision = revocation.unwrap_or(40);
         sqlx::query("UPDATE policy_authority SET revision = ?, catalog_sha256 = ? WHERE id = 1")
             .bind(old_revision)
-            .bind(PREDECESSOR_CATALOG_SHA256)
+            .bind(old_catalog)
             .execute(&state.db.pool)
             .await
             .unwrap();
@@ -611,7 +639,7 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         .bind(public.as_ref())
         .bind(ORIGIN)
         .bind(&signer.fingerprint)
-        .bind(PREDECESSOR_CATALOG_SHA256)
+        .bind(old_catalog)
         .bind(revocation)
         .execute(&state.db.pool)
         .await
@@ -639,7 +667,7 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
             .decode(old_request["payload"].as_str().unwrap())
             .unwrap();
         let mut proof: Value = serde_json::from_slice(&bytes).unwrap();
-        proof["catalog_sha256"] = PREDECESSOR_CATALOG_SHA256.into();
+        proof["catalog_sha256"] = old_catalog.into();
         let bytes = serde_json::to_vec(&proof).unwrap();
         let signature = sign::sign_detached(&signed_bytes(PROOF_PREFIX, &bytes), &secret);
         old_request["payload"] = BASE64_STANDARD.encode(bytes).into();
@@ -662,7 +690,7 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         assert_eq!(delivered["revision"], "41");
         if revocation.is_some() {
             assert_eq!(serde_json::to_value(old_reply.unwrap()).unwrap(), signed);
-            assert_eq!(delivered["catalog_sha256"], PREDECESSOR_CATALOG_SHA256);
+            assert_eq!(delivered["catalog_sha256"], old_catalog);
             assert_eq!(delivered["disposition"], "revoked");
             let ack = state
                 .policy()

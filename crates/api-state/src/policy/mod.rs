@@ -30,8 +30,17 @@ pub struct CatalogEntry {
     platforms: Vec<String>,
     value_type: String,
     allowed_values: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    numeric_range: Option<DecimalRange>,
     #[serde(flatten)]
     details: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DecimalRange {
+    min: i32,
+    max: i32,
+    scale: u32,
 }
 
 impl Catalog {
@@ -45,6 +54,27 @@ impl CatalogEntry {
         matches!(self.classification.as_str(), "runtime" | "restrict-only")
             && !self.modes.is_empty()
             && self.platforms.iter().any(|value| value == platform)
+    }
+
+    fn allows_value(&self, value: &Value) -> bool {
+        if self.value_type == "decimal" {
+            let Some((range, value)) = self.numeric_range.as_ref().zip(value.as_f64()) else {
+                return false;
+            };
+            let scale = f64::from(range.scale);
+            let units = (value * scale).round();
+            return value.is_finite()
+                && units.is_finite()
+                && units >= f64::from(range.min)
+                && units <= f64::from(range.max)
+                && units / scale == value;
+        }
+        (match self.value_type.as_str() {
+            "bool" | "boolean" => value.is_boolean(),
+            "enum" | "string" => value.is_string(),
+            "integer" => value.as_i64().is_some(),
+            _ => false,
+        }) && self.allowed_values.contains(value)
     }
 }
 
@@ -116,14 +146,7 @@ impl Rules {
                 let available = entry.modes.iter().any(|allowed| allowed == mode);
                 let valid = match entry.classification.as_str() {
                     "restrict-only" => mode == "enforced" && value == &Value::Bool(false),
-                    "runtime" => {
-                        (match entry.value_type.as_str() {
-                            "bool" | "boolean" => value.is_boolean(),
-                            "enum" | "string" => value.is_string(),
-                            "integer" => value.as_i64().is_some(),
-                            _ => false,
-                        }) && entry.allowed_values.contains(value)
-                    }
+                    "runtime" => entry.allows_value(value),
                     _ => false,
                 };
                 if !available || !valid {
