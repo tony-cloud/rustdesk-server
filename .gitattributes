@@ -1,1 +1,4 @@
 * text=auto
+
+# Managed policy signatures refer to hashes of the catalog bytes.
+crates/api-state/policy/catalog*.json text eol=lf
