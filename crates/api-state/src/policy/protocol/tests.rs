@@ -92,16 +92,21 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert_eq!(predecessor_23["catalog_sha256"], CATALOG_23_SHA256);
     let predecessor_33 = check_snapshot(&fixture["predecessor_33_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_33["catalog_sha256"], CATALOG_33_SHA256);
+    let predecessor_38 = check_snapshot(&fixture["predecessor_38_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_38["catalog_sha256"], CATALOG_38_SHA256);
     let mut rules = ResolvedRules::default();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
         &Scope::global(),
         serde_json::from_value(json!({
-            "defaults": {"allow-remove-wallpaper": true, "enable-abr": false,
+            "defaults": {"allow-remove-wallpaper": true, "collapse-toolbar": true,
+                "displays-as-individual-windows": true, "edge-scroll-edge-thickness": 20, "enable-abr": false,
                 "enable-confirm-closing-tabs": false, "enable-udp-punch": true,
+                "follow-remote-cursor": true,
                 "lang": "default", "peer-sorting": "Status", "relay-fallback-delay": 0.3,
+                "reverse-mouse-wheel": false, "scroll-style": "scrolledge",
                 "show-monitors-toolbar": true, "show-remote-cursor": true, "sync-ab-tags": true,
-                "theme": "system", "view-style": "adaptive"},
+                "theme": "system", "view-style": "adaptive", "zoom-cursor": true},
             "enforced": {},
         }))
         .unwrap(),
@@ -112,8 +117,11 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
             "defaults": {}, "enforced": {"allow-auto-disconnect": true, "auto-disconnect-timeout": 7,
                 "enable-clipboard": false, "enable-ipv6-punch": true,
                 "enable-tcp-punch": false, "enable-webrtc": false, "filter-ab-by-intersection": false,
+                "follow-remote-window": false,
                 "image-quality": "balanced", "keep-awake-during-incoming-sessions": false,
-                "peer-card-ui-type": "2"},
+                "peer-card-ui-type": "2", "show-quality-monitor": true,
+                "swap-left-right-mouse": true, "trackpad-speed": 1000,
+                "use-all-my-displays-for-the-remote-session": false},
         }))
         .unwrap(),
     );
@@ -153,6 +161,30 @@ fn policy_idle_disconnect_accepts_only_restrictive_enable_and_bounded_minutes() 
     let wallpaper = catalog().unwrap().entry("allow-remove-wallpaper").unwrap();
     assert!(wallpaper.supported_on("windows") && wallpaper.supported_on("linux"));
     assert!(!wallpaper.supported_on("macos"));
+}
+
+#[test]
+fn policy_peer_navigation_rejects_invalid_styles_and_speeds() {
+    let check = |value| {
+        let rules: Rules = serde_json::from_value(value).unwrap();
+        rules.validate(catalog().unwrap()).is_ok()
+    };
+    assert!(check(json!({
+        "defaults": {"scroll-style": "scrollbar", "edge-scroll-edge-thickness": 20},
+        "enforced": {"trackpad-speed": 1000, "reverse-mouse-wheel": false}
+    })));
+    for (key, value) in [
+        ("scroll-style", json!("adaptive")),
+        ("edge-scroll-edge-thickness", json!(19)),
+        ("edge-scroll-edge-thickness", json!(151)),
+        ("trackpad-speed", json!(9)),
+        ("trackpad-speed", json!(1001)),
+        ("trackpad-speed", json!(10.0)),
+        ("reverse-mouse-wheel", json!("Y")),
+        ("touch-mode", json!(true)),
+    ] {
+        assert!(!check(json!({"defaults": {}, "enforced": {(key): value}})));
+    }
 }
 
 #[test]
@@ -642,6 +674,8 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         (CATALOG_23_SHA256, Some(41_i64)),
         (CATALOG_33_SHA256, None),
         (CATALOG_33_SHA256, Some(41_i64)),
+        (CATALOG_38_SHA256, None),
+        (CATALOG_38_SHA256, Some(41_i64)),
     ] {
         let temp = Sandbox::new();
         let state = temp.state().await;
