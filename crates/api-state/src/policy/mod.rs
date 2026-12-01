@@ -31,13 +31,13 @@ pub struct CatalogEntry {
     value_type: String,
     allowed_values: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    numeric_range: Option<DecimalRange>,
+    numeric_range: Option<NumericRange>,
     #[serde(flatten)]
     details: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct DecimalRange {
+struct NumericRange {
     min: i32,
     max: i32,
     scale: u32,
@@ -57,6 +57,11 @@ impl CatalogEntry {
     }
 
     fn allows_value(&self, value: &Value) -> bool {
+        if let Some(range) = self.numeric_range.as_ref().filter(|_| self.value_type == "integer") {
+            return range.scale == 1 && value.as_i64().is_some_and(|value| {
+                (i64::from(range.min)..=i64::from(range.max)).contains(&value)
+            });
+        }
         if self.value_type == "decimal" {
             let Some((range, value)) = self.numeric_range.as_ref().zip(value.as_f64()) else {
                 return false;
@@ -145,7 +150,7 @@ impl Rules {
                 };
                 let available = entry.modes.iter().any(|allowed| allowed == mode);
                 let valid = match entry.classification.as_str() {
-                    "restrict-only" => mode == "enforced" && value == &Value::Bool(false),
+                    "restrict-only" => mode == "enforced" && entry.allows_value(value),
                     "runtime" => entry.allows_value(value),
                     _ => false,
                 };

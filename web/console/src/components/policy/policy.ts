@@ -131,6 +131,7 @@ export function showError(error: unknown): string {
 export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
   if (value === false && entry?.classification === 'restrict-only') return 'Deny'
   if (entry?.key === 'relay-fallback-delay') return `${value} s`
+  if (entry?.key === 'auto-disconnect-timeout') return `${value} min`
   if (entry?.key === 'peer-card-ui-type') {
     return { '0': 'Big tiles', '1': 'Small tiles', '2': 'List' }[String(value)] ?? String(value)
   }
@@ -138,6 +139,11 @@ export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
 }
 
 export function allowsValue(entry: CatalogEntry, value: unknown): value is PolicyValue {
+  if (entry.value_type === 'integer' && entry.numeric_range) {
+    const { min, max, scale } = entry.numeric_range
+    return scale === 1 && typeof value === 'number' && Number.isInteger(value)
+      && value >= min && value <= max
+  }
   if (entry.value_type !== 'decimal') return entry.allowed_values.includes(value as PolicyValue)
   const range = entry.numeric_range
   if (!range || typeof value !== 'number' || !Number.isFinite(value)) return false

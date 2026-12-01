@@ -90,12 +90,15 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert_eq!(predecessor["catalog_sha256"], PREDECESSOR_CATALOG_SHA256);
     let predecessor_23 = check_snapshot(&fixture["predecessor_23_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_23["catalog_sha256"], CATALOG_23_SHA256);
+    let predecessor_33 = check_snapshot(&fixture["predecessor_33_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_33["catalog_sha256"], CATALOG_33_SHA256);
     let mut rules = ResolvedRules::default();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
         &Scope::global(),
         serde_json::from_value(json!({
-            "defaults": {"enable-confirm-closing-tabs": false, "enable-udp-punch": true,
+            "defaults": {"allow-remove-wallpaper": true, "enable-abr": false,
+                "enable-confirm-closing-tabs": false, "enable-udp-punch": true,
                 "lang": "default", "peer-sorting": "Status", "relay-fallback-delay": 0.3,
                 "show-monitors-toolbar": true, "show-remote-cursor": true, "sync-ab-tags": true,
                 "theme": "system", "view-style": "adaptive"},
@@ -106,9 +109,11 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     rules.layer(
         &device,
         serde_json::from_value(json!({
-            "defaults": {}, "enforced": {"enable-clipboard": false, "enable-ipv6-punch": true,
+            "defaults": {}, "enforced": {"allow-auto-disconnect": true, "auto-disconnect-timeout": 7,
+                "enable-clipboard": false, "enable-ipv6-punch": true,
                 "enable-tcp-punch": false, "enable-webrtc": false, "filter-ab-by-intersection": false,
-                "image-quality": "balanced", "peer-card-ui-type": "2"},
+                "image-quality": "balanced", "keep-awake-during-incoming-sessions": false,
+                "peer-card-ui-type": "2"},
         }))
         .unwrap(),
     );
@@ -127,6 +132,27 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     .unwrap();
     assert_eq!(serde_json::to_value(response).unwrap(), fixture["snapshot"]);
     assert_eq!(stored["revision"], "9007199254740993");
+}
+
+#[test]
+fn policy_idle_disconnect_accepts_only_restrictive_enable_and_bounded_minutes() {
+    let check = |input: &str| {
+        let rules: Rules = serde_json::from_str(input).unwrap();
+        rules.validate(catalog().unwrap()).is_ok()
+    };
+    assert!(check(r#"{"defaults":{"auto-disconnect-timeout":1},
+                   "enforced":{"allow-auto-disconnect":true,"auto-disconnect-timeout":65535}}"#));
+    assert!(!check(r#"{"defaults":{},"enforced":{"allow-auto-disconnect":false}}"#));
+    assert!(!check(r#"{"defaults":{"allow-auto-disconnect":true},"enforced":{}}"#));
+    for value in ["0", "-1", "65536", "1.0", "12.5", "\"10\"", "true"] {
+        assert!(
+            !check(&format!(r#"{{"defaults":{{}},"enforced":{{"auto-disconnect-timeout":{value}}}}}"#)),
+            "accepted {value}",
+        );
+    }
+    let wallpaper = catalog().unwrap().entry("allow-remove-wallpaper").unwrap();
+    assert!(wallpaper.supported_on("windows") && wallpaper.supported_on("linux"));
+    assert!(!wallpaper.supported_on("macos"));
 }
 
 #[test]
@@ -614,6 +640,8 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         (PREDECESSOR_CATALOG_SHA256, Some(41_i64)),
         (CATALOG_23_SHA256, None),
         (CATALOG_23_SHA256, Some(41_i64)),
+        (CATALOG_33_SHA256, None),
+        (CATALOG_33_SHA256, Some(41_i64)),
     ] {
         let temp = Sandbox::new();
         let state = temp.state().await;
