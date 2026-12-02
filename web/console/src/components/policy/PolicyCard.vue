@@ -51,11 +51,11 @@
         <p v-if="kind === 'device' && !devices.length" class="text-sm text-gray-600">Add a device under Devices and groups to assign its policy.</p>
 
         <template v-if="scope">
-          <PolicyEditor v-model="rules" :entries="metadata.catalog.entries" :groups="groups"
+          <PolicyEditor v-model="rules" class="policy-editor" :entries="metadata.catalog.entries" :groups="groups"
             :inherited="scope.inherited" :scope="scope.scope" :busy="busy"
             :report="hasDraft ? null : scope.effective_report" />
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white p-2">
             <button class="primary" type="button" :disabled="busy || conflict" @click="publish">
               Publish settings
             </button>
@@ -538,6 +538,15 @@ function auditScope(event: AuditEvent): string {
 </script>
 
 <style scoped>
+/* Keep focused settings above the action bar when its buttons wrap. */
+.policy-editor :deep(:is(input, select, button, summary)) {
+  scroll-margin-block-end: 10rem;
+}
+@media (min-width: 640px) {
+  .policy-editor :deep(:is(input, select, button, summary)) {
+    scroll-margin-block-end: 5rem;
+  }
+}
 .field {
   border-color: #d1d5db;
   border-radius: 0.375rem;
