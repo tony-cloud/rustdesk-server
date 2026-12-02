@@ -88,17 +88,23 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert!(check_snapshot(&fixture["tampered_snapshot"], &signer.public).is_none());
     let predecessor = check_snapshot(&fixture["predecessor_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor["catalog_sha256"], PREDECESSOR_CATALOG_SHA256);
-    let predecessor_23 = check_snapshot(&fixture["predecessor_23_snapshot"], &signer.public).unwrap();
+    let predecessor_23 =
+        check_snapshot(&fixture["predecessor_23_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_23["catalog_sha256"], CATALOG_23_SHA256);
-    let predecessor_33 = check_snapshot(&fixture["predecessor_33_snapshot"], &signer.public).unwrap();
+    let predecessor_33 =
+        check_snapshot(&fixture["predecessor_33_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_33["catalog_sha256"], CATALOG_33_SHA256);
-    let predecessor_38 = check_snapshot(&fixture["predecessor_38_snapshot"], &signer.public).unwrap();
+    let predecessor_38 =
+        check_snapshot(&fixture["predecessor_38_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_38["catalog_sha256"], CATALOG_38_SHA256);
-    let predecessor_50 = check_snapshot(&fixture["predecessor_50_snapshot"], &signer.public).unwrap();
+    let predecessor_50 =
+        check_snapshot(&fixture["predecessor_50_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_50["catalog_sha256"], CATALOG_50_SHA256);
-    let predecessor_54 = check_snapshot(&fixture["predecessor_54_snapshot"], &signer.public).unwrap();
+    let predecessor_54 =
+        check_snapshot(&fixture["predecessor_54_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_54["catalog_sha256"], CATALOG_54_SHA256);
-    let predecessor_59 = check_snapshot(&fixture["predecessor_59_snapshot"], &signer.public).unwrap();
+    let predecessor_59 =
+        check_snapshot(&fixture["predecessor_59_snapshot"], &signer.public).unwrap();
     assert_eq!(predecessor_59["catalog_sha256"], CATALOG_59_SHA256);
     assert_eq!(predecessor_59["revision"], "9007199254740993");
     assert_eq!(predecessor_59["disposition"], "active");
@@ -191,18 +197,45 @@ fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() 
             .validate(catalog)
             .is_ok()
     };
-    assert!(check(json!({"defaults": {"show-remote-cursor": false}, "enforced": {}})));
+    assert!(check(
+        json!({"defaults": {"show-remote-cursor": false}, "enforced": {}})
+    ));
     for (key, allowed, domain, effect) in [
-        ("allow-auto-record-incoming", false, "host", "next-connection"),
-        ("allow-auto-record-outgoing", false, "local-ui", "next-connection"),
+        (
+            "allow-auto-record-incoming",
+            false,
+            "host",
+            "next-connection",
+        ),
+        (
+            "allow-auto-record-outgoing",
+            false,
+            "local-ui",
+            "next-connection",
+        ),
         ("disable-audio", true, "session", "next-connection"),
         ("disable-clipboard", true, "session", "next-connection"),
-        ("enable-file-copy-paste", false, "session", "next-connection"),
+        (
+            "enable-file-copy-paste",
+            false,
+            "session",
+            "next-connection",
+        ),
         ("lock-after-session-end", true, "session", "next-connection"),
-        ("one-way-clipboard-redirection", true, "host", "next-connection"),
+        (
+            "one-way-clipboard-redirection",
+            true,
+            "host",
+            "next-connection",
+        ),
         ("one-way-file-transfer", true, "host", "next-connection"),
         ("privacy-mode", false, "session", "next-connection"),
-        ("sync-ab-with-recent-sessions", false, "local-ui", "next-use"),
+        (
+            "sync-ab-with-recent-sessions",
+            false,
+            "local-ui",
+            "next-use",
+        ),
         ("sync-init-clipboard", false, "session", "next-connection"),
         ("terminal-persistent", false, "session", "next-connection"),
         ("view-only", true, "session", "next-connection"),
@@ -216,9 +249,15 @@ fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() 
         assert_eq!(entry.details["domain"], domain);
         assert_eq!(entry.details["effect"], effect);
         assert!(check(json!({"defaults": {}, "enforced": {(key): allowed}})));
-        assert!(!check(json!({"defaults": {(key): allowed}, "enforced": {}})));
-        assert!(!check(json!({"defaults": {}, "enforced": {(key): !allowed}})));
-        assert!(!check(json!({"defaults": {}, "enforced": {(key): allowed.to_string()}})));
+        assert!(!check(
+            json!({"defaults": {(key): allowed}, "enforced": {}})
+        ));
+        assert!(!check(
+            json!({"defaults": {}, "enforced": {(key): !allowed}})
+        ));
+        assert!(!check(
+            json!({"defaults": {}, "enforced": {(key): allowed.to_string()}})
+        ));
     }
 }
 
@@ -228,13 +267,21 @@ fn policy_idle_disconnect_accepts_only_restrictive_enable_and_bounded_minutes() 
         let rules: Rules = serde_json::from_str(input).unwrap();
         rules.validate(catalog().unwrap()).is_ok()
     };
-    assert!(check(r#"{"defaults":{"auto-disconnect-timeout":1},
-                   "enforced":{"allow-auto-disconnect":true,"auto-disconnect-timeout":65535}}"#));
-    assert!(!check(r#"{"defaults":{},"enforced":{"allow-auto-disconnect":false}}"#));
-    assert!(!check(r#"{"defaults":{"allow-auto-disconnect":true},"enforced":{}}"#));
+    assert!(check(
+        r#"{"defaults":{"auto-disconnect-timeout":1},
+                   "enforced":{"allow-auto-disconnect":true,"auto-disconnect-timeout":65535}}"#
+    ));
+    assert!(!check(
+        r#"{"defaults":{},"enforced":{"allow-auto-disconnect":false}}"#
+    ));
+    assert!(!check(
+        r#"{"defaults":{"allow-auto-disconnect":true},"enforced":{}}"#
+    ));
     for value in ["0", "-1", "65536", "1.0", "12.5", "\"10\"", "true"] {
         assert!(
-            !check(&format!(r#"{{"defaults":{{}},"enforced":{{"auto-disconnect-timeout":{value}}}}}"#)),
+            !check(&format!(
+                r#"{{"defaults":{{}},"enforced":{{"auto-disconnect-timeout":{value}}}}}"#
+            )),
             "accepted {value}",
         );
     }
@@ -661,7 +708,10 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
     assert_eq!(sent["defaults"]["view-style"]["value"], "adaptive");
     assert_eq!(sent["defaults"]["show-monitors-toolbar"]["value"], true);
     assert_eq!(sent["defaults"]["sync-ab-tags"]["value"], true);
-    assert_eq!(sent["enforced"]["filter-ab-by-intersection"]["value"], false);
+    assert_eq!(
+        sent["enforced"]["filter-ab-by-intersection"]["value"],
+        false
+    );
     assert!(sent["unsupported"].is_null());
 
     let nonce = challenge(&signer, "sync", Some(id));

@@ -57,10 +57,15 @@ impl CatalogEntry {
     }
 
     fn allows_value(&self, value: &Value) -> bool {
-        if let Some(range) = self.numeric_range.as_ref().filter(|_| self.value_type == "integer") {
-            return range.scale == 1 && value.as_i64().is_some_and(|value| {
-                (i64::from(range.min)..=i64::from(range.max)).contains(&value)
-            });
+        if let Some(range) = self
+            .numeric_range
+            .as_ref()
+            .filter(|_| self.value_type == "integer")
+        {
+            return range.scale == 1
+                && value.as_i64().is_some_and(|value| {
+                    (i64::from(range.min)..=i64::from(range.max)).contains(&value)
+                });
         }
         if self.value_type == "decimal" {
             let Some((range, value)) = self.numeric_range.as_ref().zip(value.as_f64()) else {
