@@ -46,6 +46,8 @@ jobs:
       # test_nat64: upstream hbb_common test that needs DNS64 and network access.
       - name: test
         run: cargo test --workspace --locked --no-fail-fast -- --skip test_nat64
+      - name: Test transport-v1
+        run: cargo test --locked --no-default-features --features transport-v1 --lib --bins transport_v1
       # If tests pass, upload the build artifacts for manual testing
       - uses: actions/upload-artifact@v7
         with:
