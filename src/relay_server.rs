@@ -28,6 +28,10 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(feature = "transport-v1")]
+#[path = "transport_v1/relay.rs"]
+mod transport_v1;
+
 type Usage = (usize, usize, usize, usize);
 
 lazy_static::lazy_static! {
@@ -82,13 +86,30 @@ pub async fn start(port: &str, key: &str) -> ResultType<()> {
     log::info!("Listening on tcp :{}", port);
     let port2 = port + 2;
     log::info!("Listening on websocket :{}", port2);
+    #[cfg(feature = "transport-v1")]
+    let transport = transport_v1::Listener::from_env(&key).await?;
+    #[cfg(feature = "transport-v1")]
+    let shared_limiter = transport
+        .as_ref()
+        .map(transport_v1::Listener::total_limiter);
     let main_task = async move {
         loop {
             log::info!("Start");
-            io_loop(listen_any(port).await?, listen_any(port2).await?, &key).await;
+            io_loop(
+                listen_any(port).await?,
+                listen_any(port2).await?,
+                &key,
+                #[cfg(feature = "transport-v1")]
+                shared_limiter.as_ref(),
+            )
+            .await;
         }
     };
     let listen_signal = crate::common::listen_signal();
+    #[cfg(feature = "transport-v1")]
+    if let Some(transport) = transport {
+        return transport.run(main_task, listen_signal).await;
+    }
     tokio::select!(
         res = main_task => res,
         res = listen_signal => res,
@@ -154,7 +175,10 @@ async fn check_cmd(cmd: &str, limiter: Limiter) -> String {
 
     let mut res = "".to_owned();
     let mut fds = cmd.trim().split(' ');
-    match fds.next() {
+    let cmd = fds.next();
+    #[cfg(feature = "transport-v1")]
+    let policy_change = transport_v1::before_address_policy_command(cmd, fds.clone().next()).await;
+    match cmd {
         Some("h") => {
             res = format!(
                 "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
@@ -320,11 +344,27 @@ async fn check_cmd(cmd: &str, limiter: Limiter) -> String {
         }
         _ => {}
     }
+    #[cfg(feature = "transport-v1")]
+    if policy_change.is_some() {
+        transport_v1::refresh_address_policy().await;
+    }
     res
 }
 
-async fn io_loop(listener: TcpListener, listener2: TcpListener, key: &str) {
+async fn io_loop(
+    listener: TcpListener,
+    listener2: TcpListener,
+    key: &str,
+    #[cfg(feature = "transport-v1")] shared_limiter: Option<&Limiter>,
+) {
+    #[cfg(feature = "transport-v1")]
+    let limiter = shared_limiter.cloned().unwrap_or_else(|| {
+        check_params();
+        <Limiter>::new(TOTAL_BANDWIDTH.load(Ordering::SeqCst) as _)
+    });
+    #[cfg(not(feature = "transport-v1"))]
     check_params();
+    #[cfg(not(feature = "transport-v1"))]
     let limiter = <Limiter>::new(TOTAL_BANDWIDTH.load(Ordering::SeqCst) as _);
     loop {
         tokio::select! {

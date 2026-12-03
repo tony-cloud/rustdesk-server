@@ -62,7 +62,7 @@ flate2 = "1.0"
 
 rocket = { version = "0.5", default-features = false, features = ["json", "secrets"] }
 num_cpus = "1.16"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"], optional = true }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std"], optional = true }
 
 
 [features]
@@ -70,7 +70,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 # cargo build --no-default-features
 default = ["s3"]
 s3 = ["sctgdesk-api-server/s3"]
-transport-v1 = ["dep:rustls", "dep:tokio-rustls"]
+transport-v1 = ["dep:rustls", "dep:tokio-rustls", "hbb_common/transport-v1"]
 
 [dev-dependencies]
 rcgen = "0.13"

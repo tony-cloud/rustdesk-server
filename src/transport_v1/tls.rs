@@ -51,6 +51,37 @@ pub fn server_config(cert_pem: &Path, key_pem: &Path, alpn: &[u8]) -> ResultType
     Ok(config)
 }
 
+pub fn load_identity(
+    cert_pem: &Path,
+    key_pem: &Path,
+) -> ResultType<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let cert_chain: Vec<_> = CertificateDer::pem_file_iter(cert_pem)
+        .context("Could not open transport TLS certificate chain")?
+        .collect::<Result<_, _>>()
+        .map_err(|_| anyhow!("Invalid transport TLS certificate PEM"))?;
+    ensure!(!cert_chain.is_empty(), "Missing transport TLS certificate");
+    for cert in &cert_chain {
+        ParsedCertificate::try_from(cert)
+            .map_err(|_| anyhow!("Invalid transport TLS certificate"))?;
+    }
+
+    let mut keys = PrivateKeyDer::pem_file_iter(key_pem)
+        .context("Could not open transport TLS private key")?;
+    let key = keys
+        .next()
+        .context("Missing transport TLS private key")?
+        .map_err(|_| anyhow!("Invalid transport TLS private key PEM"))?;
+    ensure!(
+        keys.next()
+            .transpose()
+            .map_err(|_| anyhow!("Invalid transport TLS private key PEM"))?
+            .is_none(),
+        "Expected one transport TLS private key"
+    );
+
+    Ok((cert_chain, key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
