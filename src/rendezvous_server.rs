@@ -1,6 +1,10 @@
 #[path = "rendezvous_signaling.rs"]
 mod signaling;
 
+#[cfg(feature = "transport-v1")]
+#[path = "transport_v1/rendezvous.rs"]
+mod transport_v1;
+
 use crate::common::*;
 use crate::peer::*;
 use hbb_common::{
@@ -128,6 +132,15 @@ enum LoopFailure {
 impl RendezvousServer {
     #[tokio::main(flavor = "multi_thread")]
     pub async fn start(port: i32, serial: i32, key: &str, rmem: usize) -> ResultType<()> {
+        #[cfg(feature = "transport-v1")]
+        let transport_v1_profile = crate::transport_v1::HbbsConfig::load_from_env()?;
+        #[cfg(feature = "transport-v1")]
+        let (key, sk) = if transport_v1_profile.is_some() {
+            transport_v1::existing_issuer(key, std::path::Path::new("id_ed25519"))?
+        } else {
+            Self::get_server_sk(key)
+        };
+        #[cfg(not(feature = "transport-v1"))]
         let (key, sk) = Self::get_server_sk(key);
         let nat_port = port - 1;
         let ws_port = port + 2;
@@ -184,6 +197,8 @@ impl RendezvousServer {
         log::info!("local-ip: {:?}", rs.inner.local_ip);
         std::env::set_var("PORT_FOR_API", port.to_string());
         rs.parse_relay_servers(&get_arg("relay-servers"));
+        #[cfg(feature = "transport-v1")]
+        let transport_v1 = transport_v1::Listener::from_profile(transport_v1_profile, &rs, &key).await?;
         let mut listener = create_tcp_listener(port).await?;
         let mut listener2 = create_tcp_listener(nat_port).await?;
         let mut listener3 = create_tcp_listener(ws_port).await?;
@@ -259,6 +274,13 @@ impl RendezvousServer {
             }
         };
         let listen_signal = listen_signal();
+        #[cfg(feature = "transport-v1")]
+        return tokio::select!(
+            res = main_task => res,
+            res = listen_signal => res,
+            res = transport_v1::Listener::run_optional(transport_v1) => res,
+        );
+        #[cfg(not(feature = "transport-v1"))]
         tokio::select!(
             res = main_task => res,
             res = listen_signal => res,
@@ -360,6 +382,9 @@ impl RendezvousServer {
         key: &str,
     ) -> ResultType<()> {
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
+            if classic_transport_v1_field(bytes).unwrap_or(true) {
+                return Ok(());
+            }
             match msg_in.union {
                 Some(rendezvous_message::Union::RegisterPeer(rp)) => {
                     // B registered
@@ -465,6 +490,9 @@ impl RendezvousServer {
         protected_source: Option<IpAddr>,
     ) -> bool {
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
+            if classic_transport_v1_field(bytes).unwrap_or(true) {
+                return false;
+            }
             match msg_in.union {
                 Some(rendezvous_message::Union::PunchHoleRequest(ph)) => {
                     if self.registered_id.is_some() {
@@ -1050,6 +1078,20 @@ impl RendezvousServer {
                 Some("The connection is not allowed. The login server is unreachable.")
             }
         }
+    }
+
+    #[cfg(feature = "transport-v1")]
+    async fn request_login_token(target: &str, token: &str) -> reqwest::Result<reqwest::Response> {
+        let api_server =
+            std::env::var("API_SERVER").unwrap_or_else(|_| "http://127.0.0.1:21114".to_string());
+        Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()?
+            .post(format!("{api_server}/api/currentUser"))
+            .bearer_auth(token)
+            .json(&json!({ "id": target, "uuid": "uuid" }))
+            .send()
+            .await
     }
 
     async fn handle_punch_hole_request(
@@ -2052,6 +2094,35 @@ fn get_symetric_key_from_msg(
     let sk = box_::SecretKey(our_sk_b);
     let key = box_::open(sealed_value, &nonce, &their_pk_b, &sk).ok()?;
     <[u8; 32]>::try_from(&key[..]).ok()
+}
+
+fn classic_transport_v1_field(bytes: &[u8]) -> ResultType<bool> {
+    use hbb_common::protobuf::{rt::WireType, CodedInputStream};
+
+    // A later oneof member can hide a V1 field from the decoded message.
+    let mut wire = CodedInputStream::from_bytes(bytes);
+    while let Some(tag) = wire.read_raw_tag_or_eof()? {
+        match tag >> 3 {
+            30 | 31 => return Ok(true),
+            15 | 18 if tag & 7 == WireType::LengthDelimited as u32 => {
+                let length = wire.read_raw_varint32()?;
+                let previous = wire.push_limit(u64::from(length))?;
+                while let Some(tag) = wire.read_raw_tag_or_eof()? {
+                    if tag >> 3 == 1002 {
+                        return Ok(true);
+                    }
+                    wire.skip_field(WireType::new(tag & 7).ok_or_else(|| {
+                        hbb_common::anyhow::anyhow!("Invalid classic protocol wire type")
+                    })?)?;
+                }
+                wire.pop_limit(previous);
+            }
+            _ => wire.skip_field(WireType::new(tag & 7).ok_or_else(|| {
+                hbb_common::anyhow::anyhow!("Invalid classic protocol wire type")
+            })?)?,
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
