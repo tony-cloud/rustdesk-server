@@ -1,10 +1,10 @@
 use super::{
-    valid_identity, ADMISSION_LIFETIME_SECS, CLOCK_SKEW_SECS, MAX_FRAME_BYTES, QUIC_LEG_MASK,
-    VERSION,
+    valid_identity, ADMISSION_LIFETIME_SECS, CLOCK_SKEW_SECS, MAX_FRAME_BYTES, PEER_QUIC_RECOVERY,
+    QUIC_LEG_MASK, VERSION,
 };
 use hbb_common::{
     anyhow::{anyhow, ensure, Context},
-    protobuf::Message,
+    protobuf::{rt::WireType, CodedInputStream, Message},
     rendezvous_proto::{ConnType, TransportAdmission, TransportAdmissionClaims, TransportRole},
     sodiumoxide::crypto::sign,
     ResultType,
@@ -22,6 +22,7 @@ pub fn sign_admission(
         .write_to_bytes()
         .context("Could not encode admission claims")?;
     let signed = signature_input(ADMISSION_DOMAIN, &claims)?;
+    validate_peer_selection_field(&claims)?;
     Ok(TransportAdmission {
         claims: claims.into(),
         signature: sign::sign_detached(&signed, sk).to_bytes().to_vec().into(),
@@ -38,6 +39,7 @@ pub fn verify_admission(
     min_issue_exclusive: Option<u64>,
 ) -> ResultType<TransportAdmissionClaims> {
     verify_signature(ADMISSION_DOMAIN, &ticket.claims, &ticket.signature, pk)?;
+    validate_peer_selection_field(&ticket.claims)?;
     let claims = TransportAdmissionClaims::parse_from_bytes(&ticket.claims)
         .context("Invalid admission claims")?;
     validate_claims(&claims)?;
@@ -107,12 +109,36 @@ fn validate_claims(claims: &TransportAdmissionClaims) -> ResultType<()> {
         "Unsupported admission leg profile"
     );
     ensure!(
+        matches!(
+            claims.negotiated_peer_features,
+            None | Some(PEER_QUIC_RECOVERY)
+        ),
+        "Unsupported admission peer profile"
+    );
+    ensure!(
         claims
             .expires
             .checked_sub(claims.issued_at)
             .is_some_and(|lifetime| (1..=ADMISSION_LIFETIME_SECS).contains(&lifetime)),
         "Invalid admission lifetime"
     );
+    Ok(())
+}
+
+fn validate_peer_selection_field(claims: &[u8]) -> ResultType<()> {
+    let mut wire = CodedInputStream::from_bytes(claims);
+    let mut selected = false;
+    while let Some(tag) = wire.read_raw_tag_or_eof()? {
+        if tag >> 3 == 14 {
+            ensure!(
+                tag == 112 && !selected,
+                "Invalid admission peer selection field"
+            );
+            selected = true;
+        }
+        let kind = WireType::new(tag & 7).context("Invalid admission field wire type")?;
+        wire.skip_field(kind)?;
+    }
     Ok(())
 }
 
@@ -236,6 +262,32 @@ mod tests {
         )
         .is_err());
         assert!(verify(&raw_ticket(vec![0; MAX_FRAME_BYTES + 1], &sk), 1000, None).is_err());
+    }
+
+    #[test]
+    fn signed_peer_selection_accepts_one_varint_with_the_recovery_mask() {
+        hbb_common::sodiumoxide::init().unwrap();
+        let (pk, sk) = sign::keypair_from_seed(&sign::Seed([7; sign::SEEDBYTES]));
+        let base = claims().write_to_bytes().unwrap();
+        let verify = |tail: &[u8]| {
+            let ticket = raw_ticket([base.as_slice(), tail].concat(), &sk);
+            verify_admission(&ticket, &pk, "issuer", "relay", 1000, None)
+        };
+        assert_eq!(verify(&[]).unwrap().negotiated_peer_features, None);
+        assert_eq!(
+            verify(&[112, 0x11]).unwrap().negotiated_peer_features,
+            Some(PEER_QUIC_RECOVERY)
+        );
+        for invalid in [
+            &[112, 0][..],
+            &[112, 1],
+            &[112, 0x19],
+            &[112, 0x11, 112, 0x11],
+            &[114, 1, 0x11],
+            &[112, 0x11, 114, 1, 0x11],
+        ] {
+            assert!(verify(invalid).is_err(), "accepted {invalid:?}");
+        }
     }
 
     fn raw_ticket(claims: Vec<u8>, sk: &sign::SecretKey) -> TransportAdmission {

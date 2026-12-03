@@ -87,6 +87,7 @@ struct PendingViewer {
     attempt: Id,
     target: String,
     purpose: EnumOrUnknown<ConnType>,
+    negotiated_peer_features: Option<u64>,
     nonce: Id,
     expires: u64,
     deadline: Instant,
@@ -523,6 +524,7 @@ impl State {
                         attempt,
                         target: claims.target,
                         purpose: claims.purpose,
+                        negotiated_peer_features: claims.negotiated_peer_features,
                         nonce,
                         expires,
                         deadline,
@@ -551,6 +553,7 @@ impl State {
                     viewer.attempt == attempt
                         && viewer.target == claims.target
                         && viewer.purpose == claims.purpose
+                        && viewer.negotiated_peer_features == claims.negotiated_peer_features
                         && viewer.route_epoch == route.epoch
                         && !viewer.leg.is_closed()
                         && !viewer.host.is_closed(),
@@ -1232,8 +1235,10 @@ mod tests {
     #[tokio::test]
     async fn pairs_only_complementary_live_legs_and_forwards_read_ahead() {
         let relay = Harness::start();
-        let viewer = Harness::claims(VIEWER, 1, 1);
-        let host = Harness::claims(HOST, 1, 2);
+        let mut viewer = Harness::claims(VIEWER, 1, 1);
+        viewer.negotiated_peer_features = Some(0x11);
+        let mut host = Harness::claims(HOST, 1, 2);
+        host.negotiated_peer_features = viewer.negotiated_peer_features;
         relay.refused(&host).await;
         let mut wrong_audience = viewer.clone();
         wrong_audience.relay_audience = "other-relay".into();
@@ -1255,7 +1260,8 @@ mod tests {
             .await;
         assert!(matches!(reply, relay_attachment::Payload::Refused(_)));
 
-        let duplicate = Harness::claims(VIEWER, 1, 3);
+        let mut duplicate = Harness::claims(VIEWER, 1, 3);
+        duplicate.negotiated_peer_features = viewer.negotiated_peer_features;
         let (first, second) = tokio::join!(
             relay.connect(&viewer, b"viewer-preface"),
             relay.connect(&duplicate, b"viewer-preface")
@@ -1273,6 +1279,9 @@ mod tests {
         let mut wrong_purpose = host.clone();
         wrong_purpose.purpose = ConnType::DEFAULT_CONN.into();
         relay.refused(&wrong_purpose).await;
+        let mut wrong_peer_profile = host.clone();
+        wrong_peer_profile.negotiated_peer_features = None;
+        relay.refused(&wrong_peer_profile).await;
         let (_host_leg, mut host_wire) = relay.ready(&host, b"host-preface").await;
         relay.refused(&Harness::claims(VIEWER, 1, 4)).await;
         let (to_viewer, to_host) = timeout(TEST_TIMEOUT, async {

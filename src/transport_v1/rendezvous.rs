@@ -1,7 +1,7 @@
 use super::RendezvousServer;
 use crate::transport_v1::{
-    admission, tls, HbbsConfig, ADMISSION_LIFETIME_SECS, MAX_FRAME_BYTES, QUIC_LEG_MASK, VERSION,
-    WSS_ALPN,
+    admission, tls, HbbsConfig, ADMISSION_LIFETIME_SECS, MAX_FRAME_BYTES, PEER_QUIC,
+    PEER_QUIC_RECOVERY, QUIC_LEG_MASK, VERSION, WSS_ALPN,
 };
 use hbb_common::{
     anyhow::{anyhow, ensure, Context},
@@ -55,11 +55,10 @@ const MAX_UNPROVEN: usize = 128;
 const MAX_PER_IP: usize = 8;
 const MAX_PENDING: usize = 1_024;
 const HOST_QUEUE: usize = 8;
-const PEER_QUIC: u64 = 1;
 const RELAY_QUIC: u64 = 1;
 const KNOWN_WIRES: u32 = 0b11;
 const WIRE_UDP: u32 = 2;
-const SERVICE_FEATURES: u64 = 0b11;
+const SERVICE_FEATURES: u64 = 0b111;
 type Id = [u8; 16];
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
 type Failure = (TransportStatus, &'static str);
@@ -349,12 +348,15 @@ impl Control {
         origin: SocketAddr,
     ) -> Result<(Attempt, Instant, TransportGrant), Failure> {
         let purpose = supported_purpose(prepare.purpose.enum_value().ok()).ok_or(UNSUPPORTED)?;
-        if prepare.required_peer_features & !PEER_QUIC != 0
-            || prepare.required_leg_features & !RELAY_QUIC != 0
-            || !prepare
-                .viewer
-                .as_ref()
-                .is_some_and(|caps| allows(caps, purpose))
+        let viewer = prepare
+            .viewer
+            .as_ref()
+            .filter(|caps| allows(caps, purpose))
+            .ok_or(UNSUPPORTED)?;
+        let viewer_features = viewer.peer_features;
+        let required_peer_features = prepare.required_peer_features;
+        if prepare.required_leg_features != RELAY_QUIC
+            || required_peer_features & !viewer_features != 0
         {
             return Err(UNSUPPORTED);
         }
@@ -388,10 +390,18 @@ impl Control {
                 host.enrollment_generation == self.enrollment_generation && !host.writer.is_closed()
             })
             .ok_or(UNREACHABLE)?;
-        let caps =
+        let mut caps =
             TransportCapabilities::parse_from_bytes(&host.capability_bytes).map_err(|_| REFUSED)?;
         if !allows(&caps, purpose) {
             return Err(UNSUPPORTED);
+        }
+        let negotiated = viewer_features & caps.peer_features;
+        if required_peer_features & !negotiated != 0 {
+            return Err(UNSUPPORTED);
+        }
+        let negotiated_peer_features = (negotiated == PEER_QUIC_RECOVERY).then_some(negotiated);
+        if viewer_features == PEER_QUIC {
+            caps.peer_features = PEER_QUIC;
         }
 
         let now = unix_time().map_err(|_| REFUSED)?;
@@ -409,6 +419,7 @@ impl Control {
                 TransportRole::TRANSPORT_ROLE_VIEWER,
                 now,
                 expires,
+                negotiated_peer_features,
             )
             .map_err(|_| REFUSED)?;
         let host_ticket = self
@@ -419,6 +430,7 @@ impl Control {
                 TransportRole::TRANSPORT_ROLE_HOST,
                 now,
                 expires,
+                negotiated_peer_features,
             )
             .map_err(|_| REFUSED)?;
         let id_pk = IdPk {
@@ -478,6 +490,7 @@ impl Control {
         role: TransportRole,
         issued_at: u64,
         expires: u64,
+        negotiated_peer_features: Option<u64>,
     ) -> ResultType<TransportAdmission> {
         admission::sign_admission(
             &TransportAdmissionClaims {
@@ -493,6 +506,7 @@ impl Control {
                 issued_at,
                 expires,
                 nonce: random_id().to_vec().into(),
+                negotiated_peer_features,
                 ..Default::default()
             },
             &self.secret_key,
@@ -846,13 +860,51 @@ fn decode_control(bytes: &[u8]) -> ResultType<RendezvousMessage> {
                         _ => &[10],                          // HostProof
                     };
                     unique_fields(&bytes, allowed)?;
+                    if tag == 42 {
+                        check_prepare_viewer_peer_features(&bytes)?;
+                    }
                 }
                 _ => return Err(anyhow!("Unexpected negotiation field")),
             }
         }
         ensure!(payload, "Missing negotiation payload");
     }
-    Ok(RendezvousMessage::parse_from_bytes(bytes)?)
+    let message = RendezvousMessage::parse_from_bytes(bytes)?;
+    if let Some(Union::RegisterPk(register)) = &message.union {
+        check_peer_features_wire(&mut CodedInputStream::from_bytes(
+            &register.transport_capabilities,
+        ))?;
+    }
+    Ok(message)
+}
+
+fn check_prepare_viewer_peer_features(prepare: &[u8]) -> ResultType<()> {
+    let mut wire = CodedInputStream::from_bytes(prepare);
+    wire.push_limit(prepare.len() as u64)?;
+    while let Some(tag) = wire.read_raw_tag_or_eof()? {
+        if tag == 42 {
+            let length = wire.read_raw_varint32()?;
+            wire.push_limit(u64::from(length))?;
+            return check_peer_features_wire(&mut wire);
+        }
+        skip(&mut wire, tag)?;
+    }
+    Ok(())
+}
+
+fn check_peer_features_wire(wire: &mut CodedInputStream<'_>) -> ResultType<()> {
+    let mut seen = false;
+    while let Some(tag) = wire.read_raw_tag_or_eof()? {
+        if tag >> 3 == 1 {
+            ensure!(
+                tag == 8 && !seen,
+                "Invalid Transport V1 peer features field"
+            );
+            seen = true;
+        }
+        skip(wire, tag)?;
+    }
+    Ok(())
 }
 
 fn unique_fields(bytes: &[u8], allowed: &[u32]) -> ResultType<()> {
@@ -878,7 +930,7 @@ fn skip(wire: &mut CodedInputStream<'_>, tag: u32) -> ResultType<()> {
 
 fn valid_capabilities(caps: &TransportCapabilities) -> bool {
     caps.special_fields.unknown_fields().iter().next().is_none()
-        && caps.peer_features == PEER_QUIC
+        && matches!(caps.peer_features, PEER_QUIC | PEER_QUIC_RECOVERY)
         && caps.preference <= 3
         && caps.allowed_wires & !KNOWN_WIRES == 0
         && caps.allowed_wires & WIRE_UDP != 0
@@ -1064,7 +1116,16 @@ mod tests {
         }
 
         async fn register(&self, client: &mut ClientSocket, sign_with: &sign::SecretKey) -> Id {
-            let register_caps = capabilities().write_to_bytes().unwrap();
+            self.register_with(client, sign_with, capabilities()).await
+        }
+
+        async fn register_with(
+            &self,
+            client: &mut ClientSocket,
+            sign_with: &sign::SecretKey,
+            capabilities: TransportCapabilities,
+        ) -> Id {
+            let register_caps = capabilities.write_to_bytes().unwrap();
             let mut message = RendezvousMessage::new();
             message.set_register_pk(RegisterPk {
                 id: HOST.into(),
@@ -1122,15 +1183,26 @@ mod tests {
     }
 
     fn prepare(id: Id, purpose: ConnType, licence: &str) -> RendezvousMessage {
+        prepare_with(id, purpose, licence, capabilities(), PEER_QUIC, RELAY_QUIC)
+    }
+
+    fn prepare_with(
+        id: Id,
+        purpose: ConnType,
+        licence: &str,
+        viewer: TransportCapabilities,
+        required_peer_features: u64,
+        required_leg_features: u64,
+    ) -> RendezvousMessage {
         negotiation(
             id,
             Payload::Prepare(TransportPrepare {
                 target: HOST.into(),
                 purpose: purpose.into(),
                 licence_key: licence.into(),
-                viewer: MessageField::some(capabilities()),
-                required_peer_features: PEER_QUIC,
-                required_leg_features: RELAY_QUIC,
+                viewer: MessageField::some(viewer),
+                required_peer_features,
+                required_leg_features,
                 ..Default::default()
             }),
         )
@@ -1266,6 +1338,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proven_host_selects_one_profile_for_each_purpose_and_keeps_old_viewer_grants() {
+        let server = TestServer::start().await;
+        let (mut host, _, _) = server.discover().await;
+        let host_caps = TransportCapabilities {
+            peer_features: PEER_QUIC_RECOVERY,
+            preference: 3,
+            ..capabilities()
+        };
+        let proof = server
+            .register_with(&mut host, &server.host_key, host_caps.clone())
+            .await;
+        assert_eq!(recv_result(&mut host, proof).await, ACCEPTED.0);
+        for (purpose, viewer_features, selected) in [
+            (ConnType::DEFAULT_CONN, PEER_QUIC, None),
+            (
+                ConnType::DEFAULT_CONN,
+                PEER_QUIC_RECOVERY,
+                Some(PEER_QUIC_RECOVERY),
+            ),
+            (
+                ConnType::FILE_TRANSFER,
+                PEER_QUIC_RECOVERY,
+                Some(PEER_QUIC_RECOVERY),
+            ),
+        ] {
+            let attempt = random_id();
+            let (mut viewer, _, _) = server.discover().await;
+            let viewer_caps = TransportCapabilities {
+                peer_features: viewer_features,
+                purposes: vec![purpose.into()],
+                ..capabilities()
+            };
+            send(
+                &mut viewer,
+                prepare_with(
+                    attempt,
+                    purpose,
+                    LICENCE,
+                    viewer_caps,
+                    PEER_QUIC,
+                    RELAY_QUIC,
+                ),
+            )
+            .await;
+            let grant = recv(&mut viewer)
+                .await
+                .transport_negotiation()
+                .grant()
+                .clone();
+            let mut projected = host_caps.clone();
+            projected.peer_features = viewer_features;
+            assert_eq!(grant.host.as_ref(), Some(&projected));
+            send(&mut viewer, commit(attempt, &grant)).await;
+            assert_eq!(recv_result(&mut viewer, attempt).await, ACCEPTED.0);
+            let details = recv(&mut host)
+                .await
+                .take_request_relay()
+                .transport_invitation
+                .into_option()
+                .unwrap();
+            for (ticket, role) in [
+                (
+                    grant.viewer_ticket.as_ref().unwrap(),
+                    TransportRole::TRANSPORT_ROLE_VIEWER,
+                ),
+                (
+                    details.host_ticket.as_ref().unwrap(),
+                    TransportRole::TRANSPORT_ROLE_HOST,
+                ),
+            ] {
+                let claims = admission::verify_admission(
+                    ticket,
+                    &server.issuer,
+                    "test-issuer",
+                    "test-relay",
+                    unix_time().unwrap(),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(claims.negotiated_peer_features, selected);
+                assert_eq!(claims.allowed_leg_mask, QUIC_LEG_MASK);
+                assert_eq!(claims.purpose.enum_value(), Ok(purpose));
+                assert_eq!(claims.role.enum_value(), Ok(role));
+                assert_eq!(claims.attempt_id.as_ref(), &attempt);
+                assert_eq!(claims.pairing_id, grant.pairing_id);
+            }
+        }
+        for (viewer_features, required_peer, required_leg) in [
+            (PEER_QUIC, PEER_QUIC_RECOVERY, RELAY_QUIC),
+            (PEER_QUIC, PEER_QUIC, PEER_QUIC_RECOVERY),
+            (0, PEER_QUIC, RELAY_QUIC),
+            (0x19, PEER_QUIC, RELAY_QUIC),
+        ] {
+            let (mut viewer, _, _) = server.discover().await;
+            let attempt = random_id();
+            send(
+                &mut viewer,
+                prepare_with(
+                    attempt,
+                    ConnType::DEFAULT_CONN,
+                    LICENCE,
+                    TransportCapabilities {
+                        peer_features: viewer_features,
+                        ..capabilities()
+                    },
+                    required_peer,
+                    required_leg,
+                ),
+            )
+            .await;
+            assert_eq!(recv_result(&mut viewer, attempt).await, UNSUPPORTED.0);
+        }
+    }
+
+    #[tokio::test]
     async fn wrong_phase_proof_and_purpose_cannot_authorize_an_invitation() {
         let server = TestServer::start().await;
         assert!(server.connect("/ws/other").await.is_err());
@@ -1327,6 +1514,68 @@ mod tests {
         let (license, key) = existing_issuer("", &path).unwrap();
         assert!(license.is_empty());
         assert_eq!(key, Some(issuer));
+    }
+
+    #[test]
+    fn protected_ingress_rejects_ambiguous_host_and_viewer_peer_features() {
+        use hbb_common::protobuf::CodedOutputStream;
+
+        let field = |number, bytes: &[u8]| {
+            let mut result = Vec::new();
+            {
+                let mut wire = CodedOutputStream::vec(&mut result);
+                wire.write_bytes(number, bytes).unwrap();
+                wire.flush().unwrap();
+            }
+            result
+        };
+        let registration = |caps: &[u8]| {
+            let mut message = RendezvousMessage::new();
+            message.set_register_pk(RegisterPk {
+                id: HOST.into(),
+                transport_capabilities: caps.to_vec().into(),
+                ..Default::default()
+            });
+            message.write_to_bytes().unwrap()
+        };
+        let prepare = |caps: &[u8]| {
+            let empty = TransportPrepare {
+                target: HOST.into(),
+                required_peer_features: PEER_QUIC,
+                required_leg_features: RELAY_QUIC,
+                ..Default::default()
+            }
+            .write_to_bytes()
+            .unwrap();
+            let body = [empty, field(5, caps)].concat();
+            let negotiation = [vec![8, 1], field(2, &[1; 16]), field(5, &body)].concat();
+            field(30, &negotiation)
+        };
+        for mask in [PEER_QUIC, PEER_QUIC_RECOVERY] {
+            let caps = TransportCapabilities {
+                peer_features: mask,
+                ..capabilities()
+            };
+            let bytes = caps.write_to_bytes().unwrap();
+            assert!(decode_control(&registration(&bytes)).is_ok());
+            assert!(decode_control(&prepare(&bytes)).is_ok());
+        }
+        for invalid in [
+            &[8, 1, 8, 0x11][..],
+            &[8, 0x11, 8, 1],
+            &[8, 0x19, 8, 1],
+            &[10, 1, 1],
+            &[8, 1, 10, 1, 1],
+        ] {
+            assert!(
+                decode_control(&registration(invalid)).is_err(),
+                "accepted host {invalid:?}"
+            );
+            assert!(
+                decode_control(&prepare(invalid)).is_err(),
+                "accepted viewer {invalid:?}"
+            );
+        }
     }
 
     #[test]
