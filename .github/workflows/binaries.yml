@@ -29,7 +29,7 @@ jobs:
           - { os_name: windows, arch: x86_64,  runner: windows-latest, target: x86_64-pc-windows-msvc,  ext: .exe }
           - { os_name: windows, arch: aarch64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, ext: .exe }
           - { os_name: macos,   arch: x86_64,  runner: macos-15-intel, target: x86_64-apple-darwin,     ext: "" }
-          - { os_name: macos,   arch: aarch64, runner: macos-26,       target: aarch64-apple-darwin,    ext: "" }
+          - { os_name: macos,   arch: aarch64, runner: macos-15-intel, target: aarch64-apple-darwin,    ext: "", cross: true }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -95,9 +95,16 @@ jobs:
         run: |
           bin="target/${{ matrix.target }}/release"
           for b in hbbs hbbr rustdesk-utils; do ls -l "$bin/$b${{ matrix.ext }}"; done
-          "$bin/rustdesk-utils${{ matrix.ext }}" genkeypair > /dev/null
-          "$bin/hbbs${{ matrix.ext }}" --version | tee version.txt
-          grep -q "$VERSION" version.txt || { echo "::error::hbbs does not report $VERSION"; exit 1; }
+          if [ "${{ matrix.cross }}" = true ]; then
+            for b in hbbs hbbr rustdesk-utils; do
+              lipo -archs "$bin/$b" | grep -qx arm64 || { echo "::error::$b is not arm64"; file "$bin/$b"; exit 1; }
+            done
+            strings "$bin/hbbs" | grep -Fq "$VERSION" || { echo "::error::hbbs does not embed $VERSION"; exit 1; }
+          else
+            "$bin/rustdesk-utils${{ matrix.ext }}" genkeypair > /dev/null
+            "$bin/hbbs${{ matrix.ext }}" --version | tee version.txt
+            grep -q "$VERSION" version.txt || { echo "::error::hbbs does not report $VERSION"; exit 1; }
+          fi
 
       - name: Archive
         run: |
