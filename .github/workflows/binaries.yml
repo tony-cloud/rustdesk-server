@@ -99,7 +99,7 @@ jobs:
             for b in hbbs hbbr rustdesk-utils; do
               lipo -archs "$bin/$b" | grep -qx arm64 || { echo "::error::$b is not arm64"; file "$bin/$b"; exit 1; }
             done
-            strings "$bin/hbbs" | grep -Fq "$VERSION" || { echo "::error::hbbs does not embed $VERSION"; exit 1; }
+            grep -aFq "$VERSION" "$bin/hbbs" || { echo "::error::hbbs does not embed $VERSION"; exit 1; }
           else
             "$bin/rustdesk-utils${{ matrix.ext }}" genkeypair > /dev/null
             "$bin/hbbs${{ matrix.ext }}" --version | tee version.txt
