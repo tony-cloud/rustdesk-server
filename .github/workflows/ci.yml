@@ -15,8 +15,39 @@ env:
 
 jobs:
   rust:
-    name: fmt, clippy, build, test
-    runs-on: ubuntu-26.04
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu amd64 (fmt, clippy, build, test)
+            os: ubuntu
+            arch: amd64
+            runner: ubuntu-26.04
+            ext: ""
+            run_lint: true
+          - name: ubuntu arm64 (build, test)
+            os: ubuntu
+            arch: arm64
+            runner: ubuntu-26.04-arm
+            ext: ""
+            run_lint: false
+          - name: windows amd64 (build, test)
+            os: windows
+            arch: amd64
+            runner: windows-latest
+            ext: ".exe"
+            run_lint: false
+          - name: windows arm64 (build, test)
+            os: windows
+            arch: arm64
+            runner: windows-11-arm
+            ext: ".exe"
+            run_lint: false
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       # libs/hbb_common is a submodule
       - uses: actions/checkout@v7
@@ -26,41 +57,71 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-${{ matrix.os }}-${{ matrix.arch }}
+
+      # libsodium-sys bundles x64/x86 libraries for MSVC only; Windows arm64 uses vcpkg static libsodium.
+      - name: libsodium for Windows arm64
+        if: ${{ matrix.os == 'windows' && matrix.arch == 'arm64' }}
+        run: |
+          root="${VCPKG_INSTALLATION_ROOT:-C:/vcpkg}"
+          "$root/vcpkg.exe" install libsodium:arm64-windows-static
+          lib="$root/installed/arm64-windows-static/lib"
+          ls -l "$lib"
+          echo "SODIUM_LIB_DIR=$lib" >> "$GITHUB_ENV"
 
       # Only our crates are checked: the root crate and libs/hbb_common are upstream code
       # and are kept untouched to make upstream merges cheap (see docs/adr/0005).
       - name: rustfmt (crates/*)
+        if: ${{ matrix.run_lint }}
         run: |
           for c in crates/*/; do
             cargo fmt --manifest-path "$c/Cargo.toml" -- --check
           done
       - name: clippy (crates/*, deny-by-default lints only)
+        if: ${{ matrix.run_lint }}
         run: |
           for c in crates/*/; do
             cargo clippy --locked --manifest-path "$c/Cargo.toml"
           done
       - name: build
+        env:
+          RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --workspace --locked
       - name: build release
+        env:
+          RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --workspace --locked --release
       # test_nat64: upstream hbb_common test that needs DNS64 and network access.
-      - name: test
+      - name: test (Linux)
+        if: ${{ matrix.os == 'ubuntu' }}
         run: cargo test --workspace --locked --no-fail-fast -- --skip test_nat64
+      - name: test (Windows)
+        if: ${{ matrix.os == 'windows' }}
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo test --locked -p self-update -p server-sign -p sctgdesk-api-server -p state -p utils -p s3software --no-fail-fast
+          ./target/release/rustdesk-utils.exe genkeypair > /dev/null
+          ./target/release/hbbs.exe --version
+          ./target/release/hbbr.exe --version
       - name: Test transport-v1
+        env:
+          RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo test --locked --no-default-features --features transport-v1 --lib --bins transport_v1
       # If tests pass, upload the build artifacts for manual testing
       - uses: actions/upload-artifact@v7
         with:
-          name: test-build-artifacts
+          name: test-build-artifacts-${{ matrix.os }}-${{ matrix.arch }}
           path: |
-            target/debug/hbbs
-            target/debug/hbbr
-            target/debug/rustdesk-utils
-            target/debug/sctgdesk-api-server
-            target/release/hbbs
-            target/release/hbbr
-            target/release/rustdesk-utils
-            target/release/sctgdesk-api-server
+            target/debug/hbbs${{ matrix.ext }}
+            target/debug/hbbr${{ matrix.ext }}
+            target/debug/rustdesk-utils${{ matrix.ext }}
+            target/debug/sctgdesk-api-server${{ matrix.ext }}
+            target/release/hbbs${{ matrix.ext }}
+            target/release/hbbr${{ matrix.ext }}
+            target/release/rustdesk-utils${{ matrix.ext }}
+            target/release/sctgdesk-api-server${{ matrix.ext }}
 
   web:
     name: web console and API docs
