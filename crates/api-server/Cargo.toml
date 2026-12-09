@@ -25,6 +25,7 @@ state = { path = "../api-state" }
 utils = { path = "../api-utils" }
 oauth2 = { path = "../api-oauth2" }
 s3software = { path = "../api-s3software", default-features = false }
+self-update = { path = "../self-update" }
 uuid = { version = "1.10", features = ["v4"] }
 base64 = "0.22"
 url = { version = "2", features = ["serde"] }

@@ -16,6 +16,10 @@ use sctgdesk_api_server::{build_rocket, rocket_secret_key};
 const RMEM: usize = 0;
 const API_PORT: i32 = 21114;
 
+fn build_version() -> &'static str {
+    option_env!("SERVER_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 fn get_rocket_log_level() -> LogLevel {
     let log_level_env = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
     match log_level_env.as_str() {
@@ -34,10 +38,7 @@ async fn start_rocket(port: i32) -> ResultType<()> {
         .merge(("port", port))
         .merge(("log_level", get_rocket_log_level()))
         .merge(("secret_key", rocket_secret_key()))
-        .merge((
-            "ident",
-            format!("SCTGDeskServer/{}", env!("CARGO_PKG_VERSION")),
-        ))
+        .merge(("ident", format!("SCTGDeskServer/{}", build_version())))
         .merge(("limits", Limits::new().limit("json", 2.mebibytes())));
     let _rocket = build_rocket(figment).await.ignite().await?.launch().await;
     Ok(())
@@ -74,6 +75,28 @@ fn main() -> ResultType<()> {
 }
 
 fn run_server() -> ResultType<()> {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if !self_update::supervisor::is_supervised()
+        && !self_update::supervisor::supervisor_disabled()
+        && !self_update::supervisor::is_meta_command(&raw_args)
+    {
+        let executable = self_update::supervisor::current_executable()?;
+        let child_args = self_update::supervisor::child_args(&raw_args);
+        let shutdown = hbbs::windows_service::shutdown_flag();
+        self_update::supervisor::spawn_signal_handler(std::sync::Arc::clone(&shutdown));
+        let log_dir = hbbs::windows_service::log_dir();
+        if let Err(err) = self_update::supervisor::supervise_hbbs(
+            &executable,
+            &child_args,
+            self_update::supervisor::WatchdogOptions::default(),
+            shutdown,
+            log_dir.as_deref(),
+        ) {
+            bail!("{err}");
+        }
+        return Ok(());
+    }
+
     let logger = Logger::try_with_env_or_str("info")?;
     // a service has no console: its log goes to files (rotated) in the data directory
     let logger = match hbbs::windows_service::log_dir() {
@@ -137,7 +160,7 @@ fn run_server() -> ResultType<()> {
         db_path
     };
     std::env::set_var("DB_URL", &db_path);
-    std::env::set_var("MAIN_PKG_VERSION", env!("CARGO_PKG_VERSION"));
+    std::env::set_var("MAIN_PKG_VERSION", build_version());
     let handle = thread::spawn(move || {
         let rt = rocket::tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -148,6 +171,9 @@ fn run_server() -> ResultType<()> {
     let rocket_thread = thread::spawn(move || {
         let _ = rocket::async_main(start_rocket(api_port));
     });
+    if api_port > 0 && api_port <= u16::MAX as i32 {
+        self_update::supervisor::spawn_hbbs_heartbeat(api_port as u16, build_version());
+    }
 
     RendezvousServer::start(port, serial, &get_arg_or("key", "-".to_owned()), rmem)?;
     let _ = rocket_thread.join();

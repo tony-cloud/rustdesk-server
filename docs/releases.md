@@ -15,4 +15,6 @@ publishing the draft.
 The workflow produces static Linux tar archives and deb, rpm and OpenWrt packages, plus Windows and macOS
 archives. Each release build compiles the web console and API documentation from the committed npm locks
 and embeds them in the server binary. Each platform bundle includes the server, relay and command-line
-utilities. See [deployment](deployment.md) for the install and in-place upgrade behavior.
+utilities. When the `UPDATE_SIGNING_KEY` secret is configured, the publish job also produces signed
+self-update ZIP bundles (`rustdesk-server-update-<target>.zip`, `.manifest.json`, `.sig`, and `VERSION`).
+See [deployment](deployment.md) and [self-updates](self-update.md) for the install and in-place upgrade behavior.

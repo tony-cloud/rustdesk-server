@@ -301,8 +301,8 @@ jobs:
           ${{ matrix.qemu }} "$bin/hbbr" --version
           # a real start: the API server answers, the console is served, the relay accepts a connection
           mkdir run && cd run
-          ${{ matrix.qemu }} "../$bin/hbbr" -p 21117 > hbbr.log 2>&1 &
-          ${{ matrix.qemu }} "../$bin/hbbs" --api-port 21114 > hbbs.log 2>&1 &
+          RUSTDESK_NO_SUPERVISOR=1 ${{ matrix.qemu }} "../$bin/hbbr" -p 21117 > hbbr.log 2>&1 &
+          RUSTDESK_NO_SUPERVISOR=1 ${{ matrix.qemu }} "../$bin/hbbs" --api-port 21114 > hbbs.log 2>&1 &
           for i in $(seq 1 60); do curl -fsS -m 3 localhost:21114/api/software/version/server && break; sleep 3; done
           echo
           curl -fsS -o /dev/null -w "console %{http_code}\n" localhost:21114/ui/

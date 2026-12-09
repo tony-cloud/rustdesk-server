@@ -17,7 +17,8 @@ cannot work.
           class="-mb-px mr-4 border-b-2 px-1 pb-3 text-sm font-medium">{{ t(tab.label) }}</button>
       </div>
       <!-- keyed by tab: switching tabs reloads a fresh editor instead of mixing two files' state -->
-      <ConfigEditor :key="current" :kind="current" />
+      <ServerUpdatePanel v-if="current === 'update'" />
+      <ConfigEditor v-else :key="current" :kind="current" />
     </template>
   </section>
 </template>
@@ -26,11 +27,13 @@ import { computed, ref } from 'vue'
 import { t } from '@/i18n'
 import { useUserStore } from '@/stores/sctgDeskStore'
 import ConfigEditor from '@/components/settings/ConfigEditor.vue'
+import ServerUpdatePanel from '@/components/settings/ServerUpdatePanel.vue'
 
 const isAdmin = computed(() => !!(useUserStore().user as any)?.admin)
 const tabs = [
   { key: 's3' as const, label: 'settings.tabS3' },
   { key: 'oauth2' as const, label: 'settings.tabOauth2' },
+  { key: 'update' as const, label: 'settings.tabUpdate' },
 ]
-const current = ref<'s3' | 'oauth2'>('s3')
+const current = ref<'s3' | 'oauth2' | 'update'>('s3')
 </script>

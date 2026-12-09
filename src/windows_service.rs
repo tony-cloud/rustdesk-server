@@ -16,7 +16,17 @@
 //! Everything here is a no-op on the other platforms: [`requested`] is always false there.
 
 use hbb_common::ResultType;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{atomic::AtomicBool, Arc, OnceLock},
+};
+
+static SHUTDOWN: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+/// Shared shutdown flag flipped when the Windows service manager requests stop/shutdown.
+pub fn shutdown_flag() -> Arc<AtomicBool> {
+    Arc::clone(SHUTDOWN.get_or_init(|| Arc::new(AtomicBool::new(false))))
+}
 
 /// The flag that `sc.exe create` puts in the command line of the service.
 pub const FLAG: &str = "--windows-service";
@@ -40,6 +50,11 @@ pub fn data_dir() -> PathBuf {
 /// The folder for the log files of a service, `None` when the program does not run as a service (it then logs to
 /// its console).
 pub fn log_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(self_update::supervisor::SERVICE_LOG_DIR_ENV)
+        .filter(|d| !d.is_empty())
+    {
+        return Some(PathBuf::from(dir));
+    }
     requested().then(|| data_dir().join("logs"))
 }
 
@@ -132,12 +147,21 @@ mod imp {
         // The servers have no graceful shutdown: on a stop request the state is reported and the process ends.
         let handle = service_control_handler::register(name, |event| match event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
+                if self_update::supervisor::supervisor_disabled() {
+                    report(
+                        ServiceState::Stopped,
+                        ServiceExitCode::Win32(0),
+                        ServiceControlAccept::empty(),
+                    );
+                    std::process::exit(0);
+                }
+                super::shutdown_flag().store(true, std::sync::atomic::Ordering::SeqCst);
                 report(
-                    ServiceState::Stopped,
+                    ServiceState::StopPending,
                     ServiceExitCode::Win32(0),
                     ServiceControlAccept::empty(),
                 );
-                std::process::exit(0);
+                ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
             _ => ServiceControlHandlerResult::NotImplemented,

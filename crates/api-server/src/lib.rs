@@ -19,6 +19,7 @@ mod extended_json;
 mod extended_request;
 mod policy;
 mod secret_key;
+mod server_update;
 mod switch_grant;
 
 use std::collections::HashMap;
@@ -283,6 +284,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
         )
         .manage(state);
     let rocket = policy::mount(rocket, policy_signer);
+    let rocket = server_update::mount(rocket, server_update::configure());
 
     #[cfg(feature = "ui")]
     {

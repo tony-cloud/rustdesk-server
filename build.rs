@@ -1,9 +1,30 @@
-use std::{env, fs::File, io::Write, path::PathBuf};
+use std::{
+    env,
+    fs::{self, File},
+    io::Write,
+    path::PathBuf,
+};
 
 fn main() {
-    hbb_common::gen_version();
-    // Get the current version from the environment
-    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=SERVER_UPDATE_BUILD_VERSION");
+    let version = match env::var("SERVER_UPDATE_BUILD_VERSION") {
+        Ok(version) if !version.is_empty() => {
+            println!("cargo:rustc-env=SERVER_BUILD_VERSION={version}");
+            version
+        }
+        _ => env::var("CARGO_PKG_VERSION").unwrap(),
+    };
+    // Cargo keeps the compiled version per target, while this source file is shared.
+    let build_date = hbb_common::chrono::Local::now().format("%Y-%m-%d %H:%M");
+    fs::write(
+        "src/version.rs",
+        format!(
+            "pub const VERSION: &str = env!(\"MAIN_PKG_VERSION\");\n\
+             #[allow(dead_code)]\npub const BUILD_DATE: &str = \"{build_date}\";\n"
+        ),
+    )
+    .unwrap();
 
     // Build a temporary file path
     let tmp_dir = env::var("TMP")

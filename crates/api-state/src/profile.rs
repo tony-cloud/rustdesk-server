@@ -240,6 +240,39 @@ impl ApiState {
         Ok(())
     }
 
+    /// Verifies the current password of an active user account.
+    ///
+    /// Returns `Ok(true)` when the password matches. OAuth2-only accounts without a local
+    /// password return `Ok(false)`.
+    pub async fn verify_user_password(
+        &self,
+        user_id: &UserId,
+        password: &str,
+    ) -> Result<bool, ProfileError> {
+        if password.is_empty() {
+            return Ok(false);
+        }
+        let mut conn = self
+            .db
+            .pool
+            .acquire()
+            .await
+            .map_err(|_| ProfileError::Internal)?;
+        let stored: Option<String> =
+            sqlx::query_scalar(r#"SELECT password FROM "user" WHERE guid = ? AND status = 1"#)
+                .bind(user_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|_| ProfileError::Internal)?;
+        let Some(stored) = stored else {
+            return Ok(false);
+        };
+        if stored.is_empty() {
+            return Ok(false);
+        }
+        Ok(bcrypt::verify(password, &stored).unwrap_or(false))
+    }
+
     /// Forgets the cached OAuth2 providers so the next lookup rereads `oauth2.toml`.
     pub async fn invalidate_oauth2_config(&self) {
         self.oauth2_providers.write().await.clear();

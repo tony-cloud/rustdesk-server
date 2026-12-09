@@ -22,3 +22,15 @@ secret_key.txt
 
 policy_ed25519
 .policy-key-*
+signing/
+server-update.json
+*.previous-*
+*.failed-*
+*.update.json
+*.update.json.stale-*
+*.update.lock
+.server-restore-*.tmp
+.server-download-*
+.server-update-config-*
+.server-version-*
+.server-journal-*

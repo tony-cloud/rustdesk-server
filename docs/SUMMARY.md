@@ -7,6 +7,7 @@
   - [REST API](api.md)
 - [Building from source](building.md)
 - [Deploying a server](deployment.md)
+  - [Self-updates and rollback](self-update.md)
   - [On Windows](windows.md)
   - [Package repositories and OpenWrt](repositories.md)
 - [Custom builds](custom-builds.md)
