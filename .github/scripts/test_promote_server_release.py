@@ -161,22 +161,22 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(report["candidate"], {"run_id": CANDIDATE_ID, "attempt": 1, "branch": BRANCH})
         self.assertEqual(report["main_ci"]["run_id"], CI_ID)
         self.assertTrue(report["release"]["draft"])
-        self.assertEqual(len(report["artifact_wrappers"]), 9)
+        self.assertEqual(len(report["artifact_wrappers"]), 6)
         public_assets = {row["name"]: row for row in report["assets"]}
-        self.assertEqual(len(public_assets), 71)
+        self.assertEqual(len(public_assets), 22)
         self.assertFalse(any("~" in name for name in public_assets))
         inventory = json.loads(self.api.uploaded_metadata[promotion.SOURCE_ARTIFACTS])
         self.assertEqual(inventory["candidate"], report["candidate"])
         self.assertEqual(inventory["artifact_wrappers"], report["artifact_wrappers"])
-        self.assertEqual(len(inventory["files"]), 69)
+        self.assertEqual(len(inventory["files"]), 20)
         renamed = [row for row in inventory["files"] if row["source"]["name"] != row["release"]["name"]]
-        self.assertEqual(len(renamed), 18)
+        self.assertEqual(len(renamed), 12)
         for row in renamed:
             self.assertEqual(row["source"]["digest"], row["release"]["digest"])
             self.assertEqual(row["source"]["size"], row["release"]["size"])
         changed = {row["source"]["name"] for row in inventory["files"]
                    if row["source"]["digest"] != row["release"]["digest"]}
-        self.assertEqual(changed, {"SHA256SUMS-amd64", "SHA256SUMS-arm64", "SHA256SUMS-armv7"})
+        self.assertEqual(changed, {"SHA256SUMS-amd64", "SHA256SUMS-arm64"})
         for manifest in changed:
             for line in self.api.uploaded_metadata[manifest].splitlines():
                 digest, name = line.split("  ", 1)

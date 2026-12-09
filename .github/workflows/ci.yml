@@ -101,7 +101,7 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
-          cargo test --locked -p self-update -p server-sign -p sctgdesk-api-server -p state -p utils -p s3software --no-fail-fast
+          cargo test --locked -p self-update -p server-sign -p sctgdesk-api-server -p state@0.1.0 -p utils -p s3software --no-fail-fast
           ./target/release/rustdesk-utils.exe genkeypair > /dev/null
           ./target/release/hbbs.exe --version
           ./target/release/hbbr.exe --version

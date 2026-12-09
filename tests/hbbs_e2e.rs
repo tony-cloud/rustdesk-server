@@ -63,6 +63,7 @@ impl Server {
             .env_remove("API_SERVER")
             .env_remove("DB_URL")
             .env_remove("RUSTDESK_ADMIN_PASSWORD_FILE")
+            .env("RUSTDESK_NO_SUPERVISOR", "1")
             .env("RUSTDESK_ADMIN_PASSWORD", TEST_ADMIN_PASSWORD)
             .stdout(std::fs::File::create(dir.join("hbbs.log")).unwrap())
             .stderr(Stdio::null());
@@ -253,6 +254,7 @@ impl Server {
             .env_remove("DB_URL")
             .env_remove("RUSTDESK_ADMIN_PASSWORD_FILE")
             .env_remove("RUSTDESK_ADMIN_PASSWORD")
+            .env("RUSTDESK_NO_SUPERVISOR", "1")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -1126,6 +1128,7 @@ fn hbbr_answers_its_probes() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hbbr"))
         .arg(format!("--port={relay}"))
         .current_dir(&dir)
+        .env("RUSTDESK_NO_SUPERVISOR", "1")
         .env("HEALTH_PORT", health.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

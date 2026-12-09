@@ -41,23 +41,21 @@ NATIVE_TARGETS = [(os_name, arch) for os_name in ("windows", "macos") for arch i
 LINUX_ARCHES = {
     "amd64": ("amd64", "x86_64"),
     "arm64": ("arm64", "aarch64"),
-    "armv7": ("armhf", "armv7hl"),
-}
-OPENWRT_ARCHES = {
-    "amd64": ("x86_64",),
-    "arm64": ("aarch64_generic", "aarch64_cortex-a53", "aarch64_cortex-a72", "aarch64_cortex-a76"),
-    "armv7": ("arm_cortex-a7_neon-vfpv4", "arm_cortex-a7_vfpv4", "arm_cortex-a9", "arm_cortex-a15_neon-vfpv4"),
-    "mips": ("mips_24kc", "mips_4kec"),
-    "mipsel": ("mipsel_24kc", "mipsel_74kc"),
 }
 RELEASE_JOBS = {
     "validate": "success",
     "publish": "skipped",
     **{f"packages / {arch}": "success" for arch in LINUX_ARCHES},
-    **{f"packages / {arch} (OpenWrt)": "success" for arch in ("mips", "mipsel")},
     **{f"binaries / {os_name} {arch}": "success" for os_name, arch in NATIVE_TARGETS},
 }
-CI_JOBS = dict.fromkeys(("fmt, clippy, build, test", "web console and API docs", "cargo audit"), "success")
+CI_JOBS = dict.fromkeys((
+    "ubuntu amd64 (fmt, clippy, build, test)",
+    "ubuntu arm64 (build, test)",
+    "windows amd64 (build, test)",
+    "windows arm64 (build, test)",
+    "web console and API docs",
+    "cargo audit",
+), "success")
 NATIVE_SUMS = "SHA256SUMS-windows-macos"
 SOURCE_ARTIFACTS = "SOURCE_ARTIFACTS.json"
 GIB = 1024**3
@@ -273,21 +271,14 @@ def verify_source(source_sha, promoter_sha, tag):
 
 def wrapper_inventory(tag):
     version = tag.removeprefix("v")
-    upstream, increment = TAG.fullmatch(tag).groups()
-    apk_version = f"{upstream}.{11 + int(increment)}"
     package_version = version.replace("-", "~")
     wrappers = {}
-    for arch, openwrt_arches in OPENWRT_ARCHES.items():
-        files = {f"SHA256SUMS-{arch}"}
+    for arch, (deb_arch, rpm_arch) in LINUX_ARCHES.items():
+        files = {f"SHA256SUMS-{arch}", f"rustdesk-server-{tag}-linux-{arch}.tar.gz"}
         for package in ("hbbs", "hbbr", "utils"):
             prefix = f"sctgdesk-server-{package}"
-            files.update(f"{prefix}_{apk_version}_{openwrt}.apk" for openwrt in openwrt_arches)
-            if arch in LINUX_ARCHES:
-                deb_arch, rpm_arch = LINUX_ARCHES[arch]
-                files.add(f"{prefix}_{package_version}_{deb_arch}.deb")
-                files.add(f"{prefix}-{package_version}-1.{rpm_arch}.rpm")
-        if arch in LINUX_ARCHES:
-            files.add(f"rustdesk-server-{tag}-linux-{arch}.tar.gz")
+            files.add(f"{prefix}_{package_version}_{deb_arch}.deb")
+            files.add(f"{prefix}-{package_version}-1.{rpm_arch}.rpm")
         wrappers[f"packages-{arch}"] = files
     for os_name, arch in NATIVE_TARGETS:
         wrappers[f"binaries-{os_name}-{arch}"] = {f"rustdesk-server-{version}-{os_name}-{arch}.zip"}
@@ -414,7 +405,7 @@ def assemble(api, artifacts, expected, workspace):
             verify_package_checksums(dist / manifest, names - {manifest}, assets)
         else:
             native.update(names)
-    require(len(assets) == 69 and len(native) == 4, "Expected 69 source files, including four native ZIPs")
+    require(len(assets) == 20 and len(native) == 4, "Expected 20 source files, including four native ZIPs")
     with (dist / NATIVE_SUMS).open("x", encoding="ascii", newline="\n") as sums:
         for name in sorted(native):
             digest = assets[name]["digest"].removeprefix("sha256:")
@@ -457,7 +448,7 @@ def prepare_release_assets(dist, source_assets, provenance):
     with path.open("xb") as manifest:
         manifest.write(contents)
     assets[SOURCE_ARTIFACTS] = asset_metadata(path)
-    require(len(assets) == 71, "Expected 71 public release assets")
+    require(len(assets) == 22, "Expected 22 public release assets")
     return assets
 
 
@@ -470,7 +461,7 @@ def release_notes(candidate, ci, source_sha):
     source = f"{REPO_URL}/blob/{source_sha}"
     return f"""{release_marker(candidate, source_sha)}
 
-This release includes the rendezvous server, relay, and command-line utilities. The server embeds the web console and API documentation. Packages are available for Linux and OpenWrt, with standalone archives for Linux, Windows, and macOS.
+This release includes the rendezvous server, relay, and command-line utilities. The server embeds the web console and API documentation. Packages are available for Linux, with standalone archives for Linux, Windows, and macOS.
 
 Debian and RPM download filenames use a period in place of the per-package version's tilde. The package bytes retain their original checksums. The release checksum manifests use the download filenames, and SOURCE_ARTIFACTS.json records the source filenames and manifest digests.
 
