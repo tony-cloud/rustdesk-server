@@ -364,6 +364,7 @@ async function testSignIn(op: string): Promise<void> {
     }
     signInWindow.location.href = started.url
     const until = Date.now() + 2 * 60 * 1000
+    let closedPolls = 0
     while (Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, 1500))
       const answer = await apiRequest<any>('get', '/api/oidc/auth-query', { params: { code: started.code, id, uuid } })
@@ -378,6 +379,14 @@ async function testSignIn(op: string): Promise<void> {
         signInOk.value = true
         signInMessage.value = t('settings.signInOk', { name: answer.user?.name ?? '' })
         return
+      }
+      if (signInWindow?.closed) {
+        closedPolls += 1
+        if (closedPolls >= 2) {
+          signInOk.value = false
+          signInMessage.value = t('settings.signInFailed')
+          return
+        }
       }
     }
     signInMessage.value = t('settings.signInTimeout')

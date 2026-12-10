@@ -75,6 +75,7 @@
 import { onMounted, ref } from 'vue'
 import { t } from '@/i18n'
 import { useUserStore } from '@/stores/sctgDeskStore'
+import { basePath } from '@/utilities/api'
 
 interface WebClientStatus {
   hosted: boolean
@@ -91,14 +92,19 @@ const uploading = ref(false)
 const notice = ref('')
 const errorMsg = ref('')
 
+function apiBase(): string {
+  return userStore.api_configuration?.basePath || basePath
+}
+
 function authHeaders(): Record<string, string> {
-  return { Authorization: `Bearer ${userStore.user.access_token}` }
+  const token = userStore.api_configuration?.accessToken
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 async function loadStatus() {
   errorMsg.value = ''
   try {
-    const res = await fetch('/api/admin/webclient/status', { headers: authHeaders() })
+    const res = await fetch(`${apiBase()}/api/admin/webclient/status`, { headers: authHeaders() })
     if (!res.ok) throw new Error(`${res.status}`)
     status.value = await res.json()
   } catch {
@@ -120,7 +126,7 @@ async function uploadBundle() {
   errorMsg.value = ''
   try {
     const buf = await selectedFile.value.arrayBuffer()
-    const res = await fetch('/api/admin/webclient/upload', {
+    const res = await fetch(`${apiBase()}/api/admin/webclient/upload`, {
       method: 'POST',
       headers: {
         ...authHeaders(),
@@ -149,7 +155,7 @@ async function removeBundle() {
   notice.value = ''
   errorMsg.value = ''
   try {
-    const res = await fetch('/api/admin/webclient', {
+    const res = await fetch(`${apiBase()}/api/admin/webclient`, {
       method: 'DELETE',
       headers: authHeaders(),
     })
