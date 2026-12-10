@@ -220,8 +220,52 @@ impl Database {
         tx.commit().await
     }
 
-    /// Sessions older than this are forgotten.
+    /// Default session lifetime in days (kept for existing tests).
     pub(crate) const SESSION_LIFETIME_DAYS: i64 = 90;
+    pub const MIN_SESSION_LIFETIME_HOURS: i64 = 1;
+    pub const MAX_SESSION_LIFETIME_HOURS: i64 = 365 * 24;
+    pub const DEFAULT_SESSION_LIFETIME_HOURS: i64 = Self::SESSION_LIFETIME_DAYS * 24;
+
+    pub async fn session_lifetime_hours(&self) -> i64 {
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'session_lifetime_hours'")
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+        raw.as_deref()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .map(|h| {
+                h.clamp(
+                    Self::MIN_SESSION_LIFETIME_HOURS,
+                    Self::MAX_SESSION_LIFETIME_HOURS,
+                )
+            })
+            .unwrap_or(Self::DEFAULT_SESSION_LIFETIME_HOURS)
+    }
+
+    pub async fn set_session_lifetime_hours(&self, hours: i64) -> Result<i64, String> {
+        if !(Self::MIN_SESSION_LIFETIME_HOURS..=Self::MAX_SESSION_LIFETIME_HOURS).contains(&hours) {
+            return Err(format!(
+                "Session lifetime must be between {} and {} hours.",
+                Self::MIN_SESSION_LIFETIME_HOURS,
+                Self::MAX_SESSION_LIFETIME_HOURS
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('session_lifetime_hours', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(hours.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to save session_lifetime_hours: {err}");
+            "Failed to save session lifetime.".to_string()
+        })?;
+        self.purge_old_sessions().await;
+        Ok(hours)
+    }
 
     pub(crate) fn token_hash(token: &utils::Token) -> Vec<u8> {
         use sha2::{Digest, Sha256};
@@ -275,12 +319,13 @@ impl Database {
     }
 
     pub async fn purge_old_sessions(&self) {
+        let lifetime_hours = self.session_lifetime_hours().await;
         let res = sqlx::query(
             "DELETE FROM api_session
-             WHERE created_at <= datetime('now', printf('-%d days', ?))
+             WHERE created_at <= datetime('now', printf('-%d hours', ?))
                 OR user NOT IN (SELECT guid FROM user WHERE status = 1)",
         )
-        .bind(Self::SESSION_LIFETIME_DAYS)
+        .bind(lifetime_hours)
         .execute(&self.pool)
         .await;
         if let Err(e) = res {
@@ -292,14 +337,15 @@ impl Database {
         &self,
         token: &utils::Token,
     ) -> Option<(UserId, String, i64, Vec<u8>, Vec<u8>)> {
+        let lifetime_hours = self.session_lifetime_hours().await;
         sqlx::query_as(
             "SELECT u.guid, u.name, u.role, u.team, u.grp
              FROM api_session s JOIN user u ON u.guid = s.user
              WHERE s.token_hash = ? AND u.status = 1
-               AND s.created_at > datetime('now', printf('-%d days', ?))",
+               AND s.created_at > datetime('now', printf('-%d hours', ?))",
         )
         .bind(Self::token_hash(token))
-        .bind(Self::SESSION_LIFETIME_DAYS)
+        .bind(lifetime_hours)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| log::error!("cannot read the session: {e}"))
@@ -880,13 +926,43 @@ impl Database {
         Ok(())
     }
 
+    pub async fn oauth2_auto_link_by_email(&self) -> bool {
+        let db_val: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'oauth2_auto_link_by_email'",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        matches!(
+            db_val
+                .as_deref()
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "true" | "yes")
+        )
+    }
+
+    pub async fn set_oauth2_auto_link_by_email(&self, enabled: bool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('oauth2_auto_link_by_email', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(if enabled { "1" } else { "0" })
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Production OAuth2 user resolution & safe auto-provisioning.
-    /// Never takes over an existing local user or reserved `admin` username.
+    /// Never takes over an existing local user unless `oauth2_auto_link_by_email` is explicitly enabled
+    /// and a single active account matches the verified email.
     pub async fn resolve_oauth2_user(
         &self,
         identity: &oauth2::oauth_provider::OAuthResponse,
     ) -> Result<(UserId, String, String, DatabaseUserInfo), String> {
         let (auto_enable, _) = self.oauth2_auto_enable_config().await?;
+        let auto_link_by_email = self.oauth2_auto_link_by_email().await;
         let mut tx = self.pool.begin().await.map_err(|err| {
             log::error!("Failed to begin OAuth2 resolution transaction: {err}");
             "Internal database error during sign-in.".to_string()
@@ -923,6 +999,63 @@ impl Database {
                 email.unwrap_or_default(),
                 DatabaseUserInfo { active, admin },
             ));
+        }
+
+        // 1b. Optional admin-enabled auto-linking by unique matching email for existing active accounts.
+        let trimmed_email_link = identity.email.trim();
+        if auto_link_by_email && !trimmed_email_link.is_empty() {
+            let matches: Vec<(UserId, String, Option<String>, bool, bool)> = sqlx::query_as(
+                "SELECT guid, name, email, status = 1, role = 1
+                 FROM user
+                 WHERE email = ? COLLATE NOCASE",
+            )
+            .bind(trimmed_email_link)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to look up user by email during OAuth2 auto-link: {err}");
+                "Internal database error during sign-in.".to_string()
+            })?;
+
+            if matches.len() == 1 {
+                let (user_id, name, email, active, admin) = matches.into_iter().next().unwrap();
+                if active {
+                    let already_has_issuer: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM oauth_identity WHERE user = ? AND issuer = ?)",
+                    )
+                    .bind(&user_id)
+                    .bind(&identity.issuer)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap_or(true);
+                    if !already_has_issuer {
+                        sqlx::query(
+                            "INSERT INTO oauth_identity (issuer, subject, user) VALUES (?, ?, ?)",
+                        )
+                        .bind(&identity.issuer)
+                        .bind(&identity.subject)
+                        .bind(&user_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|err| {
+                            log::error!(
+                                "Failed to auto-link oauth_identity by email for '{name}': {err}"
+                            );
+                            "Failed to link OAuth2 identity.".to_string()
+                        })?;
+                        tx.commit().await.map_err(|err| {
+                            log::error!("Failed to commit OAuth2 email auto-link tx: {err}");
+                            "Internal database error during sign-in.".to_string()
+                        })?;
+                        return Ok((
+                            user_id,
+                            name,
+                            email.unwrap_or_default(),
+                            DatabaseUserInfo { active, admin },
+                        ));
+                    }
+                }
+            }
         }
 
         // 2. Unbound identity: validate username and refuse reserved privileged names.
@@ -1157,7 +1290,19 @@ impl Database {
                 tx.commit().await.ok();
                 return Ok(());
             }
-            return Err("This OAuth2 identity is already linked to another user.".to_string());
+            let owner_name: Option<String> =
+                sqlx::query_scalar("SELECT name FROM user WHERE guid = ?")
+                    .bind(&owner)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .ok()
+                    .flatten();
+            return match owner_name {
+                Some(name) => Err(format!(
+                    "This OAuth2 identity is already linked to account '{name}'. Unlink it from that account or delete it first."
+                )),
+                None => Err("This OAuth2 identity is already linked to another user.".to_string()),
+            };
         }
 
         sqlx::query("INSERT INTO oauth_identity (issuer, subject, user) VALUES (?, ?, ?)")
@@ -1203,6 +1348,7 @@ impl Database {
         user_id: &UserId,
         issuer: &str,
         subject: &str,
+        allow_last_method: bool,
     ) -> Result<(), String> {
         let mut tx = self.pool.begin().await.map_err(|err| {
             log::error!("Failed to begin OAuth2 unlink tx: {err}");
@@ -1228,7 +1374,7 @@ impl Database {
                 .fetch_one(&mut *tx)
                 .await
                 .unwrap_or(0);
-        if !has_password && identity_count <= 1 {
+        if !allow_last_method && !has_password && identity_count <= 1 {
             return Err("Cannot unlink the last sign-in method. Set a password first.".to_string());
         }
 

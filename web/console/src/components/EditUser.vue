@@ -63,6 +63,31 @@
           </option>
         </select>
       </div>
+      <div v-if="profileStore.isSystemAdmin" class="border-t border-slate-200 pt-3">
+        <div class="text-sm font-medium text-slate-700">{{ t('userSettings.oauthTitle') }}</div>
+        <div v-if="oauthIdentities.length > 0" class="mt-2 space-y-2">
+          <div
+            v-for="item in oauthIdentities"
+            :key="item.issuer + '|' + item.subject"
+            class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+          >
+            <div class="min-w-0">
+              <div class="truncate text-xs font-medium text-slate-800">{{ formatIssuer(item.issuer) }}</div>
+              <div class="truncate text-[11px] text-slate-500 font-mono">{{ item.subject }}</div>
+            </div>
+            <button
+              type="button"
+              :disabled="unlinking"
+              @click="unlinkUserIdentity(item)"
+              class="shrink-0 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            >
+              {{ t('userSettings.oauthUnlink') }}
+            </button>
+          </div>
+        </div>
+        <p v-else class="mt-1 text-xs text-slate-400">{{ t('userSettings.oauthNone') }}</p>
+        <p v-if="oauthError" class="mt-1 text-xs text-rose-600">{{ oauthError }}</p>
+      </div>
     </div>
   </Modal>
 </template>
@@ -81,6 +106,11 @@ interface TenantOpt {
   name: string
 }
 
+interface OauthIdentity {
+  issuer: string
+  subject: string
+}
+
 const profileStore = useProfileStore()
 const name = ref('')
 const password = ref('')
@@ -92,6 +122,9 @@ const grp = ref('')
 const teamGuid = ref('')
 const groups = ref<Group[]>([])
 const tenants = ref<TenantOpt[]>([])
+const oauthIdentities = ref<OauthIdentity[]>([])
+const unlinking = ref(false)
+const oauthError = ref('')
 
 const emit = defineEmits(['update_user_close', 'user_updated'])
 const props = withDefaults(
@@ -145,8 +178,49 @@ onMounted(async () => {
     } catch {
       tenants.value = []
     }
+    if (props.uuid) {
+      await loadUserOauthIdentities()
+    }
   }
 })
+
+function formatIssuer(raw: string): string {
+  const parts = raw.split('\n').map((s) => s.trim()).filter(Boolean)
+  const display = parts[parts.length - 1] || raw
+  try {
+    return new URL(display).hostname
+  } catch {
+    return display
+  }
+}
+
+async function loadUserOauthIdentities(): Promise<void> {
+  try {
+    const res = await apiRequest<OauthIdentity[]>(
+      'get',
+      `/api/admin/users/${encodeURIComponent(props.uuid)}/oauth-identities`,
+    )
+    oauthIdentities.value = Array.isArray(res.data) ? res.data : []
+  } catch {
+    oauthIdentities.value = []
+  }
+}
+
+async function unlinkUserIdentity(item: OauthIdentity): Promise<void> {
+  if (!window.confirm(t('userSettings.oauthUnlinkConfirm'))) return
+  unlinking.value = true
+  oauthError.value = ''
+  try {
+    await apiRequest('delete', `/api/admin/users/${encodeURIComponent(props.uuid)}/oauth-identities`, {
+      data: { issuer: item.issuer, subject: item.subject },
+    })
+    await loadUserOauthIdentities()
+  } catch (err: any) {
+    oauthError.value = err?.response?.data?.error || t('userSettings.oauthUnlinkFailed')
+  } finally {
+    unlinking.value = false
+  }
+}
 
 async function updateUser(): Promise<void> {
   if (password.value !== confirm_password.value) {

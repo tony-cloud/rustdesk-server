@@ -6,10 +6,10 @@ Settings of the signed-in user: avatar, password and language. They are stored o
 so they follow the user from one browser to another.
 -->
 <template>
-  <div class="space-y-8">
+  <div class="space-y-6 max-w-4xl">
     <!-- Avatar -->
-    <section class="rounded-3xl bg-white p-6 shadow-xl">
-      <h2 class="text-lg font-semibold text-gray-900">{{ t('userSettings.avatarTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200/80 bg-white p-6 shadow-2xs">
+      <h2 class="text-base font-semibold text-slate-900">{{ t('userSettings.avatarTitle') }}</h2>
       <div class="mt-4 flex flex-wrap items-center gap-6">
         <img :src="profile.avatarUrl" alt="" class="h-24 w-24 rounded-full object-cover ring-1 ring-gray-200" />
         <div>
@@ -27,9 +27,67 @@ so they follow the user from one browser to another.
       </div>
     </section>
 
+    <!-- Connected OAuth2 Accounts -->
+    <section class="rounded-xl border border-slate-200/80 bg-white p-6 shadow-2xs">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-slate-900">{{ t('userSettings.oauthTitle') }}</h2>
+          <p class="mt-1 text-sm text-slate-500">{{ t('userSettings.oauthHelp') }}</p>
+        </div>
+      </div>
+
+      <div v-if="oauthLoading" class="mt-4 text-sm text-slate-500">{{ t('common.loading') }}</div>
+      <div v-else class="mt-4 space-y-4">
+        <div v-if="oauthIdentities.length > 0" class="divide-y divide-slate-100 rounded-lg border border-slate-200">
+          <div
+            v-for="item in oauthIdentities"
+            :key="item.issuer + '|' + item.subject"
+            class="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          >
+            <div class="min-w-0">
+              <div class="truncate text-sm font-medium text-slate-900">{{ formatIssuer(item.issuer) }}</div>
+              <div class="truncate text-xs text-slate-500 font-mono">{{ item.subject }}</div>
+            </div>
+            <button
+              type="button"
+              :disabled="oauthBusy"
+              @click="unlinkIdentity(item)"
+              class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            >
+              {{ t('userSettings.oauthUnlink') }}
+            </button>
+          </div>
+        </div>
+        <p v-else class="text-sm text-slate-500">{{ t('userSettings.oauthNone') }}</p>
+
+        <div v-if="oauthProviders.length > 0" class="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            v-for="op in oauthProviders"
+            :key="op"
+            type="button"
+            :disabled="oauthBusy"
+            @click="startBindProvider(op)"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow-2xs hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {{ t('userSettings.oauthBindButton', { op }) }}
+          </button>
+        </div>
+        <p v-else class="text-xs text-slate-400">{{ t('userSettings.oauthNoProviders') }}</p>
+
+        <p
+          v-if="oauthMessage"
+          role="status"
+          class="text-sm"
+          :class="oauthError ? 'text-rose-600' : 'text-emerald-700'"
+        >
+          {{ oauthMessage }}
+        </p>
+      </div>
+    </section>
+
     <!-- Password -->
-    <section class="rounded-3xl bg-white p-6 shadow-xl">
-      <h2 class="text-lg font-semibold text-gray-900">{{ t('userSettings.passwordTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200/80 bg-white p-6 shadow-2xs">
+      <h2 class="text-base font-semibold text-slate-900">{{ t('userSettings.passwordTitle') }}</h2>
       <form class="mt-4 grid max-w-md gap-4" @submit.prevent="changePassword()">
         <div>
           <label for="pw-current" class="block text-sm font-medium text-gray-900">{{ t('userSettings.currentPassword') }}</label>
@@ -55,8 +113,8 @@ so they follow the user from one browser to another.
       </form>
     </section>
 
-    <section class="rounded-3xl bg-white p-6 shadow-xl">
-      <h2 class="text-lg font-semibold text-gray-900">{{ t('userSettings.sessionsTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200/80 bg-white p-6 shadow-2xs">
+      <h2 class="text-base font-semibold text-slate-900">{{ t('userSettings.sessionsTitle') }}</h2>
       <p class="mt-2 text-sm text-gray-600">{{ t('userSettings.sessionsHelp') }}</p>
       <button type="button" :disabled="signingOut" @click="confirmSignOut = true"
         class="mt-4 rounded-md border border-red-600 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
@@ -70,8 +128,8 @@ so they follow the user from one browser to another.
     </section>
 
     <!-- Language -->
-    <section class="rounded-3xl bg-white p-6 shadow-xl">
-      <h2 class="text-lg font-semibold text-gray-900">{{ t('userSettings.languageTitle') }}</h2>
+    <section class="rounded-xl border border-slate-200/80 bg-white p-6 shadow-2xs">
+      <h2 class="text-base font-semibold text-slate-900">{{ t('userSettings.languageTitle') }}</h2>
       <p class="mt-2 text-sm text-gray-600">{{ t('userSettings.languageHelp') }}</p>
       <label for="user-language" class="sr-only">{{ t('userSettings.languageTitle') }}</label>
       <select id="user-language" :value="locale" @change="changeLanguage(($event.target as HTMLSelectElement).value)"
@@ -84,17 +142,32 @@ so they follow the user from one browser to another.
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { LOCALES, locale, t } from '@/i18n'
 import { useProfileStore } from '@/stores/profileStore'
 import { apiRequest } from '@/utilities/http'
 import Modal from '@/components/Modal.vue'
+
+interface OauthIdentity {
+  issuer: string
+  subject: string
+  created_at?: string
+}
 
 const profile = useProfileStore()
 const emit = defineEmits<{ (event: 'signed-out'): void }>()
 const confirmSignOut = ref(false)
 const signingOut = ref(false)
 const signOutFailed = ref(false)
+
+const oauthLoading = ref(true)
+const oauthBusy = ref(false)
+const oauthIdentities = ref<OauthIdentity[]>([])
+const oauthProviders = ref<string[]>([])
+const oauthMessage = ref('')
+const oauthError = ref(false)
+let bindPopup: Window | null = null
+let bindCancelled = false
 
 /** Side of the stored avatar. Resizing in the browser keeps the upload tiny and the header sharp enough. */
 const AVATAR_SIZE = 128
@@ -211,4 +284,128 @@ async function changeLanguage(code: string): Promise<void> {
     languageMessage.value = t('userSettings.languageFailed')
   }
 }
+
+function formatIssuer(raw: string): string {
+  const parts = raw.split('\n').map((s) => s.trim()).filter(Boolean)
+  const display = parts[parts.length - 1] || raw
+  try {
+    const u = new URL(display)
+    return u.hostname
+  } catch {
+    return display
+  }
+}
+
+async function loadOauthData(): Promise<void> {
+  oauthLoading.value = true
+  try {
+    const [idRes, optRes] = await Promise.all([
+      apiRequest<OauthIdentity[]>('get', '/api/me/oauth-identities'),
+      apiRequest<string[]>('get', '/api/login-options').catch(() => ({ data: [] as string[] })),
+    ])
+    oauthIdentities.value = Array.isArray(idRes.data) ? idRes.data : []
+    const ops = Array.isArray(optRes.data) ? optRes.data : []
+    oauthProviders.value = ops
+      .filter((item) => typeof item === 'string' && item.startsWith('oidc/'))
+      .map((item) => item.slice('oidc/'.length))
+      .filter(Boolean)
+  } catch {
+    oauthIdentities.value = []
+  } finally {
+    oauthLoading.value = false
+  }
+}
+
+async function startBindProvider(op: string): Promise<void> {
+  oauthMessage.value = ''
+  oauthError.value = false
+  bindPopup?.close()
+  bindPopup = window.open('about:blank', '_blank', 'width=560,height=720')
+  if (!bindPopup) {
+    oauthError.value = true
+    oauthMessage.value = t('settings.signInPopup')
+    return
+  }
+  oauthBusy.value = true
+  oauthMessage.value = t('settings.signInWaiting', { op })
+  try {
+    const started = (
+      await apiRequest<{ code: string; url: string }>('post', '/api/me/oauth-identities/link', {
+        data: { op },
+      })
+    ).data
+    if (!started?.url || !started?.code) {
+      throw new Error('no url')
+    }
+    bindPopup.location.href = started.url
+    const until = Date.now() + 2 * 60 * 1000
+    let closedPolls = 0
+    while (!bindCancelled && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      const statusRes = await apiRequest<{ status?: string; linked?: boolean; error?: string }>(
+        'get',
+        '/api/me/oauth-identities/link-status',
+        { params: { code: started.code } },
+      )
+        .then((r) => r.data)
+        .catch((err) => err?.response?.data ?? null)
+      if (statusRes?.error) {
+        oauthError.value = true
+        oauthMessage.value = String(statusRes.error)
+        return
+      }
+      if (statusRes?.linked || statusRes?.status === 'linked') {
+        oauthError.value = false
+        oauthMessage.value = t('userSettings.oauthBindOk', { op })
+        await loadOauthData()
+        return
+      }
+      if (bindPopup?.closed) {
+        closedPolls += 1
+        if (closedPolls >= 2) {
+          oauthError.value = true
+          oauthMessage.value = t('settings.signInFailed')
+          return
+        }
+      }
+    }
+    if (!bindCancelled) {
+      oauthError.value = true
+      oauthMessage.value = t('settings.signInTimeout')
+    }
+  } catch (err: any) {
+    oauthError.value = true
+    oauthMessage.value = err?.response?.data?.error || t('userSettings.oauthBindFailed')
+  } finally {
+    bindPopup?.close()
+    bindPopup = null
+    oauthBusy.value = false
+  }
+}
+
+async function unlinkIdentity(item: OauthIdentity): Promise<void> {
+  if (!window.confirm(t('userSettings.oauthUnlinkConfirm'))) return
+  oauthBusy.value = true
+  oauthMessage.value = ''
+  oauthError.value = false
+  try {
+    await apiRequest('delete', '/api/me/oauth-identities', {
+      data: { issuer: item.issuer, subject: item.subject },
+    })
+    oauthMessage.value = t('userSettings.oauthUnlinkOk')
+    await loadOauthData()
+  } catch (err: any) {
+    oauthError.value = true
+    oauthMessage.value = err?.response?.data?.error || t('userSettings.oauthUnlinkFailed')
+  } finally {
+    oauthBusy.value = false
+  }
+}
+
+onMounted(loadOauthData)
+onBeforeUnmount(() => {
+  bindCancelled = true
+  bindPopup?.close()
+  bindPopup = null
+})
 </script>

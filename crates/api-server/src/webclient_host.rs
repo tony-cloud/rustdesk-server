@@ -25,9 +25,9 @@ use tar::Archive;
 use utils::get_host::get_host;
 use uuid::Uuid;
 
-const MAX_WEBCLIENT_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_WEBCLIENT_EXTRACTED_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_WEBCLIENT_FILES: usize = 2048;
+const MAX_WEBCLIENT_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_WEBCLIENT_EXTRACTED_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_WEBCLIENT_FILES: usize = 16384;
 
 #[derive(Clone, Debug)]
 pub(crate) struct WebClientHost {
@@ -379,7 +379,7 @@ async fn admin_webclient_upload(
         return Err(Custom(
             Status::PayloadTooLarge,
             Json(
-                json!({ "error": "Web client archive exceeds 64 MiB limit.", "code": "payload_too_large" }),
+                json!({ "error": "Web client archive exceeds 128 MiB limit.", "code": "payload_too_large" }),
             ),
         ));
     }

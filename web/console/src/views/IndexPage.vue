@@ -16,7 +16,7 @@
     <!-- Left Sidebar -->
     <aside
       :class="[
-        'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ease-out lg:static lg:translate-x-0',
+        'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ease-out lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0',
         mobileMenuOpen ? 'translate-x-0' : '-translate-x-full',
       ]"
     >
@@ -110,7 +110,7 @@
       </nav>
 
       <!-- Sidebar User Footer -->
-      <div class="border-t border-slate-100 p-3">
+      <div class="shrink-0 border-t border-slate-100 p-3">
         <Menu as="div" class="relative">
           <MenuButton
             class="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-slate-100/80 transition-colors focus:outline-none"

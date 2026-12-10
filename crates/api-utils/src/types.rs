@@ -1028,11 +1028,28 @@ pub struct Oauth2OptionsResponse {
     pub auto_enable_new_users: bool,
     /// True when `OAUTH2_CREATE_USER` environment variable overrides the database setting.
     pub env_override: bool,
+    /// Whether unbound OAuth2 logins automatically link to an existing unique active user with the same email.
+    #[serde(default)]
+    pub auto_link_by_email: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, JsonSchema)]
 pub struct Oauth2OptionsUpdate {
     pub auto_enable_new_users: bool,
+    #[serde(default)]
+    pub auto_link_by_email: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct SessionSettingsResponse {
+    pub lifetime_hours: i64,
+    pub min_hours: i64,
+    pub max_hours: i64,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct SessionSettingsUpdate {
+    pub lifetime_hours: i64,
 }
 
 /// One bound OAuth2 identity for a user.

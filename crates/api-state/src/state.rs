@@ -588,12 +588,60 @@ impl ApiState {
         }
     }
 
+    pub async fn oidc_check_link_session(&self, code: &str, user_id: &UserId) -> OidcPollOutcome {
+        let now = secs_from_epoch();
+        let mut sessions = self.oidc_sessions.write().await;
+        let Some(session) = sessions.get(code) else {
+            return OidcPollOutcome::Failed("Sign-in session expired or not found.".to_string());
+        };
+        if session.created_at_epoch > 0
+            && now.saturating_sub(session.created_at_epoch) > OIDC_ATTEMPT_TTL_SECS
+        {
+            sessions.remove(code);
+            return OidcPollOutcome::Failed("Sign-in session expired.".to_string());
+        }
+        if session.link_target_user.as_ref() != Some(user_id) {
+            return OidcPollOutcome::Failed(
+                "Sign-in session does not match this user.".to_string(),
+            );
+        }
+        if let Some(err) = &session.error {
+            let msg = err.clone();
+            sessions.remove(code);
+            return OidcPollOutcome::Failed(msg);
+        }
+        if session.identity.is_some() {
+            sessions.remove(code);
+            return OidcPollOutcome::Linked;
+        }
+        OidcPollOutcome::Pending
+    }
+
+    pub const MIN_SESSION_LIFETIME_HOURS: i64 = Database::MIN_SESSION_LIFETIME_HOURS;
+    pub const MAX_SESSION_LIFETIME_HOURS: i64 = Database::MAX_SESSION_LIFETIME_HOURS;
+
+    pub async fn session_lifetime_hours(&self) -> i64 {
+        self.db.session_lifetime_hours().await
+    }
+
+    pub async fn set_session_lifetime_hours(&self, hours: i64) -> Result<i64, String> {
+        self.db.set_session_lifetime_hours(hours).await
+    }
+
     pub async fn oauth2_auto_enable_config(&self) -> Result<(bool, bool), String> {
         self.db.oauth2_auto_enable_config().await
     }
 
     pub async fn set_oauth2_auto_enable(&self, enabled: bool) -> Result<(), sqlx::Error> {
         self.db.set_oauth2_auto_enable(enabled).await
+    }
+
+    pub async fn oauth2_auto_link_by_email(&self) -> bool {
+        self.db.oauth2_auto_link_by_email().await
+    }
+
+    pub async fn set_oauth2_auto_link_by_email(&self, enabled: bool) -> Result<(), sqlx::Error> {
+        self.db.set_oauth2_auto_link_by_email(enabled).await
     }
 
     pub async fn list_oauth_identities(
@@ -608,9 +656,10 @@ impl ApiState {
         user_id: &UserId,
         issuer: &str,
         subject: &str,
+        allow_last_method: bool,
     ) -> Result<(), String> {
         self.db
-            .unlink_oauth_identity(user_id, issuer, subject)
+            .unlink_oauth_identity(user_id, issuer, subject, allow_last_method)
             .await
     }
 
@@ -1203,5 +1252,115 @@ mod session_tests {
             OidcPollOutcome::Failed(msg) => assert_eq!(msg, "Access denied"),
             _ => panic!("expected retained Failed outcome"),
         }
+    }
+
+    #[tokio::test]
+    async fn session_lifetime_hours_setting_enforces_bounds_and_expires_sessions() {
+        let path = temp_db("session-ttl");
+        let state = state_with_user(&path).await;
+
+        assert_eq!(
+            state.session_lifetime_hours().await,
+            Database::DEFAULT_SESSION_LIFETIME_HOURS
+        );
+        assert!(state.set_session_lifetime_hours(0).await.is_err());
+        assert!(state.set_session_lifetime_hours(99_999).await.is_err());
+
+        let (_, Some((alice, _, _))) = state.db.find_user_by_name("alice").await else {
+            panic!("expected seeded alice");
+        };
+        let token = state.get_access_token(&alice, false, None).await.unwrap();
+
+        // Backdate session by 3 hours; still valid under 90-day default, expires under 2-hour setting.
+        sqlx::query(
+            "UPDATE api_session SET created_at = datetime('now', '-3 hours') WHERE user = ?",
+        )
+        .bind(&alice)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        assert!(state.db.find_session_user(&token).await.is_some());
+
+        assert_eq!(state.set_session_lifetime_hours(2).await.unwrap(), 2);
+        assert_eq!(state.session_lifetime_hours().await, 2);
+        assert!(state.db.find_session_user(&token).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn oauth2_email_auto_link_conflict_name_and_admin_force_unlink() {
+        let path = temp_db("oauth2-link-email");
+        let state = state_with_user(&path).await;
+
+        state
+            .db
+            .add_user(
+                "tony".into(),
+                "secret123".into(),
+                "tony@tonycloud.cn".into(),
+                false,
+                "Default".into(),
+            )
+            .await
+            .unwrap();
+        let (_, Some((tony_id, _, _))) = state.db.find_user_by_name("tony").await else {
+            panic!("expected tony");
+        };
+        let id = |sub: &str, name: &str, email: &str| oauth2::oauth_provider::OAuthResponse {
+            issuer: "https://account.tonycloud.cn".into(),
+            subject: sub.into(),
+            username: name.into(),
+            email: email.into(),
+        };
+
+        // With auto_link_by_email enabled, unbound OAuth2 identity binds to existing 'tony'.
+        state.set_oauth2_auto_link_by_email(true).await.unwrap();
+        let (resolved_id, resolved_name, _, _) = state
+            .db
+            .resolve_oauth2_user(&id("sub-tony", "tony", "TONY@tonycloud.cn"))
+            .await
+            .unwrap();
+        assert_eq!(resolved_id, tony_id);
+        assert_eq!(resolved_name, "tony");
+
+        // Trying to link the same identity to another user reports 'tony' by name.
+        let (_, Some((alice_id, _, _))) = state.db.find_user_by_name("alice").await else {
+            panic!("expected alice");
+        };
+        let conflict = state
+            .db
+            .link_oauth2_identity(&alice_id, &id("sub-tony", "tony", "tony@tonycloud.cn"))
+            .await
+            .err()
+            .expect("must refuse hijacking already-linked identity");
+        assert!(
+            conflict.contains("tony"),
+            "expected owner name in '{conflict}'"
+        );
+
+        // Passwordless OAuth2 user: self-service unlink refused, admin force unlink allowed.
+        state.set_oauth2_auto_link_by_email(false).await.unwrap();
+        let (pwless_id, _, _, _) = state
+            .db
+            .resolve_oauth2_user(&id("sub-pwless", "pwless", ""))
+            .await
+            .unwrap();
+        assert!(state
+            .unlink_oauth_identity(
+                &pwless_id,
+                "https://account.tonycloud.cn",
+                "sub-pwless",
+                false
+            )
+            .await
+            .is_err());
+        assert!(state
+            .unlink_oauth_identity(
+                &pwless_id,
+                "https://account.tonycloud.cn",
+                "sub-pwless",
+                true
+            )
+            .await
+            .is_ok());
     }
 }

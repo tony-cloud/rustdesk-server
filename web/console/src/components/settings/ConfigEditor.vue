@@ -76,8 +76,8 @@ on the server and refuses (HTTP 422) an invalid file, so a typo can never break 
         </ul>
       </div>
 
-      <!-- OAuth2 auto-enable new users toggle -->
-      <div v-if="kind === 'oauth2'" class="mt-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+      <!-- OAuth2 account provisioning & linking options -->
+      <div v-if="kind === 'oauth2'" class="mt-6 space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0">
             <p class="text-sm font-medium text-slate-900">{{ t('settings.oauth2.autoEnableTitle') }}</p>
@@ -91,13 +91,31 @@ on the server and refuses (HTTP 422) an invalid file, so a typo can never break 
               type="checkbox"
               :checked="oauthAutoEnable"
               :disabled="oauthEnvOverride || savingOauthOption"
-              @change="toggleOauthAutoEnable(($event.target as HTMLInputElement).checked)"
+              @change="saveOauthOptions({ autoEnable: ($event.target as HTMLInputElement).checked })"
               class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
             />
             <span>{{ oauthAutoEnable ? t('common.yes') : t('common.no') }}</span>
           </label>
         </div>
-        <p v-if="oauthOptionMessage" class="mt-2 text-xs text-emerald-700">{{ oauthOptionMessage }}</p>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 pt-3">
+          <div class="min-w-0">
+            <p class="text-sm font-medium text-slate-900">{{ t('settings.oauth2.autoLinkEmailTitle') }}</p>
+            <p class="mt-0.5 text-xs text-slate-500">{{ t('settings.oauth2.autoLinkEmailHelp') }}</p>
+          </div>
+          <label class="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+            <input
+              type="checkbox"
+              :checked="oauthAutoLinkByEmail"
+              :disabled="savingOauthOption"
+              @change="saveOauthOptions({ autoLinkByEmail: ($event.target as HTMLInputElement).checked })"
+              class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+            />
+            <span>{{ oauthAutoLinkByEmail ? t('common.yes') : t('common.no') }}</span>
+          </label>
+        </div>
+
+        <p v-if="oauthOptionMessage" class="text-xs text-emerald-700">{{ oauthOptionMessage }}</p>
       </div>
 
       <!-- A real sign-in per provider: what only a person at the provider's login page can prove -->
@@ -160,34 +178,48 @@ const LEVEL_CLASS: Record<string, string> = { ok: 'text-green-700', warning: 'te
 const checks = ref<CheckItem[] | null>(null)
 const oauthAutoEnable = ref(true)
 const oauthEnvOverride = ref(false)
+const oauthAutoLinkByEmail = ref(false)
 const savingOauthOption = ref(false)
 const oauthOptionMessage = ref('')
 
 async function loadOauthOptions(): Promise<void> {
   if (props.kind !== 'oauth2') return
   try {
-    const res = await apiRequest<{ auto_enable_new_users: boolean; env_override: boolean }>(
-      'get',
-      '/api/settings/oauth2-options',
-    )
+    const res = await apiRequest<{
+      auto_enable_new_users: boolean
+      env_override: boolean
+      auto_link_by_email?: boolean
+    }>('get', '/api/settings/oauth2-options')
     oauthAutoEnable.value = res.data.auto_enable_new_users
     oauthEnvOverride.value = res.data.env_override
+    oauthAutoLinkByEmail.value = Boolean(res.data.auto_link_by_email)
   } catch {
     // Older server fallback.
   }
 }
 
-async function toggleOauthAutoEnable(enabled: boolean): Promise<void> {
+async function saveOauthOptions(patch: {
+  autoEnable?: boolean
+  autoLinkByEmail?: boolean
+}): Promise<void> {
   savingOauthOption.value = true
   oauthOptionMessage.value = ''
   try {
-    const res = await apiRequest<{ auto_enable_new_users: boolean; env_override: boolean }>(
-      'put',
-      '/api/settings/oauth2-options',
-      { data: { auto_enable_new_users: enabled } },
-    )
+    const nextAutoEnable = patch.autoEnable ?? oauthAutoEnable.value
+    const nextAutoLink = patch.autoLinkByEmail ?? oauthAutoLinkByEmail.value
+    const res = await apiRequest<{
+      auto_enable_new_users: boolean
+      env_override: boolean
+      auto_link_by_email?: boolean
+    }>('put', '/api/settings/oauth2-options', {
+      data: {
+        auto_enable_new_users: nextAutoEnable,
+        auto_link_by_email: nextAutoLink,
+      },
+    })
     oauthAutoEnable.value = res.data.auto_enable_new_users
     oauthEnvOverride.value = res.data.env_override
+    oauthAutoLinkByEmail.value = Boolean(res.data.auto_link_by_email)
     oauthOptionMessage.value = t('settings.oauth2.autoEnableSaved')
   } finally {
     savingOauthOption.value = false

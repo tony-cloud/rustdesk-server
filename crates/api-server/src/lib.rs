@@ -69,7 +69,8 @@ use utils::{
     AuditConnDeleteRequest, AuditConnDeleteResponse, ChangePasswordRequest, ConfigCheckItem,
     ConfigCheckResponse, ConfigFileRequest, ConfigFileResponse, ConfigValidation, ErrorBody,
     Oauth2OptionsResponse, Oauth2OptionsUpdate, OauthIdentityItem, OauthIdentityLinkRequest,
-    OauthIdentityUnlinkRequest, UserProfile, UserProfileUpdate, WebClientResponse,
+    OauthIdentityUnlinkRequest, SessionSettingsResponse, SessionSettingsUpdate, UserProfile,
+    UserProfileUpdate, WebClientResponse,
 };
 use utils::{AuditConnEvent, AuditConnList, AuditNoteRequest};
 use utils::{DeviceGroupPayload, DeviceGroupsResponse};
@@ -225,8 +226,11 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
                 oidc_get,
                 oauth2_options_get,
                 oauth2_options_put,
+                session_settings_get,
+                session_settings_put,
                 me_oauth_identities_get,
                 me_oauth_identities_link,
+                me_oauth_identities_link_status,
                 me_oauth_identities_delete,
                 admin_user_oauth_identities_get,
                 admin_user_oauth_identities_delete,
@@ -1825,10 +1829,12 @@ async fn oauth2_options_get(
     state: &State<ApiState>,
     _admin: AuthenticatedAdmin,
 ) -> Result<Json<Oauth2OptionsResponse>, status::Custom<Json<ErrorBody>>> {
+    let auto_link_by_email = state.oauth2_auto_link_by_email().await;
     match state.oauth2_auto_enable_config().await {
         Ok((auto_enable_new_users, env_override)) => Ok(Json(Oauth2OptionsResponse {
             auto_enable_new_users,
             env_override,
+            auto_link_by_email,
         })),
         Err(error) => Err(status::Custom(
             Status::InternalServerError,
@@ -1860,16 +1866,67 @@ async fn oauth2_options_put(
                 }),
             )
         })?;
+    if let Some(auto_link) = request.auto_link_by_email {
+        state
+            .set_oauth2_auto_link_by_email(auto_link)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to save oauth2_auto_link_by_email setting: {err}");
+                status::Custom(
+                    Status::InternalServerError,
+                    Json(ErrorBody {
+                        error: "Failed to save OAuth2 email auto-link option.".to_string(),
+                    }),
+                )
+            })?;
+    }
+    let auto_link_by_email = state.oauth2_auto_link_by_email().await;
     match state.oauth2_auto_enable_config().await {
         Ok((auto_enable_new_users, env_override)) => Ok(Json(Oauth2OptionsResponse {
             auto_enable_new_users,
             env_override,
+            auto_link_by_email,
         })),
         Err(error) => Err(status::Custom(
             Status::InternalServerError,
             Json(ErrorBody { error }),
         )),
     }
+}
+
+#[openapi(tag = "settings")]
+#[get("/api/settings/session", format = "application/json")]
+async fn session_settings_get(
+    state: &State<ApiState>,
+    _admin: AuthenticatedAdmin,
+) -> Json<SessionSettingsResponse> {
+    Json(SessionSettingsResponse {
+        lifetime_hours: state.session_lifetime_hours().await,
+        min_hours: ApiState::MIN_SESSION_LIFETIME_HOURS,
+        max_hours: ApiState::MAX_SESSION_LIFETIME_HOURS,
+    })
+}
+
+#[openapi(tag = "settings")]
+#[put(
+    "/api/settings/session",
+    format = "application/json",
+    data = "<request>"
+)]
+async fn session_settings_put(
+    state: &State<ApiState>,
+    _admin: AuthenticatedAdmin,
+    request: Json<SessionSettingsUpdate>,
+) -> Result<Json<SessionSettingsResponse>, status::Custom<Json<ErrorBody>>> {
+    let lifetime_hours = state
+        .set_session_lifetime_hours(request.lifetime_hours)
+        .await
+        .map_err(|error| status::Custom(Status::BadRequest, Json(ErrorBody { error })))?;
+    Ok(Json(SessionSettingsResponse {
+        lifetime_hours,
+        min_hours: ApiState::MIN_SESSION_LIFETIME_HOURS,
+        max_hours: ApiState::MAX_SESSION_LIFETIME_HOURS,
+    }))
 }
 
 #[openapi(tag = "profile")]
@@ -1962,6 +2019,30 @@ async fn me_oauth_identities_link(
 }
 
 #[openapi(tag = "profile")]
+#[get("/api/me/oauth-identities/link-status?<code>")]
+async fn me_oauth_identities_link_status(
+    state: &State<ApiState>,
+    user: AuthenticatedUser,
+    code: &str,
+) -> Json<serde_json::Value> {
+    match state
+        .oidc_check_link_session(code, &user.info.user_id)
+        .await
+    {
+        state::OidcPollOutcome::Pending => Json(serde_json::json!({ "status": "pending" })),
+        state::OidcPollOutcome::Linked => {
+            Json(serde_json::json!({ "status": "linked", "linked": true }))
+        }
+        state::OidcPollOutcome::Failed(error) => {
+            Json(serde_json::json!({ "status": "failed", "error": error }))
+        }
+        state::OidcPollOutcome::Ready { .. } => {
+            Json(serde_json::json!({ "status": "linked", "linked": true }))
+        }
+    }
+}
+
+#[openapi(tag = "profile")]
 #[delete(
     "/api/me/oauth-identities",
     format = "application/json",
@@ -1973,7 +2054,7 @@ async fn me_oauth_identities_delete(
     request: Json<OauthIdentityUnlinkRequest>,
 ) -> Result<Json<serde_json::Value>, status::Custom<Json<ErrorBody>>> {
     state
-        .unlink_oauth_identity(&user.info.user_id, &request.issuer, &request.subject)
+        .unlink_oauth_identity(&user.info.user_id, &request.issuer, &request.subject, false)
         .await
         .map(|()| Json(serde_json::json!({ "ok": true })))
         .map_err(|error| status::Custom(Status::BadRequest, Json(ErrorBody { error })))
@@ -2033,7 +2114,7 @@ async fn admin_user_oauth_identities_delete(
         ));
     };
     state
-        .unlink_oauth_identity(&user_id, &request.issuer, &request.subject)
+        .unlink_oauth_identity(&user_id, &request.issuer, &request.subject, true)
         .await
         .map(|()| Json(serde_json::json!({ "ok": true })))
         .map_err(|error| status::Custom(Status::BadRequest, Json(ErrorBody { error })))
