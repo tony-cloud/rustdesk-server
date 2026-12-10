@@ -3,7 +3,7 @@ import { apiRequest } from '@/utilities/http'
 export type PolicyValue = boolean | string | number
 export type Mode = 'defaults' | 'enforced'
 export type Rules = Record<Mode, Record<string, PolicyValue>>
-export type ScopeKind = 'global' | 'group' | 'device'
+export type ScopeKind = 'global' | 'template' | 'group' | 'device'
 export type Scope = { kind: ScopeKind; id: string }
 export type Resolved = { value: PolicyValue; scope: Scope }
 export type CatalogEntry = {
@@ -29,6 +29,8 @@ export type EffectiveReport = { revision: string; at: number; sources: Record<st
 export type ScopeReply = {
   revision: string
   group_id: string | null
+  template_id: string | null
+  effective_template_id: string | null
   scope: Scope
   rules: Rules
   inherited: Record<Mode, Record<string, Resolved>>
@@ -36,10 +38,29 @@ export type ScopeReply = {
   history: { revision: string; actor?: string; at?: number }[]
 }
 export type Group = { id: string; name: string; devices: number }
-export type Device = { guid: string; group_id: string | null }
+export type Template = {
+  id: string
+  name: string
+  description: string
+  is_default: boolean
+  devices: number
+  rule_count: number
+}
+export type Device = {
+  guid: string
+  group_id: string | null
+  template_id: string | null
+  effective_template_id: string | null
+  peer_id?: string | null
+  peer_guid?: string | null
+  hostname?: string | null
+  enrolled?: boolean
+}
 export type DeviceStatus = {
   revision: string
   group_id: string | null
+  template_id: string | null
+  effective_template_id: string | null
   ticket_pending: boolean
   enrollment: {
     fingerprint: string
@@ -128,6 +149,16 @@ export function showError(error: unknown): string {
   return error instanceof PolicyRequestError ? error.message : 'Could not reach the managed settings API.'
 }
 
+export function isFreeText(entry: CatalogEntry): boolean {
+  return entry.value_type === 'string' && entry.allowed_values.length === 0
+}
+
+export function deviceLabel(device: Device): string {
+  if (device.hostname && device.peer_id) return `${device.hostname} (${device.peer_id})`
+  if (device.peer_id) return device.peer_id
+  return device.guid
+}
+
 export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
   if (value === false && entry?.classification === 'restrict-only') return 'Deny'
   if (entry?.key === 'relay-fallback-delay') return `${value} s`
@@ -135,6 +166,7 @@ export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
   if (entry?.key === 'peer-card-ui-type') {
     return { '0': 'Big tiles', '1': 'Small tiles', '2': 'List' }[String(value)] ?? String(value)
   }
+  if (typeof value === 'string' && value === '') return '(empty)'
   return typeof value === 'boolean' ? (value ? 'On' : 'Off') : String(value)
 }
 
@@ -143,6 +175,9 @@ export function allowsValue(entry: CatalogEntry, value: unknown): value is Polic
     const { min, max, scale } = entry.numeric_range
     return scale === 1 && typeof value === 'number' && Number.isInteger(value)
       && value >= min && value <= max
+  }
+  if (isFreeText(entry)) {
+    return typeof value === 'string' && value.length <= 1024 && !/[\0\r\n]/.test(value)
   }
   if (entry.value_type !== 'decimal') return entry.allowed_values.includes(value as PolicyValue)
   const range = entry.numeric_range

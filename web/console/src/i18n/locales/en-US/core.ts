@@ -61,6 +61,8 @@ export default {
   devices: {
     deleteTitle: "Delete the device", confirmDelete: "Remove {device} ({id}) from the list of devices? The address books and the history of connections are kept, and the device appears again if it is still running.", deleted: "Device {id} deleted.", deleteFailed: "The device could not be deleted.",
     id: 'Device', status: 'Status', username: 'Username', os: 'OS', ip: 'IP address', cpu: 'CPU',
+    template: 'Config template', defaultTemplate: 'Default ({name})',
+    templateSaved: 'Config template updated for {id}.', templateFailed: 'Could not update the config template.',
     actions: 'Actions', search: 'Search devices', searchPlaceholder: 'Device name, ID, user, OS, or IP address',
     refresh: 'Refresh devices', loading: 'Loading devices…', loadFailed: 'Devices could not be loaded. Try refreshing.',
     empty: 'No devices are visible to this account.', noMatches: 'No devices match your search.',

@@ -67,6 +67,28 @@
                   class="field w-full"
                   @change="setNumber(entry, mode, $event)"
                 >
+                <div v-else-if="isFreeText(entry)" class="flex items-center gap-1">
+                  <input
+                    type="text"
+                    maxlength="1024"
+                    :value="rules[mode][entry.key] ?? ''"
+                    :aria-label="`${modeLabels[mode]} for ${entry.label}`"
+                    placeholder="Inherit"
+                    :disabled="busy"
+                    class="field w-full min-w-0"
+                    @change="setText(entry, mode, $event)"
+                  >
+                  <button
+                    v-if="entry.key in rules[mode]"
+                    type="button"
+                    :disabled="busy"
+                    title="Clear to inherit"
+                    class="rounded border border-gray-300 px-1.5 py-1 text-xs text-gray-600 hover:bg-gray-100"
+                    @click="clearRule(entry, mode)"
+                  >
+                    ×
+                  </button>
+                </div>
                 <select
                   v-else
                   :value="selectValue(entry, mode)"
@@ -96,9 +118,9 @@
     <details open class="rounded-lg border border-gray-200 p-4">
       <summary class="cursor-pointer font-semibold">Policy preview</summary>
       <p class="mt-2 text-sm text-gray-600">
-        Device rules take precedence over its policy group, then global rules. Defaults are used when no local value is set.
-        Fixed client settings can take precedence over ordinary policy. Host restrictions apply on the next connection and
-        still require the host to authorize access.
+        Device rules take precedence over its policy group, then its assigned config template (or the server's default
+        template), then global rules. Defaults are used when no local value is set. Fixed client build settings take
+        precedence over managed policy.
       </p>
       <p v-if="report" class="mt-2 text-sm text-gray-600">
         Last reported by desktop for revision {{ report.revision }} · {{ time(report.at) }}
@@ -124,13 +146,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  allowsValue, classes, effects, formatValue, modeLabels, modes, platforms, sourceLabels, time,
-  type CatalogEntry, type EffectiveReport, type Group, type Mode, type Resolved, type Rules, type Scope,
+  allowsValue, classes, effects, formatValue, isFreeText, modeLabels, modes, platforms, sourceLabels, time,
+  type CatalogEntry, type EffectiveReport, type Group, type Mode, type Resolved, type Rules, type Scope, type Template,
 } from './policy'
 
 const props = defineProps<{
   entries: CatalogEntry[]
   groups: Group[]
+  templates: Template[]
   inherited: Record<Mode, Record<string, Resolved>>
   scope: Scope
   busy: boolean
@@ -171,6 +194,11 @@ const preview = computed(() => modes.flatMap(mode => {
 function sourceName(scope: Scope): string {
   if (scope.kind === 'global') return 'Global policy'
   if (scope.kind === 'device') return 'Device'
+  if (scope.kind === 'template') {
+    const template = props.templates.find(item => item.id === scope.id)
+    if (!template) return 'Config template'
+    return template.is_default ? `Template: ${template.name} (Default)` : `Template: ${template.name}`
+  }
   return props.groups.find(group => group.id === scope.id)?.name ?? 'Policy group'
 }
 
@@ -184,6 +212,27 @@ function setValue(entry: CatalogEntry, mode: Mode, event: Event): void {
   const next = { ...rules.value[mode] }
   if (selected === 'inherit') delete next[entry.key]
   else next[entry.key] = entry.allowed_values[Number(selected)]
+  rules.value = { ...rules.value, [mode]: next }
+}
+
+function setText(entry: CatalogEntry, mode: Mode, event: Event): void {
+  const input = event.target as HTMLInputElement
+  const next = { ...rules.value[mode] }
+  if (input.value === '') {
+    delete next[entry.key]
+  } else if (allowsValue(entry, input.value)) {
+    next[entry.key] = input.value
+  } else {
+    input.reportValidity()
+    input.value = String(next[entry.key] ?? '')
+    return
+  }
+  rules.value = { ...rules.value, [mode]: next }
+}
+
+function clearRule(entry: CatalogEntry, mode: Mode): void {
+  const next = { ...rules.value[mode] }
+  delete next[entry.key]
   rules.value = { ...rules.value, [mode]: next }
 }
 

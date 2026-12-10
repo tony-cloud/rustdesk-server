@@ -23,9 +23,19 @@
           <label class="grid gap-1 text-sm font-medium">
             Policy scope
             <select v-model="kind" :disabled="busy" class="field" @change="selectScope">
+              <option value="template">Config template</option>
               <option value="global">Global</option>
               <option value="group">Device policy group</option>
               <option value="device">Device</option>
+            </select>
+          </label>
+          <label v-if="kind === 'template'" class="grid gap-1 text-sm font-medium">
+            Config template
+            <select v-model="scopeId" :disabled="busy" class="field" @change="loadEditor">
+              <option value="">Select a template</option>
+              <option v-for="item in templates" :key="item.id" :value="item.id">
+                {{ item.name }}{{ item.is_default ? ' (Default)' : '' }}
+              </option>
             </select>
           </label>
           <label v-if="kind === 'group'" class="grid gap-1 text-sm font-medium">
@@ -39,20 +49,24 @@
             Device
             <select v-model="scopeId" :disabled="busy" class="field" @change="loadEditor">
               <option value="">Select a device</option>
-              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ device.guid }}</option>
+              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ deviceLabel(device) }}</option>
             </select>
           </label>
           <div v-if="scope" class="ml-auto flex items-center gap-3 text-sm text-gray-600">
+            <span v-if="selectedTemplate?.is_default" class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-800">
+              Default template
+            </span>
             <span>Revision {{ scope.revision }}</span>
             <button class="secondary" type="button" :disabled="busy || hasDraft" @click="loadEditor">Refresh preview</button>
           </div>
         </div>
+        <p v-if="kind === 'template' && !templates.length" class="text-sm text-gray-600">Create a template under Config templates to assign settings.</p>
         <p v-if="kind === 'group' && !groups.length" class="text-sm text-gray-600">Create a group under Devices and groups to assign its policy.</p>
         <p v-if="kind === 'device' && !devices.length" class="text-sm text-gray-600">Add a device under Devices and groups to assign its policy.</p>
 
         <template v-if="scope">
           <PolicyEditor v-model="rules" class="policy-editor" :entries="metadata.catalog.entries" :groups="groups"
-            :inherited="scope.inherited" :scope="scope.scope" :busy="busy"
+            :templates="templates" :inherited="scope.inherited" :scope="scope.scope" :busy="busy"
             :report="hasDraft ? null : scope.effective_report" />
 
           <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white p-2">
@@ -84,6 +98,81 @@
             </div>
           </details>
         </template>
+      </div>
+
+      <div v-else-if="tab === 'templates'" class="grid items-start gap-5 lg:grid-cols-2">
+        <section class="space-y-3 rounded-lg border border-gray-200 p-4">
+          <h2 class="text-lg font-semibold">{{ editingTemplate ? 'Edit config template' : 'Create config template' }}</h2>
+          <p class="text-sm text-gray-600">
+            Clients without a specific template assignment automatically use the server's default config template.
+            Create additional templates to assign tailored configurations to different clients.
+          </p>
+          <form class="space-y-3" @submit.prevent="saveTemplate">
+            <label class="grid gap-1 text-sm font-medium">
+              Template name
+              <input v-model="templateName" type="text" required maxlength="80" class="field" :disabled="busy" />
+            </label>
+            <label class="grid gap-1 text-sm font-medium">
+              Description (optional)
+              <input v-model="templateDescription" type="text" maxlength="500" class="field" :disabled="busy" />
+            </label>
+            <label v-if="!editingTemplate && templates.length" class="grid gap-1 text-sm font-medium">
+              Copy settings from
+              <select v-model="cloneFromTemplateId" class="field" :disabled="busy">
+                <option value="">Start empty</option>
+                <option v-for="item in templates" :key="item.id" :value="item.id">
+                  {{ item.name }}{{ item.is_default ? ' (Default)' : '' }} ({{ item.rule_count }} {{ item.rule_count === 1 ? 'rule' : 'rules' }})
+                </option>
+              </select>
+            </label>
+            <label class="flex items-center gap-2 text-sm font-medium">
+              <input v-model="templateIsDefault" type="checkbox" :disabled="busy || editingTemplate?.is_default" class="rounded border-gray-300 text-indigo-600" />
+              <span>Set as server default template</span>
+            </label>
+            <div class="flex flex-wrap gap-2">
+              <button class="primary" type="submit" :disabled="busy || conflict || !templateName.trim()">
+                {{ editingTemplate ? 'Save template' : 'Create template' }}
+              </button>
+              <button v-if="editingTemplate" class="secondary" type="button" :disabled="busy" @click="editTemplate()">
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="space-y-3 rounded-lg border border-gray-200 p-4">
+          <h2 class="text-lg font-semibold">Config templates</h2>
+          <ul v-if="templates.length" class="divide-y divide-gray-100">
+            <li v-for="item in templates" :key="item.id" class="space-y-2 py-3">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="break-words font-medium">{{ item.name }}</span>
+                    <span v-if="item.is_default" class="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">
+                      Default
+                    </span>
+                  </div>
+                  <p v-if="item.description" class="mt-0.5 text-xs text-gray-600">{{ item.description }}</p>
+                  <div class="mt-1 text-xs text-gray-600">
+                    {{ item.rule_count }} {{ item.rule_count === 1 ? 'setting' : 'settings' }} ·
+                    {{ item.devices }} assigned {{ item.devices === 1 ? 'client' : 'clients' }}
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <button class="primary" type="button" :disabled="busy" @click="openTemplateEditor(item)">Edit settings</button>
+                  <button v-if="!item.is_default" class="secondary" type="button" :disabled="busy || conflict" @click="makeDefaultTemplate(item)">
+                    Set default
+                  </button>
+                  <button class="secondary" type="button" :disabled="busy" @click="editTemplate(item)">Edit info</button>
+                  <button v-if="!item.is_default" class="danger" type="button" :disabled="busy || conflict" @click="deleteTemplate(item)">
+                    Delete
+                  </button>
+                </div>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="text-sm text-gray-600">No config templates.</p>
+        </section>
       </div>
 
       <div v-else-if="tab === 'devices'" class="grid items-start gap-5 lg:grid-cols-2">
@@ -122,7 +211,7 @@
             Known device
             <select v-model="deviceInput" class="field" :disabled="busy" @change="loadDevice">
               <option value="">Enter a GUID</option>
-              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ device.guid }}</option>
+              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ deviceLabel(device) }}</option>
             </select>
           </label>
           <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadDevice">
@@ -137,6 +226,7 @@
             <div class="rounded-md bg-gray-50 p-3 text-sm">
               <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
                 <dt class="text-gray-600">Device</dt><dd class="min-w-0 break-all font-mono text-xs">{{ selectedGuid }}</dd>
+                <dt class="text-gray-600">Config template</dt><dd>{{ effectiveTemplateLabel }}</dd>
                 <dt class="text-gray-600">Delivery</dt><dd class="font-medium">{{ statusLabel }}</dd>
                 <template v-if="status.enrollment">
                   <dt class="text-gray-600">Authority</dt><dd class="break-all">{{ status.enrollment.authority }}</dd>
@@ -159,6 +249,18 @@
                 </template>
               </dl>
             </div>
+            <form class="flex flex-wrap items-end gap-2" @submit.prevent="assignTemplate">
+              <label class="grid flex-1 gap-1 text-sm font-medium">
+                Assigned config template
+                <select v-model="assignedTemplate" class="field" :disabled="busy">
+                  <option value="">Use default template ({{ defaultTemplateName }})</option>
+                  <option v-for="item in templates" :key="item.id" :value="item.id">
+                    {{ item.name }}{{ item.is_default ? ' (Default)' : '' }}
+                  </option>
+                </select>
+              </label>
+              <button class="secondary" type="submit" :disabled="busy || conflict">Save template</button>
+            </form>
             <form class="flex flex-wrap items-end gap-2" @submit.prevent="assign">
               <label class="grid flex-1 gap-1 text-sm font-medium">
                 Assigned policy group
@@ -232,13 +334,14 @@
 import { computed, onMounted, ref } from 'vue'
 import PolicyEditor from './PolicyEditor.vue'
 import {
-  allowsValue, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
+  allowsValue, deviceLabel, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
   type AuditEvent, type CatalogReply, type Device, type DeviceStatus, type Group,
-  type ScopeKind, type ScopeReply,
+  type ScopeKind, type ScopeReply, type Template,
 } from './policy'
 
 const tabs = [
   { id: 'editor', label: 'Settings' },
+  { id: 'templates', label: 'Config templates' },
   { id: 'devices', label: 'Devices and groups' },
   { id: 'audit', label: 'Audit' },
 ] as const
@@ -252,10 +355,13 @@ const error = ref('')
 const notice = ref('')
 const conflict = ref(false)
 const groupRevision = ref('')
+const templateRevision = ref('')
+const defaultTemplateId = ref<string | null>(null)
+const templates = ref<Template[]>([])
 const groups = ref<Group[]>([])
 const devices = ref<Device[]>([])
-const kind = ref<ScopeKind>('global')
-const scopeId = ref('all')
+const kind = ref<ScopeKind>('template')
+const scopeId = ref('')
 const scope = ref<ScopeReply | null>(null)
 const rules = ref(emptyRules())
 const hasDraft = computed(() => !!scope.value && rules.value !== scope.value.rules)
@@ -264,12 +370,33 @@ const deviceInput = ref('')
 const selectedGuid = ref('')
 const status = ref<DeviceStatus | null>(null)
 const assignedGroup = ref('')
+const assignedTemplate = ref('')
 const editingGroup = ref<Group>()
 const groupName = ref('')
+const editingTemplate = ref<Template>()
+const templateName = ref('')
+const templateDescription = ref('')
+const cloneFromTemplateId = ref('')
+const templateIsDefault = ref(false)
 const policyKey = ref('')
 const fingerprint = ref('')
 const ticket = ref<Ticket | null>(null)
 const audit = ref<AuditEvent[]>([])
+
+const selectedTemplate = computed(() =>
+  kind.value === 'template' ? templates.value.find(item => item.id === scopeId.value) ?? null : null,
+)
+const defaultTemplateName = computed(() =>
+  templates.value.find(item => item.is_default)?.name ?? 'Default',
+)
+const effectiveTemplateLabel = computed(() => {
+  if (!status.value) return '—'
+  const id = status.value.effective_template_id
+  if (!id) return 'None'
+  const item = templates.value.find(t => t.id === id)
+  const name = item?.name ?? id
+  return status.value.template_id ? name : `${name} (default)`
+})
 
 const statusLabels = {
   pending: 'Pending device acknowledgement',
@@ -293,6 +420,9 @@ const buildUnsupported = computed(() => {
 })
 const actions: Record<string, string> = {
   catalog: 'Update catalog', publish: 'Publish settings', rollback: 'Restore settings',
+  template_create: 'Create template', template_update: 'Update template',
+  template_default: 'Set default template', template_delete: 'Delete template',
+  assign_template: 'Assign config template',
   group_create: 'Create group', group_rename: 'Rename group', group_delete: 'Delete group',
   assign: 'Assign device group', ticket: 'Issue ticket', revoke: 'Revoke enrollment', enroll: 'Enroll device',
 }
@@ -313,10 +443,14 @@ async function run(work: () => Promise<void>): Promise<void> {
 }
 
 async function readTargets(): Promise<void> {
-  const [groupReply, deviceReply] = await Promise.all([
+  const [templateReply, groupReply, deviceReply] = await Promise.all([
+    request<{ revision: string; default_template_id: string | null; templates: Template[] }>('get', '/templates'),
     request<{ revision: string; groups: Group[] }>('get', '/groups'),
     request<{ devices: Device[] }>('get', '/devices'),
   ])
+  templates.value = templateReply.templates
+  templateRevision.value = templateReply.revision
+  defaultTemplateId.value = templateReply.default_template_id
   groups.value = groupReply.groups
   groupRevision.value = groupReply.revision
   devices.value = deviceReply.devices
@@ -337,6 +471,7 @@ async function readDevice(): Promise<void> {
     ? await request<DeviceStatus>('get', `${devicePath(selectedGuid.value)}/status`)
     : null
   assignedGroup.value = status.value?.group_id ?? ''
+  assignedTemplate.value = status.value?.template_id ?? ''
 }
 
 async function refresh(): Promise<void> {
@@ -344,11 +479,14 @@ async function refresh(): Promise<void> {
     if (!metadata.value) metadata.value = await request<CatalogReply>('get', '/catalog')
     await readTargets()
     if (tab.value === 'editor') {
+      if (kind.value === 'template' && !templates.value.some(item => item.id === scopeId.value)) {
+        scopeId.value = defaultTemplateId.value ?? templates.value[0]?.id ?? ''
+      }
       if (kind.value === 'group' && !groups.value.some(group => group.id === scopeId.value)) scopeId.value = ''
       await readEditor()
     } else if (tab.value === 'devices') {
       await readDevice()
-    } else {
+    } else if (tab.value === 'audit') {
       audit.value = (await request<{ events: AuditEvent[] }>('get', '/audit')).events
     }
     conflict.value = false
@@ -364,7 +502,9 @@ function openTab(next: Tab): void {
 }
 
 function selectScope(): void {
-  scopeId.value = kind.value === 'global' ? 'all' : ''
+  if (kind.value === 'global') scopeId.value = 'all'
+  else if (kind.value === 'template') scopeId.value = defaultTemplateId.value ?? templates.value[0]?.id ?? ''
+  else scopeId.value = ''
   void loadEditor()
 }
 
@@ -444,6 +584,78 @@ async function importRules(event: Event): Promise<void> {
 
 function plainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function editTemplate(item?: Template): void {
+  editingTemplate.value = item
+  templateName.value = item?.name ?? ''
+  templateDescription.value = item?.description ?? ''
+  cloneFromTemplateId.value = ''
+  templateIsDefault.value = item?.is_default ?? false
+}
+
+function openTemplateEditor(item: Template): void {
+  kind.value = 'template'
+  scopeId.value = item.id
+  tab.value = 'editor'
+  void refresh()
+}
+
+async function saveTemplate(): Promise<void> {
+  await run(async () => {
+    const item = editingTemplate.value
+    const payload: Record<string, unknown> = {
+      base_revision: templateRevision.value,
+      name: templateName.value,
+      description: templateDescription.value,
+    }
+    if (!item && cloneFromTemplateId.value) {
+      payload.clone_from_id = cloneFromTemplateId.value
+    }
+    if (templateIsDefault.value && !item?.is_default) {
+      payload.is_default = true
+    }
+    await request(item ? 'put' : 'post', item ? `/templates/${item.id}` : '/templates', payload)
+    editTemplate()
+    await readTargets()
+    await readDevice()
+    notice.value = item ? 'Config template updated.' : 'Config template created.'
+  })
+}
+
+async function makeDefaultTemplate(item: Template): Promise<void> {
+  await run(async () => {
+    await request('put', `/templates/${item.id}/default`, { base_revision: templateRevision.value })
+    await readTargets()
+    await readDevice()
+    notice.value = `"${item.name}" is now the default config template.`
+  })
+}
+
+function deleteTemplate(item: Template): void {
+  if (!window.confirm(`Delete template "${item.name}"? Assigned clients will fall back to the default template.`)) return
+  void run(async () => {
+    await request('delete', `/templates/${item.id}`, { base_revision: templateRevision.value })
+    if (editingTemplate.value?.id === item.id) editTemplate()
+    if (kind.value === 'template' && scopeId.value === item.id) {
+      scopeId.value = defaultTemplateId.value ?? ''
+    }
+    await readTargets()
+    await readDevice()
+    notice.value = 'Config template deleted.'
+  })
+}
+
+async function assignTemplate(): Promise<void> {
+  if (!status.value) return
+  await run(async () => {
+    await request('put', `${devicePath(selectedGuid.value)}/template`, {
+      base_revision: status.value!.revision, template_id: assignedTemplate.value || null,
+    })
+    await readTargets()
+    await readDevice()
+    notice.value = 'Device config template saved.'
+  })
 }
 
 function editGroup(group?: Group): void {
@@ -532,8 +744,10 @@ function revoke(): void {
 
 function auditScope(event: AuditEvent): string {
   if (event.target_kind === 'global') return 'Global'
+  if (event.target_kind === 'template') return templates.value.find(item => item.id === event.target_id)?.name ?? event.target_id
   if (event.target_kind === 'group') return groups.value.find(group => group.id === event.target_id)?.name ?? event.target_id
-  return event.target_id
+  const device = devices.value.find(item => item.guid === event.target_id)
+  return device ? deviceLabel(device) : event.target_id
 }
 </script>
 

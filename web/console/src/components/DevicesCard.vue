@@ -55,6 +55,22 @@
               <td class="px-4 py-3">{{ peer.info?.os }}</td>
               <td class="px-4 py-3">{{ peer.info?.ip }}</td>
               <td class="px-4 py-3">{{ peer.info?.cpu }}</td>
+              <td v-if="isAdmin" class="px-4 py-3">
+                <select
+                  v-if="policyDeviceFor(peer)"
+                  :value="policyDeviceFor(peer)?.template_id ?? ''"
+                  :disabled="loading || deleting || savingTemplateGuid === policyDeviceFor(peer)?.guid"
+                  :aria-label="`${t('devices.template')} for ${peer.info?.hostname || peer.id}`"
+                  class="rounded-md border-gray-300 bg-white py-1 text-sm text-gray-900"
+                  @change="changePeerTemplate(peer, $event)"
+                >
+                  <option value="">{{ t('devices.defaultTemplate', { name: defaultTemplateName }) }}</option>
+                  <option v-for="tpl in templates" :key="tpl.id" :value="tpl.id">
+                    {{ tpl.name }}{{ tpl.is_default ? ' (Default)' : '' }}
+                  </option>
+                </select>
+                <span v-else class="text-gray-400">—</span>
+              </td>
               <td class="px-4 py-3">
                 <div class="flex items-center gap-2">
                   <ConnectButtons :device-id="peer.id" :device-name="peer.info?.hostname" />
@@ -88,18 +104,36 @@ import Modal from '@/components/Modal.vue'
 import ConnectButtons from '@/components/ConnectButtons.vue'
 import { apiRequest } from '@/utilities/http'
 import { openWebClient, webClientAvailable } from '@/utilities/webclient'
+import { devicePath, request as policyRequest, showError as policyShowError, type Device as PolicyDevice, type Template } from '@/components/policy/policy'
 
 const userStore = useUserStore()
-const columns = ['id', 'status', 'username', 'os', 'ip', 'cpu', 'actions']
 const peers = ref<Peer[]>([])
 const search = ref('')
 const loading = ref(true)
 const loadFailed = ref(false)
 const isAdmin = computed(() => !!userStore.user?.admin)
+const columns = computed(() =>
+  isAdmin.value
+    ? ['id', 'status', 'username', 'os', 'ip', 'cpu', 'template', 'actions']
+    : ['id', 'status', 'username', 'os', 'ip', 'cpu', 'actions'],
+)
+const templates = ref<Template[]>([])
+const policyDevices = ref<PolicyDevice[]>([])
+const policyRevision = ref('')
+const savingTemplateGuid = ref<string | null>(null)
+const defaultTemplateName = computed(() =>
+  templates.value.find((item) => item.is_default)?.name ?? 'Default',
+)
 const toDelete = ref<Peer | null>(null)
 const deleting = ref(false)
 const deleteMessage = ref('')
 const deleteFailed = ref(false)
+
+function policyDeviceFor(peer: Peer): PolicyDevice | undefined {
+  return policyDevices.value.find((d) =>
+    (d.peer_guid && d.peer_guid === peer.guid) || (d.peer_id && d.peer_id === peer.id),
+  )
+}
 
 const visiblePeers = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -112,6 +146,21 @@ const visiblePeers = computed(() => {
   )
 })
 
+async function loadPolicyTargets(): Promise<void> {
+  if (!isAdmin.value) return
+  try {
+    const [templateReply, deviceReply] = await Promise.all([
+      policyRequest<{ revision: string; templates: Template[] }>('get', '/templates'),
+      policyRequest<{ revision: string; devices: PolicyDevice[] }>('get', '/devices'),
+    ])
+    templates.value = templateReply.templates
+    policyDevices.value = deviceReply.devices
+    policyRevision.value = deviceReply.revision
+  } catch {
+    // Policy endpoints are optional for non-policy deployments; keep device list usable.
+  }
+}
+
 async function loadPeers(): Promise<void> {
   loading.value = true
   loadFailed.value = false
@@ -121,10 +170,36 @@ async function loadPeers(): Promise<void> {
       throw new Error('Invalid devices response')
     }
     peers.value = response.data.data
+    await loadPolicyTargets()
   } catch {
     loadFailed.value = true
   } finally {
     loading.value = false
+  }
+}
+
+async function changePeerTemplate(peer: Peer, event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement
+  const device = policyDeviceFor(peer)
+  if (!device) return
+  const nextTemplateId = select.value || null
+  savingTemplateGuid.value = device.guid
+  deleteMessage.value = ''
+  deleteFailed.value = false
+  try {
+    await policyRequest('put', `${devicePath(device.guid)}/template`, {
+      base_revision: policyRevision.value,
+      template_id: nextTemplateId,
+    })
+    await loadPolicyTargets()
+    deleteMessage.value = t('devices.templateSaved', { id: peer.info?.hostname || peer.id })
+  } catch (reason) {
+    deleteFailed.value = true
+    deleteMessage.value = policyShowError(reason) || t('devices.templateFailed')
+    select.value = device.template_id ?? ''
+    await loadPolicyTargets()
+  } finally {
+    savingTemplateGuid.value = null
   }
 }
 
