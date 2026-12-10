@@ -18,7 +18,8 @@ export function webClientUrl(deviceId?: string): string | null {
   }
   try {
     const usesTemplate = base.includes('{id}')
-    const url = new URL(base.replaceAll('{id}', encodeURIComponent(deviceId ?? '')))
+    const replaced = base.replaceAll('{id}', encodeURIComponent(deviceId ?? ''))
+    const url = new URL(replaced, window.location.origin)
     const loopback = url.hostname === 'localhost' || /^127(?:\.\d{1,3}){3}$/.test(url.hostname) || url.hostname === '[::1]'
     if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
       return null

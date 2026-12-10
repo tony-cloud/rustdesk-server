@@ -22,6 +22,7 @@ mod secret_key;
 mod server_update;
 mod switch_grant;
 mod tenant_api;
+mod webclient_host;
 
 use std::collections::HashMap;
 use std::env;
@@ -293,9 +294,12 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
             }),
         )
         .manage(state);
+    let db_path_str = env::var("DB_URL").unwrap_or_else(|_| "db_v2.sqlite3".to_string());
+    let web_client_host = webclient_host::WebClientHost::resolve(Some(std::path::Path::new(&db_path_str)));
     let rocket = policy::mount(rocket, policy_signer);
     let rocket = server_update::mount(rocket, server_update::configure());
     let rocket = tenant_api::mount(rocket);
+    let rocket = webclient_host::mount(rocket, web_client_host);
 
     #[cfg(feature = "ui")]
     {
@@ -923,10 +927,15 @@ async fn user_password_put(
 /// when none is configured.
 #[openapi(tag = "webconsole")]
 #[get("/api/webclient", format = "application/json")]
-async fn webclient() -> Json<WebClientResponse> {
-    Json(WebClientResponse {
-        url: configured_web_client(),
-    })
+async fn webclient(
+    host: Option<&State<webclient_host::WebClientHost>>,
+    request: ExtendedRequest,
+) -> Json<WebClientResponse> {
+    let url = match host {
+        Some(h) => webclient_host::resolve_webclient_url(h, &request.headers),
+        None => configured_web_client(),
+    };
+    Json(WebClientResponse { url })
 }
 
 fn configured_web_client() -> Option<String> {
