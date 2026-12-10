@@ -524,6 +524,8 @@ async fn policy_enrollment_binds_key_uses_nonce_once_and_delivers_revocation() {
             email: "admin@example.invalid".into(),
             is_admin: true,
             group_name: "Default".into(),
+            role: None,
+            team_guid: None,
         })
         .await
         .unwrap();

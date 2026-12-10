@@ -13,19 +13,25 @@
 //
 // You should have received a copy of the Affero General Public License
 // along with SCTGDesk. If not, see <https://www.gnu.org/licenses/agpl-3.0.html>.
+mod api_keys;
 mod audit;
 mod bearer;
+mod dashboard;
 mod database;
 mod password;
 mod profile;
 mod state;
+mod tenant;
 
 pub use utils::{SessionId, UserId};
 
-pub use bearer::{AuthenticatedAdmin, AuthenticatedUser};
+pub use bearer::{
+    AuthenticatedAdmin, AuthenticatedTenantAdmin, AuthenticatedUser, AuthenticatedUserInfo,
+};
 pub use password::UserPasswordInfo;
 pub use profile::ProfileError;
 pub use state::{ApiState, OidcPollOutcome};
+pub use tenant::{is_peer_online, DEFAULT_TEAM_GUID_BYTES, PEER_ONLINE_WINDOW_SECS};
 
 pub mod policy;
 pub mod types;

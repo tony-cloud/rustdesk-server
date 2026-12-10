@@ -19,18 +19,44 @@ use rocket::{
     request::{FromRequest, Outcome, Request},
 };
 
+pub const API_KEY_PREFIX: &str = "tcdk_";
+pub const API_KEY_LEN: usize = 48; // "tcdk_" (5) + 43-char unpadded base64url of 32 random bytes
+
+#[derive(Debug, Clone)]
+pub enum AuthCredential {
+    Session(Token),
+    ApiKey(String),
+}
+
 pub trait IntoToken {
     fn into_token(self) -> Token;
 }
 
-#[derive(Debug)]
-pub struct BearerAuthToken {
-    pub token: Token,
+pub trait IntoCredential {
+    fn into_credential(self) -> AuthCredential;
 }
 
-impl IntoToken for BearerAuthToken {
-    fn into_token(self) -> Token {
-        self.token
+fn parse_credential(raw: &str) -> Option<AuthCredential> {
+    let trimmed = raw.trim();
+    if let Ok(token) = Token::from_str(trimmed) {
+        return Some(AuthCredential::Session(token));
+    }
+    if trimmed.len() == API_KEY_LEN && trimmed.starts_with(API_KEY_PREFIX) {
+        if Token::from_str(&trimmed[API_KEY_PREFIX.len()..]).is_ok() {
+            return Some(AuthCredential::ApiKey(trimmed.to_string()));
+        }
+    }
+    None
+}
+
+#[derive(Debug)]
+pub struct BearerAuthToken {
+    pub credential: AuthCredential,
+}
+
+impl IntoCredential for BearerAuthToken {
+    fn into_credential(self) -> AuthCredential {
+        self.credential
     }
 }
 
@@ -39,28 +65,49 @@ impl<'r> FromRequest<'r> for BearerAuthToken {
     type Error = ();
 
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
-        let auth_string = unwrap_or_return!(request
-            .headers()
-            .get_one(AUTHORIZATION.as_str())
-            .ok_or(Outcome::Forward(Status::Unauthorized)));
+        let auth_header = request.headers().get_one(AUTHORIZATION.as_str());
+        let api_key_header = request.headers().get_one("x-api-key");
 
-        let (bearer, mut token_str) = unwrap_or_return!(auth_string
-            .split_once(' ')
-            .ok_or(Outcome::Forward(Status::Unauthorized)));
-
-        if !bearer.eq_ignore_ascii_case("Bearer") {
-            return Outcome::Forward(Status::Unauthorized);
+        let from_auth = match auth_header {
+            Some(auth_string) => {
+                let Some((bearer, token_str)) = auth_string.split_once(' ') else {
+                    return Outcome::Forward(Status::Unauthorized);
+                };
+                if !bearer.eq_ignore_ascii_case("Bearer") {
+                    return Outcome::Forward(Status::Unauthorized);
+                }
+                let trimmed = token_str.trim();
+                let Some(cred) = parse_credential(trimmed) else {
+                    return Outcome::Forward(Status::Unauthorized);
+                };
+                Some((trimmed.to_string(), cred))
+            }
+            None => None,
         };
 
-        token_str = token_str.trim();
+        let from_x_api_key = match api_key_header {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                let Some(cred) = parse_credential(trimmed) else {
+                    return Outcome::Forward(Status::Unauthorized);
+                };
+                Some((trimmed.to_string(), cred))
+            }
+            None => None,
+        };
 
-        let token = unwrap_or_return!(
-            Token::from_str(token_str).map_err(|_| Outcome::Forward(Status::Unauthorized))
-        );
+        let credential = match (from_auth, from_x_api_key) {
+            (Some((a, cred)), Some((b, _))) => {
+                if a != b {
+                    return Outcome::Forward(Status::Unauthorized);
+                }
+                cred
+            }
+            (Some((_, cred)), None) | (None, Some((_, cred))) => cred,
+            (None, None) => return Outcome::Forward(Status::Unauthorized),
+        };
 
-        let bearer = Self { token };
-
-        Outcome::Success(bearer)
+        Outcome::Success(Self { credential })
     }
 }
 
@@ -72,6 +119,12 @@ pub struct CookieAuthToken {
 impl IntoToken for CookieAuthToken {
     fn into_token(self) -> Token {
         self.token
+    }
+}
+
+impl IntoCredential for CookieAuthToken {
+    fn into_credential(self) -> AuthCredential {
+        AuthCredential::Session(self.token)
     }
 }
 
@@ -101,6 +154,12 @@ pub struct MixedAuthToken {
 impl IntoToken for MixedAuthToken {
     fn into_token(self) -> Token {
         self.token
+    }
+}
+
+impl IntoCredential for MixedAuthToken {
+    fn into_credential(self) -> AuthCredential {
+        AuthCredential::Session(self.token)
     }
 }
 

@@ -377,6 +377,8 @@ mod tests {
                 email: format!("{name}@example.invalid"),
                 is_admin,
                 group_name: "Default".into(),
+                role: None,
+                team_guid: None,
             })
             .await
             .unwrap();

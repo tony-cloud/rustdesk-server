@@ -20,7 +20,10 @@ mod tokens;
 pub mod get_host;
 pub mod types;
 
-pub use bearer::{BearerAuthToken, CookieAuthToken, IntoToken, MixedAuthToken};
+pub use bearer::{
+    AuthCredential, BearerAuthToken, CookieAuthToken, IntoCredential, IntoToken, MixedAuthToken,
+    API_KEY_LEN, API_KEY_PREFIX,
+};
 pub use tokens::Token;
 // pub use address_book::AddressBook;
 pub use types::*;

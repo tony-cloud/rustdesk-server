@@ -448,6 +448,10 @@ pub struct UpdateUserRequest {
     )]
     pub group_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_guid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<i32>,
@@ -462,6 +466,8 @@ impl Default for UpdateUserRequest {
             email: None,
             is_admin: None,
             group_name: None,
+            role: None,
+            team_guid: None,
             note: None,
             status: None,
         }
@@ -627,6 +633,10 @@ pub struct AddUserRequest {
     pub email: String,
     pub is_admin: bool,
     pub group_name: String,
+    #[serde(default)]
+    pub role: Option<i32>,
+    #[serde(default)]
+    pub team_guid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, JsonSchema)]
@@ -663,6 +673,12 @@ pub struct UserListResponse {
     pub status: i32,
     pub group_name: String,
     pub is_admin: bool,
+    #[serde(default)]
+    pub role: i32,
+    #[serde(default)]
+    pub team_guid: String,
+    #[serde(default)]
+    pub team_name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, JsonSchema)]
@@ -714,9 +730,15 @@ pub struct Peer {
     pub guid: String,
     pub id: String,
     pub status: i32,
+    #[serde(default)]
+    pub online: bool,
     pub strategy_name: String,
     pub last_online: String,
     pub info: PeerInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_guid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, JsonSchema)]
@@ -955,6 +977,17 @@ pub struct UserProfile {
     pub avatar: Option<String>,
     /// One of `en-US`, `zh-CN`, `fr-FR`, `de-DE`, `es-ES`, `pt-PT`, `it-IT`.
     pub language: Option<String>,
+    /// 0 = member, 1 = system admin, 2 = tenant admin, 3 = external user.
+    #[serde(default)]
+    pub role: i32,
+    #[serde(default)]
+    pub team_guid: String,
+    #[serde(default)]
+    pub team_name: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 /// Body of `PUT /api/user/profile`. A missing field is left unchanged.
@@ -1019,4 +1052,212 @@ pub struct OauthIdentityUnlinkRequest {
 #[derive(Deserialize, Debug, Clone, JsonSchema)]
 pub struct OauthIdentityLinkRequest {
     pub op: String,
+}
+
+/// 4-tier workspace role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[repr(i32)]
+pub enum UserRole {
+    Member = 0,
+    SystemAdmin = 1,
+    TenantAdmin = 2,
+    External = 3,
+}
+
+impl UserRole {
+    pub fn from_i64(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Member),
+            1 => Some(Self::SystemAdmin),
+            2 => Some(Self::TenantAdmin),
+            3 => Some(Self::External),
+            _ => None,
+        }
+    }
+
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub fn is_system_admin(self) -> bool {
+        self == Self::SystemAdmin
+    }
+
+    pub fn is_tenant_admin(self) -> bool {
+        self == Self::TenantAdmin
+    }
+
+    pub fn is_admin_or_tenant_admin(self) -> bool {
+        matches!(self, Self::SystemAdmin | Self::TenantAdmin)
+    }
+
+    pub fn is_external(self) -> bool {
+        self == Self::External
+    }
+}
+
+/// Tenant (organization) DTO backed by the `team` table.
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct TenantItem {
+    pub guid: String,
+    pub name: String,
+    pub email: String,
+    pub note: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub user_count: i64,
+    pub device_count: i64,
+    pub group_count: i64,
+    pub is_default: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct TenantsResponse {
+    pub total: u32,
+    pub data: Vec<TenantItem>,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct TenantCreateRequest {
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct TenantUpdateRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Explicit peer grant to a user (such as an external user) or shared address book.
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct PeerGrantItem {
+    pub id: String,
+    pub peer_guid: String,
+    pub user_guid: Option<String>,
+    pub user_name: Option<String>,
+    pub ab_guid: Option<String>,
+    pub ab_name: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct PeerGrantsResponse {
+    pub data: Vec<PeerGrantItem>,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct PeerGrantCreateRequest {
+    #[serde(default)]
+    pub user_guid: Option<String>,
+    #[serde(default)]
+    pub ab_guid: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct PeerAssignTenantRequest {
+    pub team_guid: Option<String>,
+}
+
+/// Programmatic API key metadata (never exposes secret or hash).
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct ApiKeyItem {
+    pub id: String,
+    pub user_guid: String,
+    pub user_name: String,
+    pub team_guid: String,
+    pub team_name: String,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: Vec<String>,
+    pub expires_at: Option<i64>,
+    pub last_used_at: Option<i64>,
+    pub created_at: i64,
+    pub revoked_at: Option<i64>,
+    pub active: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct ApiKeysResponse {
+    pub data: Vec<ApiKeyItem>,
+    pub available_scopes: Vec<String>,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct ApiKeyCreateRequest {
+    pub name: String,
+    pub scopes: Vec<String>,
+    /// Optional expiration in Unix epoch seconds.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// Optional number of days until expiration (convenience alternative to `expires_at`).
+    #[serde(default)]
+    pub expires_in_days: Option<i64>,
+    /// Admin-only: target user GUID to issue the key for.
+    #[serde(default)]
+    pub user_guid: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct ApiKeyCreateResponse {
+    pub key: ApiKeyItem,
+    /// Shown once at creation time; never stored in plaintext.
+    pub secret: String,
+}
+
+/// Role-scoped dashboard analytics (`GET /api/dashboard/summary`).
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct DashboardDeviceCounts {
+    pub total: i64,
+    pub online: i64,
+    pub offline: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct DashboardBucket {
+    pub label: String,
+    pub count: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct DashboardConnectionDay {
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct DashboardCompliance {
+    pub total: i64,
+    pub enrolled: i64,
+    pub applied: i64,
+    pub pending: i64,
+    pub revoked: i64,
+    pub unenrolled: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct DashboardSummary {
+    pub as_of: i64,
+    pub role: i32,
+    pub team_guid: String,
+    pub team_name: String,
+    pub devices: DashboardDeviceCounts,
+    pub users_total: i64,
+    pub users_active: i64,
+    pub groups_total: i64,
+    pub tenants_total: i64,
+    pub api_keys_active: i64,
+    pub active_connections: i64,
+    pub connections_14d_total: i64,
+    pub os: Vec<DashboardBucket>,
+    pub versions: Vec<DashboardBucket>,
+    pub connections: Vec<DashboardConnectionDay>,
+    pub compliance: Option<DashboardCompliance>,
 }

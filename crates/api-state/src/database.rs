@@ -288,9 +288,13 @@ impl Database {
         }
     }
 
-    pub async fn find_session_user(&self, token: &utils::Token) -> Option<(UserId, String, bool)> {
+    pub async fn find_session_user(
+        &self,
+        token: &utils::Token,
+    ) -> Option<(UserId, String, i64, Vec<u8>, Vec<u8>)> {
         sqlx::query_as(
-            "SELECT u.guid, u.name, u.role = 1 FROM api_session s JOIN user u ON u.guid = s.user
+            "SELECT u.guid, u.name, u.role, u.team, u.grp
+             FROM api_session s JOIN user u ON u.guid = s.user
              WHERE s.token_hash = ? AND u.status = 1
                AND s.created_at > datetime('now', printf('-%d days', ?))",
         )
@@ -1803,10 +1807,99 @@ impl Database {
                 status: row.active,
                 is_admin: row.admin,
                 group_name: row.group_name.unwrap_or("Defaut".to_string()),
+                role: if row.admin { 1 } else { 0 },
+                team_guid: String::new(),
+                team_name: String::new(),
             };
             users.push(user);
         }
         Some(users)
+    }
+
+    pub async fn add_user_scoped(
+        &self,
+        name: String,
+        password: String,
+        email: String,
+        role: i32,
+        group_name: String,
+        team_guid: Vec<u8>,
+    ) -> Result<(), String> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|err| format!("db error: {err}"))?;
+        let user_guid = Uuid::new_v4().as_bytes().to_vec();
+        let group_guid: Vec<u8> = sqlx::query_scalar(
+            "SELECT guid FROM grp WHERE team = ? AND name = ?
+             UNION ALL
+             SELECT guid FROM grp WHERE team = ? AND name = 'Default'
+             LIMIT 1",
+        )
+        .bind(&team_guid)
+        .bind(&group_name)
+        .bind(&team_guid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| format!("group lookup error: {err}"))?
+        .ok_or_else(|| format!("Group '{}' not found in target tenant.", group_name))?;
+
+        let email_opt = {
+            let trimmed = email.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+        let password_hashed = UserPasswordInfo::hash_password(password.as_str());
+        let res = sqlx::query(
+            "INSERT INTO user (guid, grp, team, status, role, name, password, email)
+             VALUES (?, ?, ?, 1, ?, ?, ?, ?)",
+        )
+        .bind(&user_guid)
+        .bind(&group_guid)
+        .bind(&team_guid)
+        .bind(role)
+        .bind(&name)
+        .bind(&password_hashed)
+        .bind(&email_opt)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| format!("Failed to create user: {err}"))?;
+        if res.rows_affected() != 1 {
+            return Err("User could not be created.".to_string());
+        }
+
+        let mut ab_name = format!("{}'s Personal Address Book", name);
+        let ab_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ab WHERE team_guid = ? AND name = ?)")
+                .bind(&team_guid)
+                .bind(&ab_name)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or(false);
+        if ab_exists {
+            let short = &Uuid::new_v4().simple().to_string()[..8];
+            ab_name = format!("{}'s Personal Address Book ({short})", name);
+        }
+        sqlx::query(
+            "INSERT INTO ab (guid, name, owner, personal, info, team_guid)
+             VALUES (?, ?, ?, 1, '{}', ?)",
+        )
+        .bind(Uuid::new_v4().as_bytes().to_vec())
+        .bind(&ab_name)
+        .bind(&user_guid)
+        .bind(&team_guid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| format!("Failed to create personal address book: {err}"))?;
+
+        tx.commit()
+            .await
+            .map_err(|err| format!("commit error: {err}"))?;
+        Ok(())
     }
 
     pub async fn user_update(
@@ -1826,29 +1919,76 @@ impl Database {
             return None;
         }
         let password_hash = password.map(UserPasswordInfo::hash_password);
+        let target_team: Option<Vec<u8>> = user_parameters
+            .team_guid
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(utils::uuid_into_guid);
+        let effective_team: Vec<u8> = match target_team {
+            Some(ref t) => t.clone(),
+            None => sqlx::query_scalar("SELECT team FROM user WHERE guid = ?")
+                .bind(&user_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()??,
+        };
         let group = user_parameters.group_name.as_deref();
+        // Preserve existing role 2/3 when legacy clients send is_admin: false without an explicit role.
+        let explicit_role: Option<i32> = if let Some(r) = user_parameters.role {
+            utils::UserRole::from_i64(r as i64).map(|ur| ur.as_i32())
+        } else {
+            match user_parameters.is_admin {
+                Some(true) => Some(1),
+                Some(false) => {
+                    let cur: i64 = sqlx::query_scalar("SELECT role FROM user WHERE guid = ?")
+                        .bind(&user_id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .ok()??;
+                    if cur == 1 {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        };
+
         let result = sqlx::query(
             "UPDATE user SET
                 name = COALESCE(NULLIF(?, ''), name),
-                email = COALESCE(NULLIF(?, ''), email),
+                email = CASE WHEN ? IS NULL THEN email WHEN trim(?) = '' THEN NULL ELSE trim(?) END,
                 note = COALESCE(NULLIF(?, ''), note),
                 password = COALESCE(?, password),
                 status = COALESCE(?, status),
                 role = COALESCE(?, role),
-                grp = CASE WHEN ? IS NULL THEN grp ELSE (SELECT guid FROM grp WHERE name = ?) END
+                team = COALESCE(?, team),
+                grp = CASE
+                    WHEN ? IS NOT NULL THEN (SELECT guid FROM grp WHERE team = ? AND name = ? LIMIT 1)
+                    WHEN ? IS NOT NULL THEN (SELECT guid FROM grp WHERE team = ? AND name = 'Default' LIMIT 1)
+                    ELSE grp
+                END
              WHERE guid = ?
-               AND (? IS NULL OR EXISTS (SELECT 1 FROM grp WHERE name = ?))",
+               AND (? IS NULL OR EXISTS (SELECT 1 FROM grp WHERE team = ? AND name = ?))",
         )
         .bind(user_parameters.name)
-        .bind(user_parameters.email)
+        .bind(&user_parameters.email)
+        .bind(&user_parameters.email)
+        .bind(&user_parameters.email)
         .bind(user_parameters.note)
         .bind(password_hash)
         .bind(user_parameters.status)
-        .bind(user_parameters.is_admin)
+        .bind(explicit_role)
+        .bind(&target_team)
         .bind(group)
+        .bind(&effective_team)
         .bind(group)
+        .bind(&target_team)
+        .bind(&effective_team)
         .bind(user_id)
         .bind(group)
+        .bind(&effective_team)
         .bind(group)
         .execute(&self.pool)
         .await
@@ -1885,13 +2025,18 @@ impl Database {
                 return None;
             }
             let peer_info = peer_info.unwrap();
+            let now_utc = chrono::Utc::now().timestamp();
+            let online = crate::tenant::is_peer_online(&row.last_online, now_utc);
             peers.push(Peer {
                 id: row.id,
                 guid: uuid,
                 info: peer_info,
                 last_online: row.last_online.into(),
                 status: row.status as i32,
+                online,
                 strategy_name: "-".to_string(),
+                team_guid: None,
+                team_name: None,
             });
         }
         Some(peers)
@@ -1977,38 +2122,84 @@ impl Database {
     }
 
     pub async fn get_shared_address_books(&self, user_id: UserId) -> Option<Vec<AddressBook>> {
+        use sqlx::Row;
         let mut conn = self.pool.acquire().await.unwrap();
-        let res = sqlx::query!(
-            r#"
-            SELECT
-                ab.guid,
-                ab.name,
-                ab.owner,
-                COALESCE(MaxRule.rule, 0) as rule
-            FROM
-                ab
-            JOIN
-                (SELECT ab, MAX(rule) as rule
-                FROM ab_rule
-                WHERE user = ? OR grp IN (SELECT grp FROM user WHERE guid = ?)
-                GROUP BY ab) as MaxRule
-            ON ab.guid = MaxRule.ab
-            WHERE
-                personal = 0
-        "#,
-            user_id,
-            user_id
-        )
-        .fetch_all(&mut *conn)
-        .await
-        .ok()?;
+        let user_row = sqlx::query(r#"SELECT role, team, grp FROM "user" WHERE guid = ?"#)
+            .bind(&user_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .ok()??;
+        let role: i64 = user_row.get("role");
+        let team: Vec<u8> = user_row.get("team");
+        let grp: Vec<u8> = user_row.get("grp");
+
+        let rows = match role {
+            1 => {
+                sqlx::query(
+                    "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
+                     FROM ab WHERE ab.personal = 0
+                     ORDER BY ab.name COLLATE NOCASE",
+                )
+                .fetch_all(&mut *conn)
+                .await
+                .ok()?
+            }
+            2 => {
+                sqlx::query(
+                    "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
+                     FROM ab WHERE ab.personal = 0 AND ab.team_guid = ?
+                     ORDER BY ab.name COLLATE NOCASE",
+                )
+                .bind(&team)
+                .fetch_all(&mut *conn)
+                .await
+                .ok()?
+            }
+            3 => {
+                // External users only see shared books granted directly to their user GUID in their sponsoring tenant.
+                sqlx::query(
+                    r#"SELECT ab.guid, ab.name, ab.owner, MAX(r.rule) AS rule
+                       FROM ab
+                       JOIN ab_rule r ON r.ab = ab.guid
+                       WHERE ab.personal = 0 AND ab.team_guid = ? AND r."user" = ?
+                       GROUP BY ab.guid, ab.name, ab.owner
+                       ORDER BY ab.name COLLATE NOCASE"#,
+                )
+                .bind(&team)
+                .bind(&user_id)
+                .fetch_all(&mut *conn)
+                .await
+                .ok()?
+            }
+            _ => {
+                sqlx::query(
+                    r#"SELECT ab.guid, ab.name, ab.owner, MAX(r.rule) AS rule
+                       FROM ab
+                       JOIN ab_rule r ON r.ab = ab.guid
+                       WHERE ab.personal = 0 AND ab.team_guid = ?
+                         AND (r."user" = ? OR r.grp = ?)
+                       GROUP BY ab.guid, ab.name, ab.owner
+                       ORDER BY ab.name COLLATE NOCASE"#,
+                )
+                .bind(&team)
+                .bind(&user_id)
+                .bind(&grp)
+                .fetch_all(&mut *conn)
+                .await
+                .ok()?
+            }
+        };
+
         let mut address_books: Vec<AddressBook> = Vec::new();
-        for row in res {
-            let access_level = row.rule as u32;
+        for row in rows {
+            let guid: Vec<u8> = row.get("guid");
+            let name: String = row.get("name");
+            let owner: Vec<u8> = row.get("owner");
+            let access_level = row.get::<i64, _>("rule").clamp(0, 3) as u32;
             address_books.push(AddressBook {
-                ab: guid_into_uuid(row.guid).unwrap_or("".to_string()),
-                name: Some(row.name),
-                owner: Some(row.owner),
+                ab: guid_into_uuid(guid).unwrap_or_default(),
+                name: Some(name),
+                owner: Some(owner),
                 rule: Some(access_level),
                 ..Default::default()
             });
@@ -2465,7 +2656,7 @@ impl Database {
             Err(_) => return 0,
         };
         let mut conn = self.pool.acquire().await.unwrap();
-        let row = sqlx::query("SELECT owner, personal FROM ab WHERE guid = ?")
+        let row = sqlx::query("SELECT owner, personal, team_guid FROM ab WHERE guid = ?")
             .bind(&ab_guid)
             .fetch_optional(&mut *conn)
             .await;
@@ -2481,15 +2672,45 @@ impl Database {
         if personal != 0 {
             return 0;
         }
-        let rule: Result<Option<i64>, _> = sqlx::query_scalar(
-            r#"SELECT MAX(rule) FROM ab_rule
-               WHERE ab = ? AND ("user" = ? OR grp = (SELECT grp FROM "user" WHERE guid = ?))"#,
-        )
-        .bind(&ab_guid)
-        .bind(user_id)
-        .bind(user_id)
-        .fetch_one(&mut *conn)
-        .await;
+        let user_row = sqlx::query(r#"SELECT role, team, grp FROM "user" WHERE guid = ?"#)
+            .bind(user_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .ok()
+            .flatten();
+        let Some(user_row) = user_row else {
+            return 0;
+        };
+        let role: i64 = user_row.get("role");
+        let user_team: Vec<u8> = user_row.get("team");
+        let user_grp: Vec<u8> = user_row.get("grp");
+        let ab_team: Option<Vec<u8>> = row.try_get("team_guid").ok().flatten();
+        if role == 1 {
+            return 3;
+        }
+        if ab_team.as_deref() != Some(user_team.as_slice()) {
+            return 0;
+        }
+        if role == 2 {
+            return 3;
+        }
+        // External users (role == 3) never inherit group-level shared address book rules.
+        let rule: Result<Option<i64>, _> = if role == 3 {
+            sqlx::query_scalar(r#"SELECT MAX(rule) FROM ab_rule WHERE ab = ? AND "user" = ?"#)
+                .bind(&ab_guid)
+                .bind(user_id)
+                .fetch_one(&mut *conn)
+                .await
+        } else {
+            sqlx::query_scalar(
+                r#"SELECT MAX(rule) FROM ab_rule WHERE ab = ? AND ("user" = ? OR grp = ?)"#,
+            )
+            .bind(&ab_guid)
+            .bind(user_id)
+            .bind(&user_grp)
+            .fetch_one(&mut *conn)
+            .await
+        };
         match rule {
             Ok(Some(rule)) => rule.clamp(0, 3) as u32,
             _ => 0,
@@ -2574,13 +2795,18 @@ impl Database {
                 }
             };
             let last_online: String = row.get("last_online");
+            let now_utc = chrono::Utc::now().timestamp();
+            let online = crate::tenant::is_peer_online(&last_online, now_utc);
             peers.push(Peer {
                 id: row.get("id"),
                 guid: guid_into_uuid(row.get::<Vec<u8>, _>("guid")).unwrap_or_default(),
                 info: peer_info,
                 last_online: last_online.into(),
                 status: row.get::<i64, _>("status") as i32,
+                online,
                 strategy_name: "-".to_string(),
+                team_guid: None,
+                team_name: None,
             });
         }
         Some(peers)
@@ -2594,8 +2820,12 @@ impl Database {
         }
         let mut conn = self.pool.acquire().await.unwrap();
         let res = sqlx::query(
-            r#"UPDATE peer SET "user" = (SELECT guid FROM "user" WHERE name = ?) WHERE id = ?"#,
+            r#"UPDATE peer
+               SET "user" = (SELECT guid FROM "user" WHERE name = ?),
+                   team_guid = COALESCE(team_guid, (SELECT team FROM "user" WHERE name = ?))
+               WHERE id = ?"#,
         )
+        .bind(username)
         .bind(username)
         .bind(device_id)
         .execute(&mut *conn)

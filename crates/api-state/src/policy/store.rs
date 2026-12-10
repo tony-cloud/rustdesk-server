@@ -272,16 +272,34 @@ impl PolicyStore<'_> {
     ) -> Result<(Transaction<'_, Sqlite>, i64), PolicyError> {
         let base = revision(base)?;
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let admin_active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM api_session s JOIN user u ON u.guid = s.user
-             WHERE s.token_hash = ? AND u.guid = ? AND u.status = 1 AND u.role = 1
-               AND s.created_at > datetime('now', printf('-%d days', ?)))",
-        )
-        .bind(Database::token_hash(&admin.access_token))
-        .bind(&admin.user_id)
-        .bind(Database::SESSION_LIFETIME_DAYS)
-        .fetch_one(&mut *tx)
-        .await?;
+        let admin_active: bool = if let Some(ref key_id) = admin.api_key_id {
+            if !admin.has_scope("policy:write") {
+                false
+            } else {
+                sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM api_key k JOIN user u ON u.guid = k.user_guid
+                     WHERE k.id = ? AND u.guid = ? AND u.status = 1 AND u.role IN (1, 2)
+                       AND k.team_guid = u.team
+                       AND k.revoked_at IS NULL
+                       AND (k.expires_at IS NULL OR k.expires_at > unixepoch()))",
+                )
+                .bind(key_id)
+                .bind(&admin.user_id)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+        } else {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM api_session s JOIN user u ON u.guid = s.user
+                 WHERE s.token_hash = ? AND u.guid = ? AND u.status = 1 AND u.role IN (1, 2)
+                   AND s.created_at > datetime('now', printf('-%d days', ?)))",
+            )
+            .bind(Database::token_hash(&admin.access_token))
+            .bind(&admin.user_id)
+            .bind(Database::SESSION_LIFETIME_DAYS)
+            .fetch_one(&mut *tx)
+            .await?
+        };
         if !admin_active {
             return Err(PolicyError::Forbidden);
         }

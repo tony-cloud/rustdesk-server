@@ -214,13 +214,34 @@ impl ApiState {
     }
 
     pub async fn find_session(&self, access_token: &Token) -> Option<AuthenticatedUserInfo> {
-        let (user_id, username, admin) = self.db.find_session_user(access_token).await?;
+        let (user_id, username, role_raw, team_id, group_id) =
+            self.db.find_session_user(access_token).await?;
+        let role = utils::UserRole::from_i64(role_raw)?;
         Some(AuthenticatedUserInfo {
             user_id,
             username,
-            admin,
+            admin: role.is_system_admin(),
+            role,
+            team_id,
+            group_id,
             access_token: *access_token,
+            api_key_id: None,
+            scopes: None,
         })
+    }
+
+    pub async fn add_user_scoped(
+        &self,
+        name: String,
+        password: String,
+        email: String,
+        role: i32,
+        group_name: String,
+        team_guid: Vec<u8>,
+    ) -> Result<(), String> {
+        self.db
+            .add_user_scoped(name, password, email, role, group_name, team_guid)
+            .await
     }
 
     pub async fn get_user_address_book(&self, user_id: UserId) -> Option<AddressBook> {
@@ -835,6 +856,8 @@ mod session_tests {
                 email: "a@example.org".into(),
                 is_admin: false,
                 group_name: "Default".into(),
+                role: None,
+                team_guid: None,
             })
             .await;
         state

@@ -33,6 +33,8 @@ async fn account(state: &ApiState, name: &str, is_admin: bool) -> Token {
             email: format!("{name}@example.invalid"),
             is_admin,
             group_name: "Default".into(),
+            role: None,
+            team_guid: None,
         })
         .await
         .unwrap();

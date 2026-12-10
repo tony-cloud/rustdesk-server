@@ -21,6 +21,7 @@ mod policy;
 mod secret_key;
 mod server_update;
 mod switch_grant;
+mod tenant_api;
 
 use std::collections::HashMap;
 use std::env;
@@ -91,6 +92,7 @@ use utils::{
 
 type AuthenticatedUser = state::AuthenticatedUser<BearerAuthToken>;
 type AuthenticatedAdmin = state::AuthenticatedAdmin<BearerAuthToken>;
+type AuthenticatedTenantAdmin = state::AuthenticatedTenantAdmin<BearerAuthToken>;
 
 use rocket_okapi::{openapi, openapi_get_routes, rapidoc::*, settings::UrlObject};
 use uuid::Uuid;
@@ -293,6 +295,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
         .manage(state);
     let rocket = policy::mount(rocket, policy_signer);
     let rocket = server_update::mount(rocket, server_update::configure());
+    let rocket = tenant_api::mount(rocket);
 
     #[cfg(feature = "ui")]
     {
@@ -1140,31 +1143,50 @@ async fn sysinfo(state: &State<ApiState>, request: Json<utils::SystemInfo>) -> S
 )]
 async fn users(
     state: &State<ApiState>,
-    _user: AuthenticatedAdmin,
+    user: AuthenticatedTenantAdmin,
     current: u32,
     #[allow(non_snake_case)] pageSize: u32,
     email: Option<&str>,
     name: Option<&str>,
-) -> Result<Json<UserList>, status::NotFound<()>> {
+) -> Result<Json<UserList>, status::Custom<()>> {
     log::debug!("users");
+    if !user.info.has_scope("users:read") {
+        return Err(status::Custom(Status::Forbidden, ()));
+    }
     state.check_maintenance().await;
 
-    let email = if email.is_some() && email.unwrap().is_empty() {
-        None
+    let email_filter = email.filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let name_filter = name.filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let filtered: Vec<_> = state
+        .get_scoped_users(&user.info)
+        .await
+        .into_iter()
+        .filter(|u| {
+            let name_ok = name_filter
+                .as_deref()
+                .map(|f| u.name.to_ascii_lowercase().contains(f))
+                .unwrap_or(true);
+            let email_ok = email_filter
+                .as_deref()
+                .map(|f| u.email.to_ascii_lowercase().contains(f))
+                .unwrap_or(true);
+            name_ok && email_ok
+        })
+        .collect();
+    let total = filtered.len() as u32;
+    let page_size = if pageSize < 1 {
+        filtered.len().max(1)
     } else {
-        email
+        pageSize as usize
     };
-    let res = state.get_all_users(name, email, current, pageSize).await;
-    if res.is_none() {
-        return Err(status::NotFound::<()>(()));
-    }
-    let response = UserList {
-        msg: "success".to_string(),
-        total: res.len() as u32,
-        data: res.unwrap(),
-    };
+    let first = (current.max(1) as usize - 1).saturating_mul(page_size);
+    let data: Vec<_> = filtered.into_iter().skip(first).take(page_size).collect();
 
-    Ok(Json(response))
+    Ok(Json(UserList {
+        msg: "success".to_string(),
+        total,
+        data,
+    }))
 }
 
 /// # Get the List of Groups
@@ -1194,27 +1216,28 @@ async fn users(
 #[get("/api/groups?<current>&<pageSize>", format = "application/json")]
 async fn groups(
     state: &State<ApiState>,
-    _user: AuthenticatedAdmin,
+    user: AuthenticatedTenantAdmin,
     #[allow(unused_variables)] current: u32,
     #[allow(non_snake_case, unused_variables)] pageSize: u32,
-) -> Result<Json<GroupsResponse>, status::NotFound<()>> {
+) -> Result<Json<GroupsResponse>, status::Custom<()>> {
     log::debug!("groups");
-    state.check_maintenance().await;
-    let offset = if current < 1 { 0 } else { current - 1 };
-    let page_size = if pageSize < 1 {
-        u32::max_value()
-    } else {
-        pageSize
-    };
-    let groups = state.get_groups(offset, page_size).await;
-    if groups.is_none() {
-        return Err(status::NotFound::<()>(()));
+    if !user.info.has_scope("groups:read") {
+        return Err(status::Custom(Status::Forbidden, ()));
     }
-    let groups = groups.unwrap();
+    state.check_maintenance().await;
+    let all_groups = state.get_scoped_groups(&user.info).await;
+    let total = all_groups.len() as u32;
+    let page_size = if pageSize < 1 {
+        all_groups.len().max(1)
+    } else {
+        pageSize as usize
+    };
+    let offset = (current.max(1) as usize - 1).saturating_mul(page_size);
+    let data: Vec<_> = all_groups.into_iter().skip(offset).take(page_size).collect();
     let response = GroupsResponse {
         msg: "success".to_string(),
-        total: groups.len() as u32,
-        data: groups,
+        total,
+        data,
     };
 
     Ok(Json(response))
@@ -1400,18 +1423,17 @@ async fn group_delete(
 async fn peers(
     state: &State<ApiState>,
     user: AuthenticatedUser,
-) -> Result<Json<PeersResponse>, status::NotFound<()>> {
+) -> Result<Json<PeersResponse>, status::Custom<()>> {
     log::debug!("peers");
-    state.check_maintenance().await;
-    let peers = state.get_visible_peers(&user.info).await;
-
-    if peers.is_none() {
-        return Err(status::NotFound::<()>(()));
+    if !user.info.has_scope("peers:read") {
+        return Err(status::Custom(Status::Forbidden, ()));
     }
+    state.check_maintenance().await;
+    let data = state.get_scoped_peers(&user.info).await;
     Ok(Json(PeersResponse {
         msg: "success".to_string(),
-        total: peers.len() as u32,
-        data: peers.unwrap(),
+        total: data.len() as u32,
+        data,
     }))
 }
 
@@ -2551,10 +2573,13 @@ async fn strategies(
 #[post("/api/user", format = "application/json", data = "<request>")]
 async fn user_add(
     state: &State<ApiState>,
-    _user: AuthenticatedAdmin,
+    actor: AuthenticatedTenantAdmin,
     request: Json<AddUserRequest>,
-) -> Result<Json<UsersResponse>, status::Unauthorized<()>> {
+) -> Result<Json<UsersResponse>, status::Custom<()>> {
     log::debug!("create_user");
+    if !actor.info.has_scope("users:write") {
+        return Err(status::Custom(Status::Forbidden, ()));
+    }
     state.check_maintenance().await;
 
     let user_parameters = request.0;
@@ -2565,44 +2590,83 @@ async fn user_add(
             data: "[{}]".to_string(),
         }));
     }
-    let res = state.add_user(user_parameters).await;
-    if res.is_none() {
-        return Err(status::Unauthorized::<()>(()));
+
+    let requested_role = match user_parameters.role {
+        Some(r) => utils::UserRole::from_i64(r as i64)
+            .ok_or(status::Custom(Status::BadRequest, ()))?,
+        None => {
+            if user_parameters.is_admin {
+                utils::UserRole::SystemAdmin
+            } else {
+                utils::UserRole::Member
+            }
+        }
+    };
+    // Tenant admins may only create Member (0) or External (3) users inside their own tenant.
+    if actor.info.is_tenant_admin()
+        && !matches!(requested_role, utils::UserRole::Member | utils::UserRole::External)
+    {
+        return Err(status::Custom(Status::Forbidden, ()));
     }
-    let response = UsersResponse {
+    let target_team = if actor.info.is_system_admin() {
+        match user_parameters
+            .team_guid
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(guid_str) => {
+                uuid_into_guid(guid_str).ok_or(status::Custom(Status::BadRequest, ()))?
+            }
+            None => state::DEFAULT_TEAM_GUID_BYTES.to_vec(),
+        }
+    } else {
+        actor.info.team_id.clone()
+    };
+
+    if let Err(err) = state
+        .add_user_scoped(
+            user_parameters.name,
+            user_parameters.password,
+            user_parameters.email,
+            requested_role.as_i32(),
+            user_parameters.group_name,
+            target_team,
+        )
+        .await
+    {
+        log::warn!("user_add failed: {err}");
+        return Err(status::Custom(Status::BadRequest, ()));
+    }
+    Ok(Json(UsersResponse {
         msg: "success".to_string(),
         total: 1,
         data: "[{}]".to_string(),
-    };
-
-    Ok(Json(response))
+    }))
 }
 
-/// # Delete user
-///
-/// This function is an API endpoint that deletes a user.
-///
-/// ## Parameters
-///
-/// - `request`: A JSON object containing the list of users to delete.
-///
-/// ## Returns
-///
-/// If successful, this function returns a `Json<UsersResponse>` object containing the number of users deleted.
 #[openapi(tag = "user")]
 #[delete("/api/user", format = "application/json", data = "<request>")]
 async fn user_delete(
     state: &State<ApiState>,
-    _user: AuthenticatedAdmin,
+    actor: AuthenticatedTenantAdmin,
     request: Json<DeleteUserRequest>,
-) -> Result<Json<UsersResponse>, status::Unauthorized<()>> {
-    log::debug!("create_user");
+) -> Result<Json<UsersResponse>, status::Custom<()>> {
+    log::debug!("delete_user");
+    if !actor.info.has_scope("users:write") {
+        return Err(status::Custom(Status::Forbidden, ()));
+    }
     state.check_maintenance().await;
 
     let delete_users = request.0;
 
     let mut count = 0;
     for uuid in delete_users.rows {
+        let Some(target_guid) = uuid_into_guid(&uuid) else {
+            continue;
+        };
+        if !state.can_admin_manage_user(&actor.info, &target_guid).await {
+            continue;
+        }
         let res = state.user_delete(uuid.as_str()).await;
         if res.is_some() {
             count += 1;
@@ -2617,31 +2681,29 @@ async fn user_delete(
     Ok(Json(response))
 }
 
-/// # Enable users
-///
-/// This function is an API endpoint that enables or disables users.
-///
-/// ## Parameters
-///
-/// - `request`: A JSON object containing the list of users to enable or disable.
-///
-/// ## Returns
-///
-/// If successful, this function returns a `Json<UsersResponse>` object containing the updated user information.
 #[openapi(tag = "user")]
 #[post("/api/enable-users", format = "application/json", data = "<request>")]
 async fn user_enable(
     state: &State<ApiState>,
-    _user: AuthenticatedAdmin,
+    actor: AuthenticatedTenantAdmin,
     request: Json<EnableUserRequest>,
-) -> Result<Json<UsersResponse>, status::Unauthorized<()>> {
-    log::debug!("create_user");
+) -> Result<Json<UsersResponse>, status::Custom<()>> {
+    log::debug!("enable_users");
+    if !actor.info.has_scope("users:write") {
+        return Err(status::Custom(Status::Forbidden, ()));
+    }
     state.check_maintenance().await;
 
     let enable_users = request.0;
 
     let mut count = 0;
     for uuid in enable_users.rows {
+        let Some(target_guid) = uuid_into_guid(&uuid) else {
+            continue;
+        };
+        if !state.can_admin_manage_user(&actor.info, &target_guid).await {
+            continue;
+        }
         let res = state
             .user_change_status(uuid.as_str(), enable_users.disable)
             .await;
@@ -2658,18 +2720,6 @@ async fn user_enable(
     Ok(Json(response))
 }
 
-/// # Update user
-///
-/// This function is an API endpoint that updates a user.<br>
-/// Normal user can only update themselves, admin can update any user.<br>
-///
-/// ## Parameters
-///
-/// - `request`: A JSON object containing the updated user information.
-///
-/// ## Returns
-///
-/// If successful, this function returns a `Json<UsersResponse>` object containing the updated user information.
 #[openapi(tag = "user")]
 #[put("/api/user", format = "application/json", data = "<request>")]
 async fn user_update(
@@ -2678,18 +2728,33 @@ async fn user_update(
     request: Json<UpdateUserRequest>,
 ) -> Result<Json<UsersResponse>, status::Custom<()>> {
     state.check_maintenance().await;
+    if !user.info.has_scope("users:write") {
+        return Err(status::Custom(Status::Forbidden, ()));
+    }
     let mut update = request.0;
     let guid = if update.uuid.is_empty() {
         user.info.user_id.clone()
     } else {
         uuid_into_guid(&update.uuid).ok_or(status::Custom(Status::BadRequest, ()))?
     };
-    let is_admin = state
-        .is_current_user_admin(&user.info)
-        .await
-        .ok_or(status::Custom(Status::Unauthorized, ()))?;
 
-    if !is_admin {
+    if user.info.is_system_admin() {
+        // System admin can update any user, role, or tenant.
+    } else if user.info.is_tenant_admin() {
+        if !state.can_admin_manage_user(&user.info, &guid).await {
+            return Err(status::Custom(Status::Forbidden, ()));
+        }
+        // Tenant admin cannot change tenant or assign System Admin / Tenant Admin roles.
+        update.team_guid = None;
+        if update.is_admin == Some(true) {
+            return Err(status::Custom(Status::Forbidden, ()));
+        }
+        if let Some(r) = update.role {
+            if !matches!(r, 0 | 3) {
+                return Err(status::Custom(Status::Forbidden, ()));
+            }
+        }
+    } else {
         if guid != user.info.user_id {
             return Err(status::Custom(Status::Unauthorized, ()));
         }
@@ -2697,6 +2762,8 @@ async fn user_update(
             return Err(status::Custom(Status::Forbidden, ()));
         }
         update.is_admin = None;
+        update.role = None;
+        update.team_guid = None;
         update.status = None;
         update.group_name = None;
     }
@@ -2774,43 +2841,29 @@ async fn users_client(
     #[allow(non_snake_case, unused_variables)] pageSize: u32,
     #[allow(unused_variables)] accessible: Option<bool>,
     #[allow(unused_variables)] status: Option<u32>,
-) -> Result<Json<UserList>, status::NotFound<()>> {
+) -> Result<Json<UserList>, status::Custom<()>> {
     log::debug!("users");
+    if !user.info.has_scope("users:read") {
+        return Err(status::Custom(Status::Forbidden, ()));
+    }
     state.check_maintenance().await;
 
-    // a user only sees the users of its own group and of the groups its group may connect to
-    let res = match state.accessible_group_names(&user.info).await {
-        None => state.get_all_users(None, None, current, pageSize).await,
-        Some(names) => {
-            let all = state.get_all_users(None, None, 1, u32::MAX / 2).await;
-            let page_size = pageSize.max(1) as usize;
-            let first = (current.max(1) as usize - 1).saturating_mul(page_size);
-            all.map(|users| {
-                users
-                    .into_iter()
-                    .filter(|u| names.contains(&u.group_name))
-                    .skip(first)
-                    .take(page_size)
-                    .collect()
-            })
-        }
+    let all = state.get_scoped_users(&user.info).await;
+    let total = all.len() as u32;
+    let page_size = if pageSize < 1 {
+        all.len().max(1)
+    } else {
+        pageSize as usize
     };
-    if res.is_none() {
-        return Err(status::NotFound::<()>(()));
-    }
-    let response = UserList {
+    let first = (current.max(1) as usize - 1).saturating_mul(page_size);
+    let data: Vec<_> = all.into_iter().skip(first).take(page_size).collect();
+    Ok(Json(UserList {
         msg: "success".to_string(),
-        total: res.len() as u32,
-        data: res.unwrap(),
-    };
-
-    Ok(Json(response))
+        total,
+        data,
+    }))
 }
 
-/// # Device groups accessible to the user
-///
-/// The clients (1.4 and later) ask for it to fill the "accessible devices" tab; `total` and `data` are what they
-/// read, in pages of `pageSize` starting at `current` = 1. The groups of this server are returned, by name.
 #[openapi(tag = "group")]
 #[get(
     "/api/device-group/accessible?<current>&<pageSize>",
@@ -2823,11 +2876,7 @@ async fn device_group_accessible(
     #[allow(non_snake_case)] pageSize: Option<u32>,
 ) -> Json<DeviceGroupsResponse> {
     state.check_maintenance().await;
-    let mut groups = state.get_groups(0, 10_000).await.unwrap_or_default();
-    // a user only sees its own group and the ones its group may connect to
-    if let Some(names) = state.accessible_group_names(&user.info).await {
-        groups.retain(|g| names.contains(&g.name));
-    }
+    let groups = state.get_scoped_groups(&user.info).await;
     let total = groups.len() as u32;
     let page_size = pageSize.unwrap_or(100).max(1) as usize;
     let first = (current.unwrap_or(1).max(1) as usize - 1).saturating_mul(page_size);

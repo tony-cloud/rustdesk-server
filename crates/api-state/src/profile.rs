@@ -126,18 +126,32 @@ impl ApiState {
     /// The profile of a user, `None` if the user does not exist.
     pub async fn user_profile(&self, user_id: &UserId) -> Option<UserProfile> {
         let mut conn = self.db.pool.acquire().await.ok()?;
-        let row =
-            sqlx::query(r#"SELECT name, email, role, avatar, language FROM "user" WHERE guid = ?"#)
-                .bind(user_id)
-                .fetch_optional(&mut *conn)
-                .await
-                .ok()??;
+        let row = sqlx::query(
+            r#"SELECT u.name, u.email, u.role, u.avatar, u.language,
+                      u.team, t.name AS team_name, g.name AS group_name
+               FROM "user" u
+               JOIN team t ON t.guid = u.team
+               JOIN grp g ON g.guid = u.grp
+               WHERE u.guid = ?"#,
+        )
+        .bind(user_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .ok()??;
+        let role_raw: i64 = row.get("role");
+        let role = utils::UserRole::from_i64(role_raw).unwrap_or(utils::UserRole::Member);
+        let team_bytes: Vec<u8> = row.get("team");
         Some(UserProfile {
             name: row.get("name"),
             email: row.get::<Option<String>, _>("email").unwrap_or_default(),
-            admin: row.get::<i64, _>("role") != 0,
+            admin: role.is_system_admin(),
             avatar: row.get("avatar"),
             language: row.get("language"),
+            role: role.as_i32(),
+            team_guid: utils::guid_into_uuid(team_bytes).unwrap_or_default(),
+            team_name: row.get("team_name"),
+            group_name: row.get("group_name"),
+            capabilities: crate::tenant::capabilities_for_role(role),
         })
     }
 
@@ -320,6 +334,8 @@ mod tests {
                 email: "a@example.org".into(),
                 is_admin: false,
                 group_name: "Default".into(),
+                role: None,
+                team_guid: None,
             })
             .await;
         let id: UserId = sqlx::query_scalar(r#"SELECT guid FROM "user" WHERE name = 'alice'"#)
