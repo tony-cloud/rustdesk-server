@@ -626,7 +626,7 @@ impl ApiState {
             )
             .fetch_all(&self.db.pool)
             .await
-        } else {
+        } else if principal.is_tenant_admin() {
             sqlx::query(
                 "SELECT g.guid, g.name, t.name AS team_name, g.created_at, g.note, g.info
                  FROM grp g JOIN team t ON t.guid = g.team
@@ -634,6 +634,20 @@ impl ApiState {
                  ORDER BY g.name COLLATE NOCASE",
             )
             .bind(&principal.team_id)
+            .fetch_all(&self.db.pool)
+            .await
+        } else {
+            // Regular members only see their own group and groups reachable via grp_access in their tenant.
+            sqlx::query(
+                "SELECT g.guid, g.name, t.name AS team_name, g.created_at, g.note, g.info
+                 FROM grp g JOIN team t ON t.guid = g.team
+                 WHERE g.team = ?
+                   AND (g.guid = ? OR g.guid IN (SELECT dst FROM grp_access WHERE src = ?))
+                 ORDER BY g.name COLLATE NOCASE",
+            )
+            .bind(&principal.team_id)
+            .bind(&principal.group_id)
+            .bind(&principal.group_id)
             .fetch_all(&self.db.pool)
             .await
         }

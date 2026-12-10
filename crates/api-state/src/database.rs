@@ -2133,9 +2133,11 @@ impl Database {
             .await
             .ok()?,
             2 => sqlx::query(
-                "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
-                     FROM ab WHERE ab.personal = 0 AND ab.team_guid = ?
-                     ORDER BY ab.name COLLATE NOCASE",
+                r#"SELECT ab.guid, ab.name, ab.owner, 3 AS rule
+                     FROM ab
+                     WHERE ab.personal = 0
+                       AND COALESCE(ab.team_guid, (SELECT team FROM "user" WHERE guid = ab.owner)) = ?
+                     ORDER BY ab.name COLLATE NOCASE"#,
             )
             .bind(&team)
             .fetch_all(&mut *conn)
@@ -2147,7 +2149,9 @@ impl Database {
                     r#"SELECT ab.guid, ab.name, ab.owner, MAX(r.rule) AS rule
                        FROM ab
                        JOIN ab_rule r ON r.ab = ab.guid
-                       WHERE ab.personal = 0 AND ab.team_guid = ? AND r."user" = ?
+                       WHERE ab.personal = 0
+                         AND COALESCE(ab.team_guid, (SELECT team FROM "user" WHERE guid = ab.owner)) = ?
+                         AND r."user" = ?
                        GROUP BY ab.guid, ab.name, ab.owner
                        ORDER BY ab.name COLLATE NOCASE"#,
                 )
@@ -2161,7 +2165,8 @@ impl Database {
                 r#"SELECT ab.guid, ab.name, ab.owner, MAX(r.rule) AS rule
                        FROM ab
                        JOIN ab_rule r ON r.ab = ab.guid
-                       WHERE ab.personal = 0 AND ab.team_guid = ?
+                       WHERE ab.personal = 0
+                         AND COALESCE(ab.team_guid, (SELECT team FROM "user" WHERE guid = ab.owner)) = ?
                          AND (r."user" = ? OR r.grp = ?)
                        GROUP BY ab.guid, ab.name, ab.owner
                        ORDER BY ab.name COLLATE NOCASE"#,
@@ -2557,7 +2562,6 @@ impl Database {
     ///
     /// Option<String> - address book uuid
     pub async fn add_shared_address_book(&self, name: &str, owner: &str) -> Option<String> {
-        let mut conn = self.pool.acquire().await.unwrap();
         let ab_guid = Uuid::new_v4().as_bytes().to_vec();
         let rule_guid = Uuid::new_v4().as_bytes().to_vec();
         let owner_guid = Uuid::parse_str(owner);
@@ -2567,25 +2571,36 @@ impl Database {
         }
         let owner_guid = owner_guid.unwrap().as_bytes().to_vec();
 
-        let res = sqlx::query!(
-            r#"
-            BEGIN;
-            INSERT OR IGNORE INTO ab(guid, name, owner, personal, info)
-                VALUES (?, ?, ?, 0, '{}');
-            INSERT OR IGNORE INTO ab_rule(guid,ab,user,grp,rule) VALUES(?,?,?,NULL,3);
-            COMMIT;
-        "#,
-            ab_guid,
-            name,
-            owner_guid,
-            rule_guid,
-            ab_guid,
-            owner_guid
+        let mut tx = self.pool.begin().await.ok()?;
+        let res = sqlx::query(
+            r#"INSERT OR IGNORE INTO ab(guid, name, owner, personal, info, team_guid)
+               VALUES (?, ?, ?, 0, '{}', (SELECT team FROM "user" WHERE guid = ?))"#,
         )
-        .execute(&mut *conn)
+        .bind(&ab_guid)
+        .bind(name)
+        .bind(&owner_guid)
+        .bind(&owner_guid)
+        .execute(&mut *tx)
         .await;
-        if res.is_err() {
-            log::error!("add_shared_address_book error: {:?}", res);
+        if let Err(err) = res {
+            log::error!("add_shared_address_book error: {:?}", err);
+            return None;
+        }
+        let res = sqlx::query(
+            r#"INSERT OR IGNORE INTO ab_rule(guid, ab, "user", grp, rule)
+               VALUES (?, ?, ?, NULL, 3)"#,
+        )
+        .bind(&rule_guid)
+        .bind(&ab_guid)
+        .bind(&owner_guid)
+        .execute(&mut *tx)
+        .await;
+        if let Err(err) = res {
+            log::error!("add_shared_address_book rule error: {:?}", err);
+            return None;
+        }
+        if let Err(err) = tx.commit().await {
+            log::error!("add_shared_address_book commit error: {:?}", err);
             return None;
         }
 
