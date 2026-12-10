@@ -1,30 +1,44 @@
 <!--
 =========================================================
-* © 2024-2026 Ronan LE MEILLAT for SCTG Development
+* Clean, consistent connect buttons for Native TcDesk client and self-hosted Web Client.
 =========================================================
-The "connect to this device" buttons, shared by the dashboard, the devices and the connections pages so that
-they all behave the same way:
-- the native button opens the installed TcDesk client via its tcdesk:// link;
-- the globe opens the web client, and is only shown when the server has a valid WEB_CLIENT_URL.
-Icons only, with a tooltip and an accessible name: the buttons sit in table cells where a text would be too long.
 -->
 <template>
-  <span class="inline-flex items-center gap-1.5 align-middle m-0.5">
-    <a :href="nativeClientUrl(deviceId)" :title="nativeTitle" :aria-label="nativeTitle" data-test="connect-native"
-      class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-300 bg-white hover:bg-gray-50">
-      <img :src="tcDeskLogo" alt="" class="h-5 w-5" />
-    </a>
-    <button v-if="webClientAvailable()" type="button" :title="webTitle" :aria-label="webTitle" data-test="connect-web"
+  <span class="inline-flex items-center gap-1.5 align-middle">
+    <button
+      v-if="webClientAvailable()"
+      type="button"
+      :title="webTitle"
+      :aria-label="webTitle"
+      data-test="connect-web"
       @click="openWebClient(deviceId)"
-      class="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-500">
-      <!-- a globe: circle, meridian ellipse and equator -->
-      <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.8"
-        stroke-linecap="round" aria-hidden="true">
+      class="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs hover:bg-indigo-500 transition-colors"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        class="h-4 w-4 shrink-0"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
         <circle cx="12" cy="12" r="9" />
         <ellipse cx="12" cy="12" rx="4" ry="9" />
         <path d="M3 12h18" />
       </svg>
+      <span v-if="showLabels">{{ t('devices.webConnect') }}</span>
     </button>
+    <a
+      :href="nativeClientUrl(deviceId)"
+      :title="nativeTitle"
+      :aria-label="nativeTitle"
+      data-test="connect-native"
+      class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 transition-colors"
+    >
+      <img :src="tcDeskLogo" alt="" class="h-4 w-4 shrink-0" />
+      <span v-if="showLabels">{{ t('devices.nativeConnect') }}</span>
+    </a>
   </span>
 </template>
 
@@ -34,12 +48,14 @@ import { t } from '@/i18n'
 import { tcDeskLogo } from '@/utilities/viteHelper'
 import { nativeClientUrl, openWebClient, webClientAvailable } from '@/utilities/webclient'
 
-const props = defineProps<{
-  /** The device to connect to. */
-  deviceId: string
-  /** The name shown in the tooltips; the id is used when the device has no name. */
-  deviceName?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    deviceId: string
+    deviceName?: string
+    showLabels?: boolean
+  }>(),
+  { showLabels: false },
+)
 
 const label = computed(() => props.deviceName || props.deviceId)
 const nativeTitle = computed(() => t('connect.nativeTitle', { device: label.value }))

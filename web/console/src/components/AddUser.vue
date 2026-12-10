@@ -1,131 +1,165 @@
 <!--
 =========================================================
-* © 2024 Ronan LE MEILLAT for SCTG Development
+* Add User modal with 4-tier role & tenant selection.
 =========================================================
-This website use:
-- Vite, Vue3, FontAwesome 6, TailwindCss 3
-- And many others
 -->
 <template>
-    <Modal @modalOk="addUser()" @modalCancel="closeModal()" :okLabel="t('common.add')" :title="t('admin.users.add')">
+  <Modal @modalOk="addUser()" @modalCancel="closeModal()" :okLabel="t('common.add')" :title="t('admin.users.add')">
+    <div class="space-y-3.5">
+      <div>
+        <label for="add-name" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.username') }}</label>
+        <input v-model="name" id="add-name" type="text" required
+          class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
+      </div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-            <label for="name" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.username') }}</label>
-            <div class="mt-2">
-                <input v-model="name" id="name" name="name" type="text" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
+          <label for="add-password" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.password') }}</label>
+          <input v-model="password" id="add-password" type="password" required
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
         <div>
-            <label for="password" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.password') }}</label>
-            <div class="mt-2">
-                <input v-model="password" id="passwors" name="password" type="password" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
+          <label for="add-confirm" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.confirm') }}</label>
+          <input v-model="confirm_password" id="add-confirm" type="password" required
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
+        </div>
+      </div>
+      <div>
+        <label for="add-email" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.email') }}</label>
+        <input v-model="email" id="add-email" type="email"
+          class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
+      </div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label for="add-role" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.role') }}</label>
+          <select v-model.number="role" id="add-role"
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500">
+            <option :value="0">{{ t('roles.member') }}</option>
+            <option :value="3">{{ t('roles.external') }}</option>
+            <option v-if="profileStore.isSystemAdmin" :value="2">{{ t('roles.tenantAdmin') }}</option>
+            <option v-if="profileStore.isSystemAdmin" :value="1">{{ t('roles.systemAdmin') }}</option>
+          </select>
         </div>
         <div>
-            <label for="confirm-password" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.confirm') }}</label>
-            <div class="mt-2">
-                <input v-model="confirm_password" id="confirm_password" name="confirm_password" type="password" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
+          <label for="add-grp" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.group') }}</label>
+          <select v-model="grp" id="add-grp"
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500">
+            <option v-for="group in availableGroups" :key="group.guid" :value="group.name">
+              {{ group.name }}
+            </option>
+          </select>
         </div>
-        <div>
-            <label for="email" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.email') }}</label>
-            <div class="mt-2">
-                <input v-model="email" id="email" name="email" type="text" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
-        </div>
-        <div>
-            <label for="is_admin" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.administrator') }}</label>
-            <div class="mt-2">
-                <input v-model="is_admin" id="is_admin" name="is_admon" type="checkbox" required
-                    class="block rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
-        </div>
-        <div>
-            <label for="grp" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.group') }}</label>
-            <div class="mt-2">
-                <select v-model="grp" id="grp" name="grp" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6">
-                    <option v-for="group in groups" :key="group.guid" :value="group.name">
-                        {{ group.name }}
-                    </option>
-                </select>
-            </div>
-        </div>
-    </Modal>
+      </div>
+      <div v-if="profileStore.isSystemAdmin && tenants.length > 0">
+        <label for="add-tenant" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.tenant') }}</label>
+        <select v-model="teamGuid" id="add-tenant"
+          class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500">
+          <option v-for="ten in tenants" :key="ten.guid" :value="ten.guid">
+            {{ ten.name }}
+          </option>
+        </select>
+      </div>
+    </div>
+  </Modal>
 </template>
-<script setup lang="ts">
-import { t } from '@/i18n';
-import Modal from '@/components/Modal.vue';
-import { onMounted } from 'vue';
-import { ref } from 'vue';
-import { AddUserRequest, UserApi, GroupApi, Group } from '@/api';
-import { useUserStore } from '@/stores/sctgDeskStore';
 
-const userStore = useUserStore();
-const name = ref("");
-const password = ref("");
-const confirm_password = ref("");
-const email = ref("");
-const is_admin = ref(false);
-const grp = ref("");
-const groups = ref([] as Group[]);
-const groupApi = new GroupApi(userStore.api_configuration);
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { t } from '@/i18n'
+import Modal from '@/components/Modal.vue'
+import { Group } from '@/api'
+import { apiRequest } from '@/utilities/http'
+import { ROLE_SYSTEM_ADMIN, useProfileStore } from '@/stores/profileStore'
+
+interface TenantOpt {
+  guid: string
+  name: string
+  is_default: boolean
+}
+
+const profileStore = useProfileStore()
+const name = ref('')
+const password = ref('')
+const confirm_password = ref('')
+const email = ref('')
+const role = ref(0)
+const grp = ref('Default')
+const teamGuid = ref(profileStore.teamGuid)
+const groups = ref<Group[]>([])
+const tenants = ref<TenantOpt[]>([])
 
 const emit = defineEmits(['add_user_close', 'user_added'])
 
-onMounted(() => {
-    groupApi.groups(1, 4294967295).then((response) => {
-        groups.value = response.data.data;
-        grp.value = groups.value[0].name;
-    });
-});
+const availableGroups = computed(() => {
+  if (!profileStore.isSystemAdmin || !teamGuid.value) return groups.value
+  const ten = tenants.value.find((x) => x.guid === teamGuid.value)
+  if (!ten) return groups.value
+  const matched = groups.value.filter((g) => g.team === ten.name)
+  return matched.length > 0 ? matched : groups.value
+})
 
-/**
- * Adds a new user to the system.
- *
- * @return {void} This function does not return anything. It displays an alert if the user does not fill in all fields,
- * or if the password and confirm password do not match. If the user is successfully added, it logs a message to the console
- * and closes the modal. Otherwise, it displays an alert indicating that the user failed to be added.
- */
-function addUser(): void {
-    if (name.value == "" || password.value == "" || confirm_password.value == "" || email.value == "") {
-        alert(t('admin.users.fillAll'));
-        return;
+watch(availableGroups, (list) => {
+  if (list.length > 0 && !list.some((g) => g.name === grp.value)) {
+    grp.value = list[0].name
+  }
+})
+
+onMounted(async () => {
+  try {
+    const gRes = await apiRequest<{ data: Group[] }>('get', '/api/groups?current=1&pageSize=1000')
+    groups.value = gRes.data.data ?? []
+    if (groups.value.length > 0) {
+      grp.value = groups.value[0].name
     }
-    if (password.value != confirm_password.value) {
-        alert(t('admin.users.mismatch'));
-        return;
+  } catch {
+    groups.value = []
+  }
+  if (profileStore.isSystemAdmin) {
+    try {
+      const tRes = await apiRequest<{ data: TenantOpt[] }>('get', '/api/admin/tenants')
+      tenants.value = tRes.data.data ?? []
+      if (!teamGuid.value && tenants.value.length > 0) {
+        teamGuid.value = tenants.value[0].guid
+      }
+    } catch {
+      tenants.value = []
     }
-    // Add user
-    const user_request: AddUserRequest = {
-        "name": name.value,
-        "password": password.value,
-        "confirm-password": confirm_password.value,
-        "email": email.value,
-        "is_admin": is_admin.value,
-        "group_name": grp.value
+  }
+})
+
+async function addUser(): Promise<void> {
+  if (!name.value.trim() || !password.value || !confirm_password.value) {
+    alert(t('admin.users.fillAll'))
+    return
+  }
+  if (password.value !== confirm_password.value) {
+    alert(t('admin.users.mismatch'))
+    return
+  }
+  try {
+    const res = await apiRequest<{ msg: string }>('post', '/api/user', {
+      data: {
+        name: name.value.trim(),
+        password: password.value,
+        'confirm-password': confirm_password.value,
+        email: email.value.trim(),
+        is_admin: role.value === ROLE_SYSTEM_ADMIN,
+        role: role.value,
+        group_name: grp.value || 'Default',
+        team_guid: profileStore.isSystemAdmin ? teamGuid.value || undefined : undefined,
+      },
+    })
+    if (res.status === 200 && res.data.msg === 'success') {
+      emit('user_added')
+      closeModal()
+    } else {
+      alert(t('admin.users.addFailed'))
     }
-    const userApi = new UserApi(userStore.api_configuration);
-    userApi.userAdd(user_request).then((response) => {
-        if (response.status == 200 && response.data.msg == "success") {
-            console.log("User added successfully");
-            closeModal();
-        }
-        else {
-            alert(t('admin.users.addFailed'));
-        }
-    });
+  } catch {
+    alert(t('admin.users.addFailed'))
+  }
 }
 
-/**
- * Closes the modal by emitting the 'add_user_close' event.
- *
- * @return {void} This function does not return anything.
- */
 function closeModal(): void {
-    emit('add_user_close')
+  emit('add_user_close')
 }
 </script>

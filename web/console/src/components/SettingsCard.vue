@@ -7,7 +7,7 @@ The server refuses these endpoints to non-administrators; the check here only av
 cannot work.
 -->
 <template>
-  <section class="rounded-3xl bg-white p-6 text-slate-600 shadow-xl">
+  <section class="rounded-xl border border-slate-200/80 bg-white p-6 text-slate-600 shadow-2xs">
     <p v-if="!isAdmin" class="text-sm text-gray-600">{{ t('settings.adminOnly') }}</p>
     <template v-else>
       <div class="mb-6 border-b border-gray-200" role="tablist">

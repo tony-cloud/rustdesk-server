@@ -6,119 +6,126 @@ The history of the connections to the devices, with a note on each (what was don
 Administrators can also purge it (a selection, or everything). A click on a device opens the web client on it.
 -->
 <template>
-  <section class="bg-white dark:bg-dark">
-    <div class="container mx-auto">
-      <form class="mb-4 flex flex-wrap items-end gap-3" @submit.prevent="search()">
+  <section class="space-y-4">
+    <div class="rounded-xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+      <form class="flex flex-wrap items-end gap-3" @submit.prevent="search()">
         <div>
-          <label for="conn-q" class="block text-sm font-medium text-gray-900">{{ t('connections.search') }}</label>
+          <label for="conn-q" class="block text-xs font-medium text-slate-600">{{ t('connections.search') }}</label>
           <input id="conn-q" v-model="q" type="search" :placeholder="t('connections.searchPlaceholder')"
-            class="mt-1 block w-72 rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 sm:text-sm" />
+            class="mt-1 block w-64 rounded-lg border-slate-200 bg-slate-50/70 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:ring-indigo-500" />
         </div>
         <div>
-          <label for="conn-from" class="block text-sm font-medium text-gray-900">{{ t('connections.from') }}</label>
+          <label for="conn-from" class="block text-xs font-medium text-slate-600">{{ t('connections.from') }}</label>
           <input id="conn-from" v-model="from" type="date"
-            class="mt-1 block rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 sm:text-sm" />
+            class="mt-1 block rounded-lg border-slate-200 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
         <div>
-          <label for="conn-to" class="block text-sm font-medium text-gray-900">{{ t('connections.to') }}</label>
+          <label for="conn-to" class="block text-xs font-medium text-slate-600">{{ t('connections.to') }}</label>
           <input id="conn-to" v-model="to" type="date"
-            class="mt-1 block rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 sm:text-sm" />
+            class="mt-1 block rounded-lg border-slate-200 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
         <button type="submit"
-          class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500">{{ t('connections.search') }}</button>
+          class="rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow-2xs hover:bg-indigo-500">{{ t('connections.search') }}</button>
         <button type="button" @click="exportCsv()"
-          class="rounded-md border border-indigo-600 px-4 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50">{{ t('connections.exportCsv') }}</button>
+          class="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">{{ t('connections.exportCsv') }}</button>
         <!-- Purge: administrators only (the server refuses it to anybody else anyway) -->
         <template v-if="isAdmin">
           <button type="button" :disabled="selected.size === 0" @click="askPurge('selected')"
-            class="rounded-md border border-red-600 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40">{{
+            class="rounded-lg border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40">{{
               t('connections.purgeSelected', { count: selected.size }) }}</button>
           <button type="button" :disabled="total === 0" @click="askPurge('all')"
-            class="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40">{{
+            class="rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40">{{
               t('connections.purgeAll') }}</button>
         </template>
       </form>
+    </div>
 
+    <div class="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-2xs">
       <div class="max-w-full overflow-x-auto">
-        <table class="w-full table-auto">
-          <thead class="bg-slate-400">
-            <tr class="text-center">
-              <th v-if="isAdmin" class="py-4 px-3">
+        <table class="w-full whitespace-nowrap text-left text-sm">
+          <thead class="bg-slate-50 text-xs font-medium uppercase tracking-wider text-slate-500">
+            <tr>
+              <th v-if="isAdmin" class="px-4 py-3">
                 <input type="checkbox" :checked="allSelected" @change="toggleAll(($event.target as HTMLInputElement).checked)"
-                  :aria-label="t('connections.selectAll')" />
+                  :aria-label="t('connections.selectAll')" class="rounded border-slate-300 text-indigo-600" />
               </th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.started') }}</th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.duration') }}</th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.device') }}</th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.controlledFrom') }}</th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.user') }}</th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.type') }}</th>
-              <th class="py-4 px-3 text-lg font-medium text-white">{{ t('connections.address') }}</th>
-              <th class="min-w-[260px] py-4 px-3 text-lg font-medium text-white">{{ t('connections.note') }}</th>
+              <th class="px-4 py-3">{{ t('connections.started') }}</th>
+              <th class="px-4 py-3">{{ t('connections.duration') }}</th>
+              <th class="px-4 py-3">{{ t('connections.device') }}</th>
+              <th class="px-4 py-3">{{ t('connections.controlledFrom') }}</th>
+              <th class="px-4 py-3">{{ t('connections.user') }}</th>
+              <th class="px-4 py-3">{{ t('connections.type') }}</th>
+              <th class="px-4 py-3">{{ t('connections.address') }}</th>
+              <th class="min-w-[240px] px-4 py-3">{{ t('connections.note') }}</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody class="divide-y divide-slate-100">
             <tr v-if="records.length === 0">
-              <td :colspan="isAdmin ? 9 : 8" class="py-6 text-center text-gray-500">{{ t('connections.none') }}</td>
+              <td :colspan="isAdmin ? 9 : 8" class="px-5 py-8 text-center text-sm text-slate-400">{{ t('connections.none') }}</td>
             </tr>
-            <tr v-for="(r, i) in records" :key="r.guid" :class="i % 2 ? 'bg-white' : 'bg-[#F3F6FF]'">
-              <td v-if="isAdmin" class="border-b border-[#E8E8E8] py-3 px-2 text-center">
+            <tr v-for="r in records" :key="r.guid" class="hover:bg-slate-50/70 transition-colors">
+              <td v-if="isAdmin" class="px-4 py-3">
                 <input type="checkbox" :checked="selected.has(r.guid)" @change="toggle(r.guid)"
-                  :aria-label="t('connections.select', { id: r.device_id })" />
+                  :aria-label="t('connections.select', { id: r.device_id })" class="rounded border-slate-300 text-indigo-600" />
               </td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">{{ r.started_at }} UTC</td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">{{ duration(r) }}</td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">
-                <!-- the name and the id open the native client; the globe next to them opens the web client -->
+              <td class="px-4 py-3 text-xs tabular-nums text-slate-600">{{ r.started_at }} UTC</td>
+              <td class="px-4 py-3 text-xs tabular-nums text-slate-700">{{ duration(r) }}</td>
+              <td class="px-4 py-3">
                 <div class="inline-flex items-center gap-2">
-                  <a :href="nativeClientUrl(r.device_id)"
-                    :title="t('connect.nativeTitle', { device: r.device_name || r.device_id })"
-                    class="text-indigo-600 hover:underline">{{ r.device_name || '' }}<br /><span>{{ r.device_id }}</span></a>
+                  <div>
+                    <a :href="nativeClientUrl(r.device_id)"
+                      :title="t('connect.nativeTitle', { device: r.device_name || r.device_id })"
+                      class="font-medium text-indigo-600 hover:underline">{{ r.device_name || r.device_id }}</a>
+                    <div class="font-mono text-xs text-slate-400">{{ r.device_id }}</div>
+                  </div>
                   <button v-if="webClientAvailable()" type="button" @click="openWebClient(r.device_id)"
                     :title="t('connect.webTitle', { device: r.device_name || r.device_id })"
                     :aria-label="t('connect.webTitle', { device: r.device_name || r.device_id })"
-                    class="inline-flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-500">
-                    <svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.8"
+                    class="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-500">
+                    <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8"
                       stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></svg>
                   </button>
                 </div>
               </td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">
-                {{ r.controller_name || '' }}<br /><span class="text-gray-500">{{ r.controller_id || '' }}</span>
+              <td class="px-4 py-3">
+                <div class="text-slate-700">{{ r.controller_name || '—' }}</div>
+                <div v-if="r.controller_id" class="font-mono text-xs text-slate-400">{{ r.controller_id }}</div>
               </td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">{{ r.user || '' }}</td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">{{ typeName(r.conn_type) }}</td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-center text-sm">{{ r.ip || '' }}</td>
-              <td class="border-b border-[#E8E8E8] py-3 px-2 text-sm">
-                <textarea v-model="r.note" rows="2" @blur="saveNote(r)" :aria-label="t('connections.noteOf', { id: r.device_id })"
-                  class="block w-full rounded-md border-0 py-1 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 sm:text-sm"></textarea>
-                <span v-if="saved === r.guid" class="text-xs text-green-700">{{ t('connections.saved') }}</span>
+              <td class="px-4 py-3 text-slate-600">{{ r.user || '—' }}</td>
+              <td class="px-4 py-3">
+                <span class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{{ typeName(r.conn_type) }}</span>
+              </td>
+              <td class="px-4 py-3 font-mono text-xs text-slate-500">{{ r.ip || '—' }}</td>
+              <td class="px-4 py-3">
+                <textarea v-model="r.note" rows="1" @blur="saveNote(r)" :aria-label="t('connections.noteOf', { id: r.device_id })"
+                  class="block w-full rounded-lg border-slate-200 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:ring-indigo-500"></textarea>
+                <span v-if="saved === r.guid" class="text-xs text-emerald-700">{{ t('connections.saved') }}</span>
                 <span v-if="failed === r.guid" class="text-xs text-red-700">{{ t('connections.notSaved') }}</span>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+    </div>
 
-      <div class="mt-4 flex items-center justify-between text-sm">
-        <span>{{ t('connections.count', { count: total }) }}</span>
-        <div class="flex items-center gap-3">
-          <button type="button" :disabled="page <= 1" @click="go(page - 1)"
-            class="rounded-md border px-3 py-1 disabled:opacity-40">{{ t('common.previous') }}</button>
-          <span>{{ t('connections.page', { page, pages }) }}</span>
-          <button type="button" :disabled="page >= pages" @click="go(page + 1)"
-            class="rounded-md border px-3 py-1 disabled:opacity-40">{{ t('common.next') }}</button>
-        </div>
+    <div class="flex items-center justify-between text-xs text-slate-500">
+      <span>{{ t('connections.count', { count: total }) }}</span>
+      <div class="flex items-center gap-2">
+        <button type="button" :disabled="page <= 1" @click="go(page - 1)"
+          class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">{{ t('common.previous') }}</button>
+        <span>{{ t('connections.page', { page, pages }) }}</span>
+        <button type="button" :disabled="page >= pages" @click="go(page + 1)"
+          class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40">{{ t('common.next') }}</button>
       </div>
+    </div>
 
-      <!-- Confirmation of a purge: it deletes history for good -->
-      <Modal v-if="purgeMode" :title="t('connections.purgeTitle')" :okLabel="t('common.delete')"
+    <!-- Confirmation of a purge: it deletes history for good -->
+    <Modal v-if="purgeMode" :title="t('connections.purgeTitle')" :okLabel="t('common.delete')"
         @modalOk="purge()" @modalCancel="purgeMode = null">
         <p class="text-sm text-gray-700">{{ purgeMode === 'all' ? t('connections.confirmAll', { total }) :
           t('connections.confirmSelected', { count: selected.size }) }}</p>
       </Modal>
       <p v-if="purgeMessage" role="status" class="mt-3 text-sm" :class="purgeFailed ? 'text-red-700' : 'text-green-700'">{{ purgeMessage }}</p>
-    </div>
   </section>
 </template>
 

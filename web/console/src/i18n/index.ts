@@ -15,6 +15,7 @@ Design notes for maintainers:
 */
 import { ref } from 'vue'
 import enUS from './locales/en-US'
+import zhCN from './locales/zh-CN'
 import frFR from './locales/fr-FR'
 import deDE from './locales/de-DE'
 import esES from './locales/es-ES'
@@ -27,6 +28,7 @@ export type Messages = { [key: string]: string | Messages }
 /** The locales offered by the console, with the name each one is shown with in the selectors. */
 export const LOCALES = [
   { code: 'en-US', label: 'English' },
+  { code: 'zh-CN', label: '简体中文' },
   { code: 'fr-FR', label: 'Français' },
   { code: 'de-DE', label: 'Deutsch' },
   { code: 'es-ES', label: 'Español' },
@@ -38,6 +40,7 @@ export type LocaleCode = (typeof LOCALES)[number]['code']
 
 const MESSAGES: Record<LocaleCode, Messages> = {
   'en-US': enUS,
+  'zh-CN': zhCN,
   'fr-FR': frFR,
   'de-DE': deDE,
   'es-ES': esES,

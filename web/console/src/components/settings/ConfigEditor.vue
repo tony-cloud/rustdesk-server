@@ -76,6 +76,30 @@ on the server and refuses (HTTP 422) an invalid file, so a typo can never break 
         </ul>
       </div>
 
+      <!-- OAuth2 auto-enable new users toggle -->
+      <div v-if="kind === 'oauth2'" class="mt-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-sm font-medium text-slate-900">{{ t('settings.oauth2.autoEnableTitle') }}</p>
+            <p class="mt-0.5 text-xs text-slate-500">{{ t('settings.oauth2.autoEnableHelp') }}</p>
+            <p v-if="oauthEnvOverride" class="mt-1 text-xs font-medium text-amber-700">
+              {{ t('settings.oauth2.autoEnableEnvOverride') }}
+            </p>
+          </div>
+          <label class="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+            <input
+              type="checkbox"
+              :checked="oauthAutoEnable"
+              :disabled="oauthEnvOverride || savingOauthOption"
+              @change="toggleOauthAutoEnable(($event.target as HTMLInputElement).checked)"
+              class="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+            />
+            <span>{{ oauthAutoEnable ? t('common.yes') : t('common.no') }}</span>
+          </label>
+        </div>
+        <p v-if="oauthOptionMessage" class="mt-2 text-xs text-emerald-700">{{ oauthOptionMessage }}</p>
+      </div>
+
       <!-- A real sign-in per provider: what only a person at the provider's login page can prove -->
       <div v-if="kind === 'oauth2' && savedOps.length" class="mt-6 border-t border-gray-200 pt-4">
         <p class="text-sm font-medium text-gray-700">{{ t('settings.signInSection') }}</p>
@@ -86,7 +110,7 @@ on the server and refuses (HTTP 422) an invalid file, so a typo can never break 
             class="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40">
             {{ t('settings.testSignIn', { op }) }}</button>
         </div>
-        <p v-if="signInMessage" class="mt-2 text-sm" :class="signInOk ? 'text-green-700' : 'text-gray-700'" role="status">{{ signInMessage }}</p>
+        <p v-if="signInMessage" class="mt-2 text-sm" :class="signInOk ? 'text-emerald-700' : (signInState ? 'text-slate-600' : 'text-red-700')" role="status">{{ signInMessage }}</p>
       </div>
     </template>
     <p v-else class="text-sm text-gray-500">{{ t('common.loading') }}</p>
@@ -134,6 +158,41 @@ interface CheckItem { target: string; level: 'ok' | 'warning' | 'error'; message
 const LEVEL_ICON: Record<string, string> = { ok: '✔', warning: '⚠', error: '✘' }
 const LEVEL_CLASS: Record<string, string> = { ok: 'text-green-700', warning: 'text-amber-700', error: 'text-red-700' }
 const checks = ref<CheckItem[] | null>(null)
+const oauthAutoEnable = ref(true)
+const oauthEnvOverride = ref(false)
+const savingOauthOption = ref(false)
+const oauthOptionMessage = ref('')
+
+async function loadOauthOptions(): Promise<void> {
+  if (props.kind !== 'oauth2') return
+  try {
+    const res = await apiRequest<{ auto_enable_new_users: boolean; env_override: boolean }>(
+      'get',
+      '/api/settings/oauth2-options',
+    )
+    oauthAutoEnable.value = res.data.auto_enable_new_users
+    oauthEnvOverride.value = res.data.env_override
+  } catch {
+    // Older server fallback.
+  }
+}
+
+async function toggleOauthAutoEnable(enabled: boolean): Promise<void> {
+  savingOauthOption.value = true
+  oauthOptionMessage.value = ''
+  try {
+    const res = await apiRequest<{ auto_enable_new_users: boolean; env_override: boolean }>(
+      'put',
+      '/api/settings/oauth2-options',
+      { data: { auto_enable_new_users: enabled } },
+    )
+    oauthAutoEnable.value = res.data.auto_enable_new_users
+    oauthEnvOverride.value = res.data.env_override
+    oauthOptionMessage.value = t('settings.oauth2.autoEnableSaved')
+  } finally {
+    savingOauthOption.value = false
+  }
+}
 
 /** Builds the guided form from TOML text. Throws when the text is not valid TOML. */
 function fromToml(text: string): void {
@@ -353,5 +412,8 @@ async function save(): Promise<void> {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadOauthOptions()
+})
 </script>

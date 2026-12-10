@@ -1,179 +1,185 @@
 <!--
 =========================================================
-* © 2024 Ronan LE MEILLAT for SCTG Development
+* Edit User modal with 4-tier role & tenant support.
 =========================================================
-This website use:
-- Vite, Vue3, FontAwesome 6, TailwindCss 3
-- And many others
 -->
 <template>
-    <Modal @modalOk="updateUser()" @modalCancel="closeModal()" :okLabel="t('common.save')" :title="t('admin.users.edit')">
+  <Modal @modalOk="updateUser()" @modalCancel="closeModal()" :okLabel="t('common.save')" :title="t('admin.users.edit')">
+    <div class="space-y-3.5">
+      <div>
+        <label for="edit-name" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.username') }}</label>
+        <input v-model="name" id="edit-name" type="text" readonly
+          class="mt-1 block w-full rounded-lg border-slate-200 bg-slate-50 text-sm text-slate-500" />
+      </div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-            <label for="name" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.username') }}</label>
-            <div class="mt-2">
-                <input v-model="name" id="name" name="name" type="text" required readonly
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
+          <label for="edit-password" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.password') }}</label>
+          <input v-model="password" id="edit-password" type="password"
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
         <div>
-            <label for="password" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.password') }}</label>
-            <div class="mt-2">
-                <input v-model="password" id="passwors" name="password" type="password" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
+          <label for="edit-confirm" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.confirm') }}</label>
+          <input v-model="confirm_password" id="edit-confirm" type="password"
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
+        </div>
+      </div>
+      <div>
+        <label for="edit-email" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.email') }}</label>
+        <input v-model="email" id="edit-email" type="email"
+          class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
+      </div>
+      <div>
+        <label for="edit-note" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.note') }}</label>
+        <input v-model="note" id="edit-note" type="text"
+          class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500" />
+      </div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label for="edit-role" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.role') }}</label>
+          <select v-model.number="role" id="edit-role"
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500">
+            <option :value="0">{{ t('roles.member') }}</option>
+            <option :value="3">{{ t('roles.external') }}</option>
+            <option v-if="profileStore.isSystemAdmin" :value="2">{{ t('roles.tenantAdmin') }}</option>
+            <option v-if="profileStore.isSystemAdmin" :value="1">{{ t('roles.systemAdmin') }}</option>
+          </select>
         </div>
         <div>
-            <label for="confirm-password" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.confirm') }}</label>
-            <div class="mt-2">
-                <input v-model="confirm_password" id="confirm_password" name="confirm_password" type="password" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
+          <label for="edit-grp" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.group') }}</label>
+          <select v-model="grp" id="edit-grp"
+            class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500">
+            <option v-for="group in availableGroups" :key="group.guid" :value="group.name">
+              {{ group.name }}
+            </option>
+          </select>
         </div>
-        <div>
-            <label for="email" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.email') }}</label>
-            <div class="mt-2">
-                <input v-model="email" id="email" name="email" type="text" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
-        </div>
-        <div>
-            <label for="note" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.note') }}</label>
-            <div class="mt-2">
-                <input v-model="note" id="note" name="note" type="text"
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
-        </div>
-        <div>
-            <label for="is_admin" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.administrator') }}</label>
-            <div class="mt-2">
-                <input v-model="is_admin" id="is_admin" name="is_admon" type="checkbox" required
-                    class="block rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-            </div>
-        </div>
-        <div>
-            <label for="grp" class="block text-sm font-medium leading-6 text-gray-900">{{ t('admin.fields.group') }}</label>
-            <div class="mt-2">
-                <select v-model="grp" id="grp" name="grp" required
-                    class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6">
-                    <option v-for="group in groups" :key="group.guid" :value="group.name">
-                        {{ group.name }}
-                    </option>
-                </select>
-            </div>
-        </div>
-    </Modal>
+      </div>
+      <div v-if="profileStore.isSystemAdmin && tenants.length > 0">
+        <label for="edit-tenant" class="block text-sm font-medium text-slate-700">{{ t('admin.fields.tenant') }}</label>
+        <select v-model="teamGuid" id="edit-tenant"
+          class="mt-1 block w-full rounded-lg border-slate-300 text-sm shadow-2xs focus:border-indigo-500 focus:ring-indigo-500">
+          <option v-for="ten in tenants" :key="ten.guid" :value="ten.guid">
+            {{ ten.name }}
+          </option>
+        </select>
+      </div>
+    </div>
+  </Modal>
 </template>
+
 <script setup lang="ts">
-import { t } from '@/i18n';
-import { onMounted } from 'vue';
-import { ref } from 'vue';
-import { UpdateUserRequest, UserApi, GroupApi, Group, UserListResponse } from '@/api';
-import Modal from '@/components/Modal.vue';
-import { useUserStore } from '@/stores/sctgDeskStore';
+import { computed, onMounted, ref } from 'vue'
+import { t } from '@/i18n'
+import { Group } from '@/api'
+import Modal from '@/components/Modal.vue'
+import { apiRequest } from '@/utilities/http'
+import { ROLE_SYSTEM_ADMIN, useProfileStore } from '@/stores/profileStore'
+import type { ConsoleUserRow } from './UsersCard.vue'
 
-const userStore = useUserStore();
-const name = ref("");
-const password = ref("");
-const confirm_password = ref("");
-const email = ref("");
-const note = ref("");
-const is_admin = ref(false);
-const grp = ref("");
-const groups = ref([] as Group[]);
-const groupApi = new GroupApi(userStore.api_configuration);
+interface TenantOpt {
+  guid: string
+  name: string
+}
 
-/**
- * Props
- * @prop {string} username: username to edit
- * @prop {string} uuid: uuid of the user to edit
- *
- * Emits
- * @event update_user_close: asks parent to close the modal
- * @event user_updated: emits when user is updated
- */
+const profileStore = useProfileStore()
+const name = ref('')
+const password = ref('')
+const confirm_password = ref('')
+const email = ref('')
+const note = ref('')
+const role = ref(0)
+const grp = ref('')
+const teamGuid = ref('')
+const groups = ref<Group[]>([])
+const tenants = ref<TenantOpt[]>([])
+
 const emit = defineEmits(['update_user_close', 'user_updated'])
-const props = withDefaults(defineProps<{
-    username: string;
-    uuid: string;
-}>(),
-    {
-        username: '',
-        uuid: ''
+const props = withDefaults(
+  defineProps<{
+    username: string
+    uuid: string
+    initialUser?: ConsoleUserRow | null
+  }>(),
+  { username: '', uuid: '', initialUser: null },
+)
+
+const availableGroups = computed(() => {
+  if (!profileStore.isSystemAdmin || !teamGuid.value) return groups.value
+  const ten = tenants.value.find((x) => x.guid === teamGuid.value)
+  if (!ten) return groups.value
+  const matched = groups.value.filter((g) => g.team === ten.name)
+  return matched.length > 0 ? matched : groups.value
+})
+
+onMounted(async () => {
+  if (props.initialUser) {
+    name.value = props.initialUser.name
+    email.value = props.initialUser.email
+    note.value = props.initialUser.note ?? ''
+    role.value =
+      typeof props.initialUser.role === 'number'
+        ? props.initialUser.role
+        : props.initialUser.is_admin
+          ? ROLE_SYSTEM_ADMIN
+          : 0
+    grp.value = props.initialUser.group_name
+    teamGuid.value = props.initialUser.team_guid ?? ''
+  } else {
+    name.value = props.username
+  }
+
+  try {
+    const gRes = await apiRequest<{ data: Group[] }>('get', '/api/groups?current=1&pageSize=1000')
+    groups.value = gRes.data.data ?? []
+    if (!grp.value && groups.value.length > 0) {
+      grp.value = groups.value[0].name
+    }
+  } catch {
+    groups.value = []
+  }
+
+  if (profileStore.isSystemAdmin) {
+    try {
+      const tRes = await apiRequest<{ data: TenantOpt[] }>('get', '/api/admin/tenants')
+      tenants.value = tRes.data.data ?? []
+    } catch {
+      tenants.value = []
+    }
+  }
+})
+
+async function updateUser(): Promise<void> {
+  if (password.value !== confirm_password.value) {
+    alert(t('admin.users.mismatch'))
+    return
+  }
+  try {
+    const res = await apiRequest<{ msg: string }>('put', '/api/user', {
+      data: {
+        uuid: props.uuid,
+        name: name.value,
+        password: password.value || undefined,
+        'confirm-password': confirm_password.value || undefined,
+        email: email.value,
+        note: note.value,
+        is_admin: role.value === ROLE_SYSTEM_ADMIN,
+        role: role.value,
+        group_name: grp.value || undefined,
+        team_guid: profileStore.isSystemAdmin && teamGuid.value ? teamGuid.value : undefined,
+      },
     })
-
-onMounted(() => {
-    groupApi.groups(1, 4294967295).then((response) => {
-        groups.value = response.data.data;
-        grp.value = groups.value[0].name;
-    });
-    getUser(props.username).then((data) => {
-        console.log(data);
-        if (data.length > 0) {
-            name.value = data[0].name;
-            email.value = data[0].email;
-            is_admin.value = data[0].is_admin;
-            note.value = data[0].note;
-            grp.value = data[0].group_name;
-        }
-    });
-});
-
-/**
- * Updates a user with the provided information.
- *
- * @return {void} This function does not return anything.
- */
-function updateUser(): void {
-    if (password.value != confirm_password.value) {
-        alert(t('admin.users.mismatch'));
-        return;
+    if (res.status === 200 && res.data.msg === 'success') {
+      emit('user_updated')
+      closeModal()
+    } else {
+      alert(t('admin.users.updateFailed'))
     }
-    // Add user
-    const user_request: UpdateUserRequest = {
-        "uuid": props.uuid,
-        "name": name.value,
-        "password": password.value,
-        "confirm-password": confirm_password.value,
-        "email": email.value,
-        "is_admin": is_admin.value,
-        "note": note.value,
-        "group_name": grp.value
-    }
-    const userApi = new UserApi(userStore.api_configuration);
-    userApi.userUpdate(user_request).then((response) => {
-        if (response.status == 200 && response.data.msg == "success") {
-            closeModal();
-        } else {
-            alert(t('admin.users.updateFailed'));
-        }
-    }).catch(() => {
-        alert(t('admin.users.updateFailed'));
-    });
+  } catch {
+    alert(t('admin.users.updateFailed'))
+  }
 }
 
-/**
- * Retrieves the list of users from the API.
- *
- * @return {Promise<UserListResponse[]>} A promise that resolves to the list of users.
- */
-function getUser(username: string): Promise<UserListResponse[]> {
-    console.log(`getUser: ${username}`);
-    const userApi = new UserApi(userStore.api_configuration);
-    return new Promise<UserListResponse[]>((resolve, reject) => {
-        userApi.users(1, 4294967295, undefined, username).then((response) => {
-            if (response.status == 200 && response.data.msg == "success") {
-                resolve(response.data.data);
-            }
-            else {
-                resolve([] as UserListResponse[]);
-            }
-        }).catch((error) => {
-            console.error(error);
-            resolve([] as UserListResponse[]);
-        });
-    });
-}
-function closeModal() {
-    emit('update_user_close')
+function closeModal(): void {
+  emit('update_user_close')
 }
 </script>

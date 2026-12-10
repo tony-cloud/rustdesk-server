@@ -2,9 +2,8 @@
 =========================================================
 * © 2024-2026 Ronan LE MEILLAT for SCTG Development
 =========================================================
-The profile of the signed-in user that the server stores for them: avatar and language (the other fields of
-the account stay in `useUserStore`). Kept in its own store so that a change of avatar updates the header
-immediately, without reloading the page.
+The profile of the signed-in user that the server stores for them: avatar, language, role, tenant,
+and workspace capabilities.
 */
 import { defineStore } from 'pinia'
 import { apiRequest } from '@/utilities/http'
@@ -17,59 +16,121 @@ export interface Profile {
   name: string
   email?: string | null
   admin: boolean
-  /** A `data:image/...;base64,` URL, or null when the user has none (a generated identicon is shown). */
   avatar: string | null
   language: string | null
+  /** 0 = member, 1 = system admin, 2 = tenant admin, 3 = external user. */
+  role?: number
+  team_guid?: string
+  team_name?: string
+  group_name?: string
+  capabilities?: string[]
 }
+
+export const ROLE_MEMBER = 0
+export const ROLE_SYSTEM_ADMIN = 1
+export const ROLE_TENANT_ADMIN = 2
+export const ROLE_EXTERNAL = 3
 
 export const useProfileStore = defineStore('profile', {
   state: () => ({
     avatar: null as string | null,
-    /** The URL of the web client, null when the server has none configured (the connect buttons are hidden). */
     webClientUrl: null as string | null,
+    role: ROLE_MEMBER as number,
+    teamGuid: '' as string,
+    teamName: 'Default' as string,
+    groupName: 'Default' as string,
+    capabilities: [] as string[],
+    loaded: false,
   }),
   getters: {
-    /** The image to show for the user: their own avatar, else an identicon of their name. */
     avatarUrl(state): string {
       return state.avatar || generateAvatar(useUserStore().user?.name ?? 'unknown')
     },
+    isSystemAdmin(state): boolean {
+      return state.role === ROLE_SYSTEM_ADMIN || (!state.loaded && !!useUserStore().user?.admin)
+    },
+    isTenantAdmin(state): boolean {
+      return state.role === ROLE_TENANT_ADMIN
+    },
+    isAdminOrTenantAdmin(state): boolean {
+      return (
+        state.role === ROLE_SYSTEM_ADMIN ||
+        state.role === ROLE_TENANT_ADMIN ||
+        (!state.loaded && !!useUserStore().user?.admin)
+      )
+    },
+    isExternal(state): boolean {
+      return state.role === ROLE_EXTERNAL
+    },
+    roleLabelKey(state): string {
+      switch (state.role) {
+        case ROLE_SYSTEM_ADMIN:
+          return 'roles.systemAdmin'
+        case ROLE_TENANT_ADMIN:
+          return 'roles.tenantAdmin'
+        case ROLE_EXTERNAL:
+          return 'roles.external'
+        default:
+          return 'roles.member'
+      }
+    },
   },
   actions: {
-    /**
-     * Loads the profile and web client address after login. Older servers may omit either endpoint.
-     */
+    hasCapability(cap: string): boolean {
+      if (this.capabilities.length > 0) {
+        return this.capabilities.includes(cap)
+      }
+      // Fallback before profile finishes loading.
+      const admin = !!useUserStore().user?.admin
+      if (admin) return true
+      return ['dashboard', 'devices', 'addressBooks', 'connections', 'apiKeys'].includes(cap)
+    },
     async load(): Promise<void> {
       try {
         const profile = (await apiRequest<Profile>('get', '/api/user/profile')).data
         this.avatar = profile.avatar ?? null
-        // The language saved on the server wins over the browser's one: it is the user's explicit choice.
+        this.role =
+          typeof profile.role === 'number'
+            ? profile.role
+            : profile.admin
+              ? ROLE_SYSTEM_ADMIN
+              : ROLE_MEMBER
+        this.teamGuid = profile.team_guid ?? ''
+        this.teamName = profile.team_name || 'Default'
+        this.groupName = profile.group_name || 'Default'
+        this.capabilities = Array.isArray(profile.capabilities) ? profile.capabilities : []
+        this.loaded = true
         if (isLocale(profile.language)) {
           setLocale(profile.language)
         }
       } catch {
         this.avatar = null
+        this.loaded = true
       }
       try {
         const reply = (await apiRequest<{ url: string | null }>('get', '/api/webclient')).data
         this.webClientUrl = reply.url || null
-      } catch (error) {
+      } catch {
         this.webClientUrl = null
       }
     },
-    /** Saves a new avatar (data URL) or removes it (null). Throws when the server refuses it. */
     async saveAvatar(avatar: string | null): Promise<void> {
       const profile = (await apiRequest<Profile>('put', '/api/user/profile', { data: { avatar } })).data
       this.avatar = profile.avatar ?? null
     },
-    /** Saves the language on the server, and applies it at once. */
     async saveLanguage(language: string): Promise<void> {
       setLocale(language)
       await apiRequest('put', '/api/user/profile', { data: { language } })
     },
-    /** Forgets everything on logout. */
     reset(): void {
       this.avatar = null
       this.webClientUrl = null
+      this.role = ROLE_MEMBER
+      this.teamGuid = ''
+      this.teamName = 'Default'
+      this.groupName = 'Default'
+      this.capabilities = []
+      this.loaded = false
     },
   },
 })

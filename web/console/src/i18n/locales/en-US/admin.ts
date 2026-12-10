@@ -20,7 +20,9 @@ export default {
       "name": "Name",
       "note": "Note",
       "status": "Status",
-      "admin": "Admin",
+      "admin": "Role",
+      "role": "Role",
+      "tenant": "Tenant",
       "user": "User",
       "rights": "Rights"
     },

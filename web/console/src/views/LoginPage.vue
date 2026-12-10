@@ -7,52 +7,56 @@ This website use:
 - And many others
 -->
 <template>
-    <div class="flex min-h-full flex-1 flex-col justify-center px-6 py-12 lg:px-8">
-        <div class="sm:mx-auto sm:w-full sm:max-w-sm">
-            <img class="mx-auto h-14 w-14" :src="tcDeskLogo" alt="" />
-            <h2 class="mt-10 text-center text-2xl font-bold leading-9 tracking-tight text-gray-900">{{ t('login.title', { version: serverVersion }) }}</h2>
-        </div>
+    <div class="flex min-h-screen flex-1 flex-col justify-center bg-slate-50 px-6 py-12 lg:px-8">
+        <div class="sm:mx-auto sm:w-full sm:max-w-md">
+            <div class="rounded-2xl border border-slate-200/80 bg-white p-8 shadow-sm">
+                <div class="text-center">
+                    <img class="mx-auto h-12 w-12 rounded-xl" :src="tcDeskLogo" alt="TcDesk" />
+                    <h2 class="mt-4 text-xl font-semibold tracking-tight text-slate-900">{{ t('login.title', { version: serverVersion }) }}</h2>
+                </div>
 
-        <div class="mt-10 sm:mx-auto sm:w-full sm:max-w-sm">
-            <form class="space-y-6" @submit="handleLogin">
-                <div>
-                    <label for="email" class="block text-sm font-medium leading-6 text-gray-900">{{ t('login.username') }}</label>
-                    <div class="mt-2">
-                        <input v-model="name" id="email" name="email" type="text" required
-                            class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
+                <form class="mt-7 space-y-4" @submit="handleLogin">
+                    <div>
+                        <label for="email" class="block text-sm font-medium text-slate-700">{{ t('login.username') }}</label>
+                        <div class="mt-1.5">
+                            <input v-model="name" id="email" name="email" type="text" required
+                                class="block w-full rounded-lg border-slate-300 py-2 text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm" />
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="flex items-center justify-between">
+                            <label for="password" class="block text-sm font-medium text-slate-700">{{ t('login.password') }}</label>
+                            <span id="loginResult" class="text-xs font-medium text-red-600"></span>
+                        </div>
+                        <div class="mt-1.5">
+                            <input v-model="password" id="password" name="password" type="password"
+                                autocomplete="current-password" required
+                                class="block w-full rounded-lg border-slate-300 py-2 text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm" />
+                        </div>
+                    </div>
+
+                    <div class="pt-1">
+                        <button type="submit"
+                            class="flex w-full h-10 items-center justify-center rounded-lg bg-indigo-600 px-3 text-sm font-semibold text-white shadow-2xs hover:bg-indigo-500 transition-colors">{{ t('login.signIn') }}</button>
+                    </div>
+                </form>
+
+                <div v-if="oauthproviders.length || oauthError" class="mt-5 space-y-2.5 border-t border-slate-100 pt-5">
+                    <p v-if="oauthError" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{{ oauthError }}</p>
+                    <div v-for="oauthprovider in oauthproviders" :key="oauthprovider.name">
+                        <button type="button" @click="oidcAuth_step1(oauthprovider)" :disabled="oauthPending !== null"
+                            class="flex w-full h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-60 transition-colors">{{ t('login.signInWith', { provider: capitalizeFirstLetter(oauthprovider.name) }) }}</button>
                     </div>
                 </div>
 
-                <div>
-                    <div class="flex items-center justify-between">
-                        <label for="password" class="block text-sm font-medium leading-6 text-gray-900">{{ t('login.password') }} <span
-                                id="loginResult" class="text-red-700"></span></label>
-                    </div>
-                    <div class="mt-2">
-                        <input v-model="password" id="password" name="password" type="password"
-                            autocomplete="current-password" required
-                            class="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6" />
-                    </div>
+                <div class="mt-6 flex items-center justify-center gap-2 border-t border-slate-100 pt-4 text-xs text-slate-500">
+                    <label for="login-language">{{ t('login.language') }}</label>
+                    <select id="login-language" :value="locale" @change="setLocale(($event.target as HTMLSelectElement).value)"
+                        class="rounded-lg border-slate-200 bg-white py-1 pl-2.5 pr-7 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:ring-indigo-500">
+                        <option v-for="l in LOCALES" :key="l.code" :value="l.code">{{ l.label }}</option>
+                    </select>
                 </div>
-
-                <div>
-                    <button type="submit"
-                        class="flex w-full h-12 items-center justify-center rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-semibold leading-6 text-white shadow-sm hover:bg-indigo-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">{{ t('login.signIn') }}</button>
-                </div>
-            </form>
-            <div>
-                <p v-if="oauthError" role="alert" class="pt-1.5 text-sm text-red-700">{{ oauthError }}</p>
-                <div class="pt-1.5" v-for="oauthprovider in oauthproviders" :key="oauthprovider.name">
-                    <button @click="oidcAuth_step1(oauthprovider)" :disabled="oauthPending !== null"
-                        class="flex w-full h-12 items-center justify-center rounded-md bg-gray-600 px-3 py-1.5 text-sm font-semibold leading-6 text-white shadow-sm hover:bg-gray-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60">{{ t('login.signInWith', { provider: capitalizeFirstLetter(oauthprovider.name) }) }}</button>
-                </div>
-            </div>
-            <div class="mt-6 flex items-center justify-center gap-2 text-sm text-gray-600">
-                <label for="login-language">{{ t('login.language') }}</label>
-                <select id="login-language" :value="locale" @change="setLocale(($event.target as HTMLSelectElement).value)"
-                    class="rounded-md border-0 py-1 pl-2 pr-8 text-sm text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300">
-                    <option v-for="l in LOCALES" :key="l.code" :value="l.code">{{ l.label }}</option>
-                </select>
             </div>
         </div>
 

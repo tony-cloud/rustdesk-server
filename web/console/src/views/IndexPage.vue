@@ -1,237 +1,402 @@
 <!--
 =========================================================
 * © 2024-2026 Ronan LE MEILLAT for SCTG Development
+* Redesigned modern left-sidebar multi-tenant console shell.
 =========================================================
-This website use:
-- Vite, Vue3, FontAwesome 6, TailwindCss 3
-- And many others
 -->
 <template>
-  <div class="min-h-full">
-    <Disclosure as="nav" class="bg-gray-800" v-slot="{ open }">
-      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div class="flex h-16 items-center justify-between">
-          <div class="flex items-center">
-            <div class="flex shrink-0 items-center gap-2">
-              <img class="h-8 w-8" :src="tcDeskLogo" alt="" />
-              <span class="text-sm font-semibold text-white md:sr-only xl:not-sr-only">TcDesk Server</span>
-            </div>
-            <div class="hidden md:block">
-              <div class="ml-10 flex items-baseline space-x-4">
-                <a v-for="item in navigation" :key="item.key" :href="item.href" @click="makePageCurrent(item.key)"
-                  :class="[item.current ? 'bg-gray-900 text-white' : 'text-gray-300 hover:bg-gray-700 hover:text-white', 'rounded-md px-3 py-2 text-sm font-medium']"
-                  :aria-current="item.current ? 'page' : undefined">{{ t('nav.' + item.key) }}</a>
-              </div>
+  <div class="min-h-screen bg-slate-50 text-slate-900 flex">
+    <!-- Mobile backdrop -->
+    <div
+      v-if="mobileMenuOpen"
+      class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] lg:hidden"
+      @click="mobileMenuOpen = false"
+    />
+
+    <!-- Left Sidebar -->
+    <aside
+      :class="[
+        'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 ease-out lg:static lg:translate-x-0',
+        mobileMenuOpen ? 'translate-x-0' : '-translate-x-full',
+      ]"
+    >
+      <!-- Brand + Workspace Badge -->
+      <div class="flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-4">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <img class="h-8 w-8 shrink-0 rounded-lg" :src="tcDeskLogo" alt="TcDesk" />
+          <div class="min-w-0">
+            <div class="truncate text-sm font-semibold tracking-tight text-slate-900">TcDesk</div>
+            <div class="flex items-center gap-1.5">
+              <span class="truncate text-xs text-slate-500">{{ profileStore.teamName }}</span>
+              <span
+                :class="roleBadgeClass"
+                class="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+              >
+                {{ t(profileStore.roleLabelKey) }}
+              </span>
             </div>
           </div>
-          <div class="hidden md:block">
-            <div class="ml-4 flex items-center md:ml-6">
-              <button type="button"
-                class="relative rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-gray-800">
-                <span class="absolute -inset-1.5" />
-                <span class="sr-only">{{ t('nav.notifications') }}</span>
-                <BellIcon class="h-6 w-6" aria-hidden="true" />
+        </div>
+        <button
+          type="button"
+          class="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 lg:hidden"
+          @click="mobileMenuOpen = false"
+        >
+          <span class="sr-only">{{ t('common.close') }}</span>
+          <XMarkIcon class="h-5 w-5" />
+        </button>
+      </div>
+
+      <!-- Navigation Sections -->
+      <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-6" aria-label="Sidebar">
+        <div v-for="section in navSections" :key="section.id">
+          <p class="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {{ t(section.labelKey) }}
+          </p>
+          <ul class="mt-2 space-y-0.5">
+            <li v-for="item in section.items" :key="item.key">
+              <button
+                type="button"
+                @click="selectPage(item.key)"
+                :aria-current="currentPage === item.key ? 'page' : undefined"
+                :class="[
+                  currentPage === item.key
+                    ? 'bg-indigo-50 text-indigo-700 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 font-medium',
+                  'group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
+                ]"
+              >
+                <component
+                  :is="item.icon"
+                  :class="[
+                    currentPage === item.key
+                      ? 'text-indigo-600'
+                      : 'text-slate-400 group-hover:text-slate-600',
+                    'h-4 w-4 shrink-0',
+                  ]"
+                  aria-hidden="true"
+                />
+                <span class="truncate">{{ t('nav.' + item.key) }}</span>
               </button>
+            </li>
+          </ul>
+        </div>
 
-              <!-- API documentation (RapiDoc): administrators only, in a new tab so the console stays open -->
-              <a v-if="isAdmin" href="/api/doc/" target="_blank" rel="noopener" data-test="api-doc-link"
-                :title="t('nav.apiDocs')"
-                class="relative ml-3 rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-gray-800">
-                <span class="absolute -inset-1.5" />
-                <span class="sr-only">{{ t('nav.apiDocs') }}</span>
-                <BookOpenIcon class="h-6 w-6" aria-hidden="true" />
-              </a>
+        <!-- Quick External Tools -->
+        <div v-if="webClientAvailable() || profileStore.isSystemAdmin" class="border-t border-slate-100 pt-4 space-y-1">
+          <button
+            v-if="webClientAvailable()"
+            type="button"
+            @click="openWebClient()"
+            class="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 transition-colors"
+          >
+            <GlobeAltIcon class="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span class="truncate">{{ t('nav.webClient') }}</span>
+            <ArrowTopRightOnSquareIcon class="ml-auto h-3.5 w-3.5 opacity-60" aria-hidden="true" />
+          </button>
+          <a
+            v-if="profileStore.isSystemAdmin"
+            href="/api/doc/"
+            target="_blank"
+            rel="noopener"
+            data-test="api-doc-link"
+            class="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+          >
+            <BookOpenIcon class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-slate-600" aria-hidden="true" />
+            <span class="truncate">{{ t('nav.apiDocs') }}</span>
+            <ArrowTopRightOnSquareIcon class="ml-auto h-3.5 w-3.5 opacity-50" aria-hidden="true" />
+          </a>
+        </div>
+      </nav>
 
-              <!-- Profile dropdown -->
-              <Menu as="div" class="relative ml-3">
-                <div>
-                  <MenuButton
-                    class="relative flex max-w-xs items-center rounded-full bg-gray-800 text-sm focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-gray-800">
-                    <span class="absolute -inset-1.5" />
-                    <span class="sr-only">{{ t('nav.openUserMenu') }}</span>
-                    <img class="h-8 w-8 rounded-full object-cover" :src="user.imageUrl" alt="" />
-                  </MenuButton>
-                </div>
-                <transition enter-active-class="transition ease-out duration-100"
-                  enter-from-class="transform opacity-0 scale-95" enter-to-class="transform opacity-100 scale-100"
-                  leave-active-class="transition ease-in duration-75" leave-from-class="transform opacity-100 scale-100"
-                  leave-to-class="transform opacity-0 scale-95">
-                  <MenuItems
-                    class="absolute right-0 z-10 mt-2 w-48 origin-top-right rounded-md bg-white py-1 shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none">
-                    <MenuItem v-for="item in userNavigation" :key="item.key" v-slot="{ active }">
-                    <a :href="item.href" @click.prevent="item.action"
-                      :class="[active ? 'bg-gray-100' : '', 'block px-4 py-2 text-sm text-gray-700']">{{ item.label }}</a>
-                    </MenuItem>
-                  </MenuItems>
-                </transition>
-              </Menu>
+      <!-- Sidebar User Footer -->
+      <div class="border-t border-slate-100 p-3">
+        <Menu as="div" class="relative">
+          <MenuButton
+            class="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-slate-100/80 transition-colors focus:outline-none"
+          >
+            <img class="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-slate-200" :src="user.imageUrl" alt="" />
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-sm font-medium text-slate-900">{{ user.name }}</div>
+              <div class="truncate text-xs text-slate-500">{{ user.email || t(profileStore.roleLabelKey) }}</div>
             </div>
-          </div>
-          <div class="-mr-2 flex md:hidden">
-            <!-- Mobile menu button -->
-            <DisclosureButton
-              class="relative inline-flex items-center justify-center rounded-md bg-gray-800 p-2 text-gray-400 hover:bg-gray-700 hover:text-white focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-gray-800">
-              <span class="absolute -inset-0.5" />
-              <span class="sr-only">{{ t('nav.openMenu') }}</span>
-              <Bars3Icon v-if="!open" class="block h-6 w-6" aria-hidden="true" />
-              <XMarkIcon v-else class="block h-6 w-6" aria-hidden="true" />
-            </DisclosureButton>
+            <ChevronUpDownIcon class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+          </MenuButton>
+          <transition
+            enter-active-class="transition ease-out duration-100"
+            enter-from-class="transform opacity-0 scale-95"
+            enter-to-class="transform opacity-100 scale-100"
+            leave-active-class="transition ease-in duration-75"
+            leave-from-class="transform opacity-100 scale-100"
+            leave-to-class="transform opacity-0 scale-95"
+          >
+            <MenuItems
+              class="absolute bottom-full left-0 right-0 z-50 mb-2 rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg focus:outline-none"
+            >
+              <MenuItem v-slot="{ active }">
+                <button
+                  type="button"
+                  @click="selectPage('userSettings')"
+                  :class="[active ? 'bg-slate-100' : '', 'flex w-full items-center gap-2 px-3.5 py-2 text-sm text-slate-700']"
+                >
+                  <UserCircleIcon class="h-4 w-4 text-slate-400" />
+                  {{ t('userMenu.settings') }}
+                </button>
+              </MenuItem>
+              <MenuItem v-slot="{ active }">
+                <button
+                  type="button"
+                  @click="copyToken"
+                  :class="[active ? 'bg-slate-100' : '', 'flex w-full items-center gap-2 px-3.5 py-2 text-sm text-slate-700']"
+                >
+                  <ClipboardDocumentIcon class="h-4 w-4 text-slate-400" />
+                  {{ t('userMenu.copyToken') }}
+                </button>
+              </MenuItem>
+              <div class="my-1 border-t border-slate-100" />
+              <MenuItem v-slot="{ active }">
+                <button
+                  type="button"
+                  @click="logout"
+                  :class="[active ? 'bg-red-50' : '', 'flex w-full items-center gap-2 px-3.5 py-2 text-sm text-red-600']"
+                >
+                  <ArrowRightOnRectangleIcon class="h-4 w-4" />
+                  {{ t('userMenu.signOut') }}
+                </button>
+              </MenuItem>
+            </MenuItems>
+          </transition>
+        </Menu>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <!-- Slim Top Utility Bar -->
+      <header class="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <div class="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            class="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+            @click="mobileMenuOpen = true"
+          >
+            <span class="sr-only">{{ t('nav.openMenu') }}</span>
+            <Bars3Icon class="h-5 w-5" />
+          </button>
+          <h1 class="truncate text-lg font-semibold tracking-tight text-slate-900">{{ pageTitle }}</h1>
+        </div>
+
+        <div class="flex items-center gap-2.5">
+          <!-- Language Switcher -->
+          <select
+            :value="locale"
+            @change="switchLanguage(($event.target as HTMLSelectElement).value)"
+            :aria-label="t('login.language')"
+            class="rounded-lg border border-slate-200 bg-white py-1.5 pl-2.5 pr-7 text-xs font-medium text-slate-700 shadow-2xs hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+          >
+            <option v-for="loc in locales" :key="loc.code" :value="loc.code">
+              {{ loc.label }}
+            </option>
+          </select>
+
+          <button
+            v-if="webClientAvailable()"
+            type="button"
+            @click="openWebClient()"
+            class="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-2xs hover:bg-indigo-500 transition-colors"
+          >
+            <GlobeAltIcon class="h-4 w-4" aria-hidden="true" />
+            {{ t('nav.webClient') }}
+          </button>
+        </div>
+      </header>
+
+      <UpdateBanner />
+
+      <main class="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <div class="mx-auto w-full max-w-7xl min-w-0">
+          <DashboardCard v-if="currentPage === 'dashboard'" @navigate="selectPage" />
+          <DevicesCard v-else-if="currentPage === 'devices'" />
+          <UsersCard v-else-if="currentPage === 'users' && profileStore.hasCapability('users')" />
+          <GroupsCard v-else-if="currentPage === 'groups' && profileStore.hasCapability('groups')" />
+          <TenantsCard v-else-if="currentPage === 'tenants' && profileStore.isSystemAdmin" />
+          <AccessibleAddressBooks v-else-if="currentPage === 'addressBooks'" />
+          <ConnectionsCard v-else-if="currentPage === 'connections'" />
+          <PolicyCard v-else-if="currentPage === 'policy' && profileStore.hasCapability('policy')" />
+          <ApiKeysCard v-else-if="currentPage === 'apiKeys'" />
+          <BackupCard v-else-if="currentPage === 'backup' && profileStore.isSystemAdmin" />
+          <SettingsCard v-else-if="currentPage === 'settings' && profileStore.isSystemAdmin" />
+          <div v-else-if="currentPage === 'userSettings'" class="mx-auto max-w-3xl">
+            <UserSettings @signed-out="finishLogout" />
           </div>
         </div>
-      </div>
+      </main>
 
-      <DisclosurePanel class="md:hidden">
-        <div class="space-y-1 px-2 pb-3 pt-2 sm:px-3">
-          <DisclosureButton v-for="item in navigation" :key="item.key" as="a" :href="item.href"
-            @click="makePageCurrent(item.key)"
-            :class="[item.current ? 'bg-gray-900 text-white' : 'text-gray-300 hover:bg-gray-700 hover:text-white', 'block rounded-md px-3 py-2 text-base font-medium']"
-            :aria-current="item.current ? 'page' : undefined">{{ t('nav.' + item.key) }}</DisclosureButton>
-        </div>
-        <div class="border-t border-gray-700 pb-3 pt-4">
-          <div class="flex items-center px-5">
-            <div class="flex-shrink-0">
-              <img class="h-10 w-10 rounded-full object-cover" :src="user.imageUrl" alt="" />
-            </div>
-            <div class="ml-3">
-              <div class="text-base font-medium leading-none text-white">{{ user.name }}</div>
-              <div class="text-sm font-medium leading-none text-gray-400">{{ user.email }}</div>
-            </div>
-            <button type="button"
-              class="relative ml-auto flex-shrink-0 rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-gray-800">
-              <span class="absolute -inset-1.5" />
-              <span class="sr-only">{{ t('nav.notifications') }}</span>
-              <BellIcon class="h-6 w-6" aria-hidden="true" />
-            </button>
-            <a v-if="isAdmin" href="/api/doc/" target="_blank" rel="noopener" :title="t('nav.apiDocs')"
-              class="relative ml-3 flex-shrink-0 rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-gray-800">
-              <span class="absolute -inset-1.5" />
-              <span class="sr-only">{{ t('nav.apiDocs') }}</span>
-              <BookOpenIcon class="h-6 w-6" aria-hidden="true" />
-            </a>
-          </div>
-          <div class="mt-3 space-y-1 px-2">
-            <DisclosureButton v-for="item in userNavigation" :key="item.key" as="a" :href="item.href"
-              @click.prevent="item.action"
-              class="block rounded-md px-3 py-2 text-base font-medium text-gray-400 hover:bg-gray-700 hover:text-white">
-              {{ item.label }}</DisclosureButton>
-          </div>
-        </div>
-      </DisclosurePanel>
-    </Disclosure>
+      <MainFooter />
+    </div>
 
-    <UpdateBanner />
-    <header class="bg-white shadow">
-      <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <h1 class="text-3xl font-bold tracking-tight text-gray-900">{{ pageTitle }}</h1>
-      </div>
-    </header>
-    <main>
-      <div v-if="isCurrentPage('dashboard')" class="mx-auto min-w-0 max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <DashboardCard />
-      </div>
-      <div v-if="isCurrentPage('devices')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <DevicesCard />
-      </div>
-      <div v-if="isCurrentPage('users')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <UsersCard />
-      </div>
-      <div v-if="isCurrentPage('groups')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <GroupsCard />
-      </div>
-      <div v-if="isCurrentPage('addressBooks')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <AccessibleAddressBooks />
-      </div>
-      <div v-if="isCurrentPage('connections')" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <ConnectionsCard />
-      </div>
-      <div v-if="isCurrentPage('policy') && isAdmin" class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <PolicyCard />
-      </div>
-      <div v-if="isCurrentPage('backup') && isAdmin" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <BackupCard />
-      </div>
-      <div v-if="isCurrentPage('settings') && isAdmin" class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-        <SettingsCard />
-      </div>
-      <div v-if="isCurrentPage('userSettings')" class="mx-auto max-w-3xl py-6 sm:px-6 lg:px-8">
-        <UserSettings @signed-out="finishLogout" />
-      </div>
-    </main>
-    <MainFooter />
-    <p v-if="toast" role="status" data-test="toast"
-      class="fixed bottom-4 right-4 z-50 rounded-md bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">{{ toast }}</p>
+    <!-- Floating Toast -->
+    <p
+      v-if="toast"
+      role="status"
+      data-test="toast"
+      class="fixed bottom-5 right-5 z-50 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white shadow-lg"
+    >
+      {{ toast }}
+    </p>
   </div>
 </template>
 
 <script setup lang="ts">
 import { tcDeskLogo } from '@/utilities/viteHelper.js'
-import { Disclosure, DisclosureButton, DisclosurePanel, Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
-import { Bars3Icon, BellIcon, BookOpenIcon, XMarkIcon } from '@heroicons/vue/24/outline'
-import { useRouter } from 'vue-router';
-import { useUserStore } from '@/stores/sctgDeskStore';
-import { LoginApi } from '@/api';
-import DevicesCard from '@/components/DevicesCard.vue';
-import UsersCard from '@/components/UsersCard.vue';
-import DashboardCard from '@/components/DashboardCard.vue';
-import MainFooter from '@/footers/mainfooter.vue';
-import UpdateBanner from '@/components/UpdateBanner.vue';
-import { computed, defineAsyncComponent, ref } from 'vue';
-import { t } from '@/i18n';
-import { useProfileStore } from '@/stores/profileStore';
-import SettingsCard from '@/components/SettingsCard.vue';
-import UserSettings from '@/components/UserSettings.vue';
-import GroupsCard from '@/components/GroupsCard.vue';
-import AccessibleAddressBooks from '@/components/AccessibleAddressBooks.vue';
-import ConnectionsCard from '@/components/ConnectionsCard.vue';
-import BackupCard from '@/components/BackupCard.vue';
-const PolicyCard = defineAsyncComponent(() => import('@/components/policy/PolicyCard.vue'));
-const userStore = useUserStore();
-const router = useRouter();
-const profileStore = useProfileStore();
+import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
+import {
+  ArrowRightOnRectangleIcon,
+  ArrowTopRightOnSquareIcon,
+  Bars3Icon,
+  BookOpenIcon,
+  BuildingOffice2Icon,
+  ChevronUpDownIcon,
+  ClipboardDocumentIcon,
+  CloudArrowDownIcon,
+  Cog6ToothIcon,
+  ComputerDesktopIcon,
+  GlobeAltIcon,
+  KeyIcon,
+  LinkIcon,
+  RectangleGroupIcon,
+  ShieldCheckIcon,
+  Squares2X2Icon,
+  UserCircleIcon,
+  UserGroupIcon,
+  UsersIcon,
+  XMarkIcon,
+} from '@heroicons/vue/24/outline'
+import { useRouter } from 'vue-router'
+import { useUserStore } from '@/stores/sctgDeskStore'
+import { LoginApi } from '@/api'
+import DevicesCard from '@/components/DevicesCard.vue'
+import UsersCard from '@/components/UsersCard.vue'
+import DashboardCard from '@/components/DashboardCard.vue'
+import MainFooter from '@/footers/mainfooter.vue'
+import UpdateBanner from '@/components/UpdateBanner.vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { t, useI18n } from '@/i18n'
+import { ROLE_EXTERNAL, ROLE_SYSTEM_ADMIN, ROLE_TENANT_ADMIN, useProfileStore } from '@/stores/profileStore'
+import SettingsCard from '@/components/SettingsCard.vue'
+import UserSettings from '@/components/UserSettings.vue'
+import GroupsCard from '@/components/GroupsCard.vue'
+import AccessibleAddressBooks from '@/components/AccessibleAddressBooks.vue'
+import ConnectionsCard from '@/components/ConnectionsCard.vue'
+import BackupCard from '@/components/BackupCard.vue'
+import TenantsCard from '@/components/TenantsCard.vue'
+import ApiKeysCard from '@/components/ApiKeysCard.vue'
+import { openWebClient, webClientAvailable } from '@/utilities/webclient'
 
-/** The user shown in the header; computed so that a new avatar or name shows at once. */
+const PolicyCard = defineAsyncComponent(() => import('@/components/policy/PolicyCard.vue'))
+const userStore = useUserStore()
+const router = useRouter()
+const profileStore = useProfileStore()
+const { locale, locales } = useI18n()
+
+const mobileMenuOpen = ref(false)
+const currentPage = ref('dashboard')
+
+onMounted(() => {
+  if (!profileStore.loaded) {
+    profileStore.load()
+  }
+})
+
 const user = computed(() => ({
   name: userStore.user?.name || t('common.unknown'),
   email: userStore.user?.email || '',
   imageUrl: profileStore.avatarUrl,
 }))
 
-const isAdmin = computed(() => !!userStore.user?.admin)
+const roleBadgeClass = computed(() => {
+  switch (profileStore.role) {
+    case ROLE_SYSTEM_ADMIN:
+      return 'bg-indigo-100 text-indigo-700'
+    case ROLE_TENANT_ADMIN:
+      return 'bg-sky-100 text-sky-700'
+    case ROLE_EXTERNAL:
+      return 'bg-amber-100 text-amber-800'
+    default:
+      return 'bg-slate-100 text-slate-600'
+  }
+})
 
-/**
- * The pages of the main navigation. `key` is both the page id and the suffix of the `nav.*` message.
- * The settings page changes the server configuration, so it only exists for administrators.
- */
-const navigation = ref([
-  { key: 'dashboard', href: '#', current: true, adminOnly: false },
-  { key: 'devices', href: '#', current: false, adminOnly: false },
-  { key: 'users', href: '#', current: false, adminOnly: false },
-  { key: 'groups', href: '#', current: false, adminOnly: false },
-  { key: 'addressBooks', href: '#', current: false, adminOnly: false },
-  { key: 'connections', href: '#', current: false, adminOnly: false },
-  { key: 'policy', href: '#', current: false, adminOnly: true },
-  { key: 'backup', href: '#', current: false, adminOnly: true },
-  { key: 'settings', href: '#', current: false, adminOnly: true },
-].filter((item) => !item.adminOnly || userStore.user?.admin))
+const navSections = computed(() => {
+  const sections = [
+    {
+      id: 'workspace',
+      labelKey: 'nav.workspaceSection',
+      items: [
+        { key: 'dashboard', icon: Squares2X2Icon, show: true },
+        { key: 'devices', icon: ComputerDesktopIcon, show: true },
+        { key: 'addressBooks', icon: RectangleGroupIcon, show: true },
+        { key: 'connections', icon: LinkIcon, show: true },
+      ],
+    },
+    {
+      id: 'admin',
+      labelKey: 'nav.adminSection',
+      items: [
+        { key: 'users', icon: UsersIcon, show: profileStore.hasCapability('users') },
+        { key: 'groups', icon: UserGroupIcon, show: profileStore.hasCapability('groups') },
+        { key: 'tenants', icon: BuildingOffice2Icon, show: profileStore.isSystemAdmin },
+        { key: 'policy', icon: ShieldCheckIcon, show: profileStore.hasCapability('policy') },
+      ],
+    },
+    {
+      id: 'developer',
+      labelKey: 'nav.developerSection',
+      items: [{ key: 'apiKeys', icon: KeyIcon, show: profileStore.hasCapability('apiKeys') }],
+    },
+    {
+      id: 'system',
+      labelKey: 'nav.systemSection',
+      items: [
+        { key: 'backup', icon: CloudArrowDownIcon, show: profileStore.isSystemAdmin },
+        { key: 'settings', icon: Cog6ToothIcon, show: profileStore.isSystemAdmin },
+      ],
+    },
+  ]
+  return sections
+    .map((s) => ({ ...s, items: s.items.filter((i) => i.show) }))
+    .filter((s) => s.items.length > 0)
+})
 
-/** Entries of the avatar menu. `userSettings` is a page too, but it is not part of the main navigation. */
-const userNavigation = computed(() => [
-  { key: 'who', label: `${userStore.user?.name} ${userStore.user?.email ?? ''}`.trim(), href: '#', action: nop },
-  { key: 'userSettings', label: t('userMenu.settings'), href: '#', action: () => makePageCurrent('userSettings') },
-  { key: 'copyToken', label: t('userMenu.copyToken'), href: '#', action: copyToken },
-  { key: 'signOut', label: t('userMenu.signOut'), href: '#', action: logout },
-])
+const pageTitle = computed(() => {
+  if (currentPage.value === 'userSettings') {
+    return t('userMenu.settings')
+  }
+  return t('nav.' + currentPage.value)
+})
 
-/** Short message shown after the token was copied (or could not be), then cleared. */
+function selectPage(page: string): void {
+  currentPage.value = page
+  mobileMenuOpen.value = false
+}
+
+async function switchLanguage(code: string): Promise<void> {
+  try {
+    await profileStore.saveLanguage(code)
+  } catch {
+    // Locale already applied locally by saveLanguage.
+  }
+}
+
 const toast = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
-/**
- * Copies the Bearer token of the current session, to paste it in the "api-token" field of the API documentation
- * (RapiDoc), which asks for the bare token. It is only copied on this explicit action and never displayed.
- * `navigator.clipboard` exists only in a secure context (https or localhost), so a console served over plain
- * http falls back to a hidden textarea and `execCommand`.
- */
+function showToast(msg: string): void {
+  toast.value = msg
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 3000)
+}
+
 async function copyToken(): Promise<void> {
   const token = String(userStore.api_configuration?.accessToken ?? '')
   let copied = false
@@ -248,73 +413,26 @@ async function copyToken(): Promise<void> {
     copied = token !== '' && document.execCommand('copy')
     document.body.removeChild(area)
   }
-  toast.value = copied ? t('userMenu.tokenCopied') : t('userMenu.tokenCopyFailed')
-  clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (toast.value = ''), 3000)
+  showToast(copied ? t('userMenu.tokenCopied') : t('userMenu.tokenCopyFailed'))
 }
 
-/** The page being shown; `userSettings` is none of the navigation items, so no tab is highlighted for it. */
-const pageTitle = computed(() => {
-  const current = navigation.value.find((item) => item.current)
-  return current ? t('nav.' + current.key) : t('userMenu.settings')
-})
-
-/**
- * Checks if the given page is the current page.
- *
- * @param {string} page - The id of the page to check.
- * @return {boolean} True if the page is the current page, false otherwise.
- */
-function isCurrentPage(page: string): boolean {
-  return currentPage.value === page;
-}
-
-/** The id of the page being shown. */
-const currentPage = ref('dashboard')
-
-/**
- * Shows another page and highlights its entry in the navigation (none for pages outside of it).
- *
- * @param {string} page - The id of the page to show.
- * @return {void} This function does not return anything.
- */
-function makePageCurrent(page: string): void {
-  currentPage.value = page;
-  navigation.value.forEach((item) => {
-    item.current = item.key === page;
-  });
-}
-/**
- * Logs out the user by calling the logout API endpoint.
- *
- * @return {void} This function does not return anything.
- */
 function logout(): void {
-  const loginApi = new LoginApi(userStore.api_configuration);
-  loginApi.logout({ id: userStore.user.name, uuid: "" }).then((response) => {
-    if (response.status == 200) {
-      finishLogout();
-    }
-  }).catch(() => {
-    alert(t('userMenu.unableToLogout'));
-  });
+  const loginApi = new LoginApi(userStore.api_configuration)
+  loginApi
+    .logout({ id: userStore.user.name, uuid: '' })
+    .then((response) => {
+      if (response.status == 200) {
+        finishLogout()
+      }
+    })
+    .catch(() => {
+      alert(t('userMenu.unableToLogout'))
+    })
 }
-
-
 
 function finishLogout(): void {
-  userStore.$reset();
-  profileStore.reset();
-  router.replace({ name: 'login' });
+  userStore.$reset()
+  profileStore.reset()
+  router.replace({ name: 'login' })
 }
-
-/**
- * A no-operation function that does nothing.
- *
- * @return {void} This function does not return anything.
- */
-function nop(): void {
-  // Do nothing
-}
-
 </script>

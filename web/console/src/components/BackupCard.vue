@@ -5,8 +5,8 @@ This website use:
 - And many others
 -->
 <template>
-    <div class="rounded-3xl bg-white text-slate-600 shadow-xl mt-10 p-10">
-        <h2 class="text-2xl font-bold leading-9 tracking-tight text-gray-500">{{ t('backup.title') }}</h2>
+    <div class="rounded-xl border border-slate-200/80 bg-white p-6 text-slate-600 shadow-2xs">
+        <h2 class="text-base font-semibold text-slate-900">{{ t('backup.title') }}</h2>
         <p class="mt-4">{{ t('backup.intro') }}</p>
         <p class="mt-2 font-semibold text-red-600">{{ t('backup.warning') }}</p>
         <p class="mt-2 text-sm">{{ t('backup.requires') }}</p>
