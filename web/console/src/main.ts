@@ -12,6 +12,7 @@ import { createWebHistory, createRouter, RouteRecordRaw, NavigationGuardNext } f
 import { createPinia } from 'pinia'
 import { addJsonLD } from "./config/StructuredLDJson"
 import { useUserStore } from '@/stores/sctgDeskStore';
+import { useProfileStore } from '@/stores/profileStore';
 import '@/index.css'
 import { RouteLocationNormalized } from 'vue-router'
 import { useVersionsStore } from '@/stores/versionsStore';
@@ -57,31 +58,53 @@ const router = createRouter({
 });
 
 /**
- * The navigation guard for the application.
+ * The Pinia store for the application.
  */
-router.beforeEach((to: RouteLocationNormalized, from: RouteLocationNormalized, next: NavigationGuardNext) => {
-    const store = useUserStore();
-    if (to.name !== 'login' && !store.user && !store.api_configuration) {
+const pinia = createPinia()
+
+/**
+ * The navigation guard for the application.
+ * Restores any persisted browser session from localStorage and verifies it against the server.
+ */
+router.beforeEach(async (to: RouteLocationNormalized, _from: RouteLocationNormalized, next: NavigationGuardNext) => {
+    const store = useUserStore(pinia);
+    const profileStore = useProfileStore(pinia);
+    if (!store.user || !store.api_configuration?.accessToken) {
+        store.restoreSession();
+    }
+    const hasSession = Boolean(store.user && store.api_configuration?.accessToken);
+    if (hasSession && !profileStore.loaded) {
+        const valid = await profileStore.load();
+        if (!valid) {
+            store.clearSession();
+            profileStore.reset();
+            if (to.name !== 'login') {
+                next({ name: 'login' });
+                return;
+            }
+            next();
+            return;
+        }
+    }
+    const stillSignedIn = Boolean(store.user && store.api_configuration?.accessToken);
+    if (to.name !== 'login' && !stillSignedIn) {
         next({ name: 'login' });
+    } else if (to.name === 'login' && stillSignedIn && !to.query.oidc_code) {
+        next({ name: 'index' });
     } else {
         next();
     }
 });
 
 /**
- * The Pinia store for the application.
- */
-const pinia = createPinia()
-
-/**
  * The application instance.
  */
-createApp(App).use(router)
-    .use(pinia)
+createApp(App).use(pinia)
+    .use(router)
     .mount('#app')
 addJsonLD();
 
 /**
  * Fetches the versions into the main pinia store.
  */
-useVersionsStore().fetchVersions();
+useVersionsStore(pinia).fetchVersions();

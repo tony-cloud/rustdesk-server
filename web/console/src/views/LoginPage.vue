@@ -132,6 +132,7 @@ function handleLogin(e: SubmitEvent): void {
             userStore.user = data.user;
             userStore.api_configuration = configuration;
             userStore.api_configuration.accessToken = data.access_token as any;
+            userStore.persistSession();
             useProfileStore().load().finally(() => router.push({ name: 'index' }));
         } else {
             setLoginResult(t('login.wrongCredentials'));
@@ -359,6 +360,7 @@ async function oidcAuth_step2(): Promise<'ok' | 'pending' | string> {
             email: payload.user.email,
         };
         userStore.api_configuration = configuration;
+        userStore.persistSession();
         password.value = '';
         return 'ok';
     } catch (err: any) {

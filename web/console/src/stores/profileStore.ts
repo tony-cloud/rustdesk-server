@@ -85,7 +85,7 @@ export const useProfileStore = defineStore('profile', {
       if (admin) return true
       return ['dashboard', 'devices', 'addressBooks', 'connections', 'apiKeys'].includes(cap)
     },
-    async load(): Promise<void> {
+    async load(): Promise<boolean> {
       try {
         const profile = (await apiRequest<Profile>('get', '/api/user/profile')).data
         this.avatar = profile.avatar ?? null
@@ -100,10 +100,25 @@ export const useProfileStore = defineStore('profile', {
         this.groupName = profile.group_name || 'Default'
         this.capabilities = Array.isArray(profile.capabilities) ? profile.capabilities : []
         this.loaded = true
+        const userStore = useUserStore()
+        if (userStore.user) {
+          userStore.user = {
+            ...userStore.user,
+            name: profile.name || userStore.user.name,
+            email: profile.email ?? userStore.user.email,
+            admin: profile.admin,
+          }
+          userStore.persistSession()
+        }
         if (isLocale(profile.language)) {
           setLocale(profile.language)
         }
-      } catch {
+      } catch (err: any) {
+        const status = err?.response?.status
+        if (status === 401 || status === 403) {
+          this.reset()
+          return false
+        }
         this.avatar = null
         this.loaded = true
       }
@@ -113,6 +128,7 @@ export const useProfileStore = defineStore('profile', {
       } catch {
         this.webClientUrl = null
       }
+      return true
     },
     async saveAvatar(avatar: string | null): Promise<void> {
       const profile = (await apiRequest<Profile>('put', '/api/user/profile', { data: { avatar } })).data

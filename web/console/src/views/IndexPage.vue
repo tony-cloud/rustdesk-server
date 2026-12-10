@@ -299,12 +299,41 @@ const router = useRouter()
 const profileStore = useProfileStore()
 const { locale, locales } = useI18n()
 
+const VALID_PAGES = new Set([
+  'dashboard',
+  'devices',
+  'addressBooks',
+  'connections',
+  'users',
+  'groups',
+  'tenants',
+  'policy',
+  'apiKeys',
+  'backup',
+  'settings',
+  'userSettings',
+])
+
+function initialPage(): string {
+  try {
+    const saved = sessionStorage.getItem('sctgdesk.currentPage')
+    if (saved && VALID_PAGES.has(saved)) return saved
+  } catch {
+    // Ignore storage error.
+  }
+  return 'dashboard'
+}
+
 const mobileMenuOpen = ref(false)
-const currentPage = ref('dashboard')
+const currentPage = ref(initialPage())
 
 onMounted(() => {
   if (!profileStore.loaded) {
-    profileStore.load()
+    profileStore.load().then((ok) => {
+      if (!ok) {
+        finishLogout()
+      }
+    })
   }
 })
 
@@ -378,6 +407,11 @@ const pageTitle = computed(() => {
 function selectPage(page: string): void {
   currentPage.value = page
   mobileMenuOpen.value = false
+  try {
+    sessionStorage.setItem('sctgdesk.currentPage', page)
+  } catch {
+    // Ignore storage error.
+  }
 }
 
 async function switchLanguage(code: string): Promise<void> {
@@ -419,19 +453,21 @@ async function copyToken(): Promise<void> {
 function logout(): void {
   const loginApi = new LoginApi(userStore.api_configuration)
   loginApi
-    .logout({ id: userStore.user.name, uuid: '' })
-    .then((response) => {
-      if (response.status == 200) {
-        finishLogout()
-      }
+    .logout({ id: userStore.user?.name ?? '', uuid: '' })
+    .then(() => {
+      finishLogout()
     })
-    .catch(() => {
-      alert(t('userMenu.unableToLogout'))
+    .catch((err) => {
+      if (err?.response?.status === 401) {
+        finishLogout()
+      } else {
+        alert(t('userMenu.unableToLogout'))
+      }
     })
 }
 
 function finishLogout(): void {
-  userStore.$reset()
+  userStore.clearSession()
   profileStore.reset()
   router.replace({ name: 'login' })
 }
