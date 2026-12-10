@@ -255,6 +255,17 @@ CREATE TABLE IF NOT EXISTS policy_authority (
 );
 INSERT OR IGNORE INTO policy_authority (id, revision) VALUES (1, 0);
 
+CREATE TABLE IF NOT EXISTS policy_template (
+    id text PRIMARY KEY NOT NULL,
+    name text NOT NULL UNIQUE,
+    description text NOT NULL DEFAULT '',
+    is_default integer NOT NULL DEFAULT 0 CHECK(is_default IN (0, 1)),
+    created_at integer NOT NULL DEFAULT(unixepoch()),
+    updated_at integer NOT NULL DEFAULT(unixepoch())
+);
+CREATE UNIQUE INDEX IF NOT EXISTS policy_template_single_default
+    ON policy_template(is_default) WHERE is_default = 1;
+
 CREATE TABLE IF NOT EXISTS policy_group (
     id text PRIMARY KEY NOT NULL,
     name text NOT NULL UNIQUE
@@ -265,8 +276,14 @@ CREATE TABLE IF NOT EXISTS policy_device (
 );
 CREATE INDEX IF NOT EXISTS policy_device_group ON policy_device(group_id);
 
+CREATE TABLE IF NOT EXISTS policy_device_template (
+    device_guid text PRIMARY KEY NOT NULL REFERENCES policy_device(guid) ON DELETE CASCADE,
+    template_id text NOT NULL REFERENCES policy_template(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS policy_device_template_id ON policy_device_template(template_id);
+
 CREATE TABLE IF NOT EXISTS policy_scope (
-    kind text NOT NULL CHECK(kind IN ('global', 'group', 'device')),
+    kind text NOT NULL CHECK(kind IN ('global', 'template', 'group', 'device')),
     id text NOT NULL,
     rules text NOT NULL CHECK(json_valid(rules)),
     PRIMARY KEY (kind, id)

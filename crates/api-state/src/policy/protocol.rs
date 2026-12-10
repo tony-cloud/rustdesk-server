@@ -1,6 +1,9 @@
 use super::{
     catalog, revision, sha256_hex,
-    store::{audit, bump, current_revision, device_group, resolve, PolicyStore},
+    store::{
+        audit, bump, current_revision, device_group, effective_device_template, resolve,
+        PolicyStore,
+    },
     valid_device_guid, PolicyError, ResolvedRules, Rules, Scope,
 };
 use base64::prelude::{Engine as _, BASE64_STANDARD};
@@ -28,6 +31,7 @@ const CATALOG_38_SHA256: &str = "9a1007764213857e4b6852d4c05305c21892318630af1b4
 const CATALOG_50_SHA256: &str = "e33204b23a8184b5f572b1a1b95cddc12ac5e67613dd90340afd9122bb3a3d59";
 const CATALOG_54_SHA256: &str = "038a88189f4293b1cb58f1e8df470044a1ea7d95552062dd50a8760df28dbaef";
 const CATALOG_59_SHA256: &str = "ea70e1e952d4740f2342a49417650b8d2f833996643fbd1ba50e0634c0707b9f";
+const CATALOG_72_SHA256: &str = "d4beea19472a0e19ebdce4b3582f11f1d0793418283bda3cb65c4fe98e7c4f5f";
 
 const SCHEMA: u32 = 1;
 const CHALLENGE_PREFIX: &[u8] = b"TcDesk/policy/v1/challenge\0";
@@ -587,6 +591,7 @@ impl PolicyStore<'_> {
                     | CATALOG_50_SHA256
                     | CATALOG_54_SHA256
                     | CATALOG_59_SHA256
+                    | CATALOG_72_SHA256
             )
             && proof.catalog_sha256 == *catalog_hash;
         if proof.catalog_sha256 != *expected && !upgraded_client_awaiting_revocation {
@@ -661,8 +666,9 @@ async fn active_snapshot(
     revision: i64,
     platform: &str,
 ) -> Result<(Signed, String), PolicyError> {
+    let template = effective_device_template(conn, &scope.id).await?;
     let group = device_group(conn, &scope.id).await?;
-    let mut rules = resolve(conn, scope, group.as_deref()).await?;
+    let mut rules = resolve(conn, scope, template.as_deref(), group.as_deref()).await?;
     let catalog = catalog()?;
     Rules {
         defaults: rules

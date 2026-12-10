@@ -122,7 +122,7 @@ async fn policy_console_authorization_and_precedence() {
     assert!(catalog["catalog"]["entries"].as_array().unwrap().len() >= 149);
     for invalid in [
         json!({"defaults":{"app-name":"New name"},"enforced":{}}),
-        json!({"defaults":{"approve-mode":"password"},"enforced":{}}),
+        json!({"defaults":{"approve-mode":"invalid-mode"},"enforced":{}}),
         json!({"defaults":{"unknown":false},"enforced":{}}),
         json!({"defaults":{"enable-confirm-closing-tabs":"N"},"enforced":{}}),
         json!({"defaults":{},"enforced":{"enable-clipboard":true}}),
@@ -266,4 +266,281 @@ async fn policy_console_authorization_and_precedence() {
     assert_eq!(first["actor"], "policy-admin");
     assert_eq!(first["action"], "group_delete");
     assert_eq!(first["revision"], "7");
+}
+
+#[rocket::async_test]
+async fn policy_templates_default_assignment_cloning_and_precedence() {
+    let temp = Sandbox::new();
+    let state = ApiState::new_with_db(temp.0.join("db.sqlite3")).await;
+    state.policy().initialize_catalog().await.unwrap();
+    let admin = account(&state, "template-admin", true).await;
+
+    // Seed two registered peers with distinct machine UUIDs to verify Devices view mapping.
+    let guid_a_raw = b"client-machine-alpha";
+    let guid_b_raw = b"client-machine-beta";
+    let guid_a = base64::prelude::Engine::encode(&base64::prelude::BASE64_STANDARD, guid_a_raw);
+    let guid_b = base64::prelude::Engine::encode(&base64::prelude::BASE64_STANDARD, guid_b_raw);
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(temp.0.join("db.sqlite3")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO peer (guid, id, uuid, pk, info) VALUES (randomblob(16), '100001', ?, randomblob(32), '{\"hostname\":\"kiosk-01\"}')")
+        .bind(&guid_a_raw[..])
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO peer (guid, id, uuid, pk, info) VALUES (randomblob(16), '100002', ?, randomblob(32), '{\"hostname\":\"staff-02\"}')")
+        .bind(&guid_b_raw[..])
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let client = Client::tracked(mount(rocket::build().manage(state), None))
+        .await
+        .unwrap();
+
+    // Server boots with a built-in Default config template.
+    let initial = call(
+        &client,
+        &admin,
+        Method::Get,
+        "/templates",
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    let default_id = initial["default_template_id"].as_str().unwrap().to_owned();
+    assert_eq!(initial["templates"].as_array().unwrap().len(), 1);
+    assert_eq!(initial["templates"][0]["name"], "Default");
+    assert_eq!(initial["templates"][0]["is_default"], true);
+    let mut rev = initial["revision"].as_str().unwrap().to_owned();
+
+    // Configure formerly build-only & local-admin-only settings on the Default template.
+    let published = call(
+        &client,
+        &admin,
+        Method::Put,
+        &format!("/scopes/template/{default_id}"),
+        json!({
+            "base_revision": rev,
+            "rules": {
+                "defaults": {
+                    "allow-hide-cm": true,
+                    "hide-recording-button": true,
+                    "whitelist": "10.0.0.0/8"
+                },
+                "enforced": {
+                    "hide-stop-service": true,
+                    "hide-tray": false,
+                    "access-mode": "full"
+                }
+            }
+        }),
+        Status::Ok,
+    )
+    .await;
+    rev = published["revision"].as_str().unwrap().to_owned();
+
+    // Unassigned clients automatically inherit the Default template.
+    let scope_a = call(
+        &client,
+        &admin,
+        Method::Get,
+        &format!("/scopes/device/{}", urlencoding::encode(&guid_a)),
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    assert!(scope_a["template_id"].is_null());
+    assert_eq!(scope_a["effective_template_id"], default_id);
+    assert_eq!(
+        scope_a["inherited"]["defaults"]["allow-hide-cm"]["value"],
+        true
+    );
+    assert_eq!(
+        scope_a["inherited"]["defaults"]["allow-hide-cm"]["scope"]["kind"],
+        "template"
+    );
+    assert_eq!(
+        scope_a["inherited"]["enforced"]["hide-stop-service"]["value"],
+        true
+    );
+
+    // Clone Default into a specialized "Kiosk" template and customize it.
+    let created = call(
+        &client,
+        &admin,
+        Method::Post,
+        "/templates",
+        json!({
+            "base_revision": rev,
+            "name": "Kiosk",
+            "description": "Locked-down unattended kiosks",
+            "clone_from_id": default_id
+        }),
+        Status::Ok,
+    )
+    .await;
+    let kiosk_id = created["id"].as_str().unwrap().to_owned();
+    rev = created["revision"].as_str().unwrap().to_owned();
+
+    let kiosk_scope = call(
+        &client,
+        &admin,
+        Method::Get,
+        &format!("/scopes/template/{kiosk_id}"),
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    assert_eq!(
+        kiosk_scope["rules"]["defaults"]["hide-recording-button"],
+        true
+    );
+    assert_eq!(kiosk_scope["rules"]["enforced"]["hide-stop-service"], true);
+
+    let updated_kiosk = call(
+        &client,
+        &admin,
+        Method::Put,
+        &format!("/scopes/template/{kiosk_id}"),
+        json!({
+            "base_revision": rev,
+            "rules": {
+                "defaults": {},
+                "enforced": {
+                    "hide-stop-service": true,
+                    "hide-tray": true,
+                    "disable-settings": true,
+                    "conn-type": "incoming"
+                }
+            }
+        }),
+        Status::Ok,
+    )
+    .await;
+    rev = updated_kiosk["revision"].as_str().unwrap().to_owned();
+
+    // Assign client A to Kiosk while client B stays on Default.
+    let assigned = call(
+        &client,
+        &admin,
+        Method::Put,
+        &format!("/devices/{}/template", urlencoding::encode(&guid_a)),
+        json!({ "base_revision": rev, "template_id": kiosk_id }),
+        Status::Ok,
+    )
+    .await;
+    rev = assigned["revision"].as_str().unwrap().to_owned();
+
+    let scope_a = call(
+        &client,
+        &admin,
+        Method::Get,
+        &format!("/scopes/device/{}", urlencoding::encode(&guid_a)),
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    assert_eq!(scope_a["template_id"], kiosk_id);
+    assert_eq!(scope_a["effective_template_id"], kiosk_id);
+    assert_eq!(scope_a["inherited"]["enforced"]["hide-tray"]["value"], true);
+    assert_eq!(
+        scope_a["inherited"]["enforced"]["disable-settings"]["value"],
+        true
+    );
+    assert!(scope_a["inherited"]["defaults"].get("whitelist").is_none());
+
+    let scope_b = call(
+        &client,
+        &admin,
+        Method::Get,
+        &format!("/scopes/device/{}", urlencoding::encode(&guid_b)),
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    assert!(scope_b["template_id"].is_null());
+    assert_eq!(scope_b["effective_template_id"], default_id);
+    assert_eq!(
+        scope_b["inherited"]["enforced"]["hide-tray"]["value"],
+        false
+    );
+    assert_eq!(
+        scope_b["inherited"]["defaults"]["whitelist"]["value"],
+        "10.0.0.0/8"
+    );
+
+    // GET /devices maps registered peers with friendly hostnames and template assignments.
+    let devices_reply = call(
+        &client,
+        &admin,
+        Method::Get,
+        "/devices",
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    let devices = devices_reply["devices"].as_array().unwrap();
+    let dev_a = devices.iter().find(|d| d["guid"] == guid_a).unwrap();
+    assert_eq!(dev_a["peer_id"], "100001");
+    assert_eq!(dev_a["hostname"], "kiosk-01");
+    assert_eq!(dev_a["template_id"], kiosk_id);
+    let dev_b = devices.iter().find(|d| d["guid"] == guid_b).unwrap();
+    assert_eq!(dev_b["peer_id"], "100002");
+    assert_eq!(dev_b["hostname"], "staff-02");
+    assert!(dev_b["template_id"].is_null());
+    assert_eq!(dev_b["effective_template_id"], default_id);
+
+    // Deleting the active default template is rejected.
+    call(
+        &client,
+        &admin,
+        Method::Delete,
+        &format!("/templates/{default_id}"),
+        json!({ "base_revision": rev }),
+        Status::UnprocessableEntity,
+    )
+    .await;
+
+    // Switching default template to Kiosk updates unassigned client B automatically.
+    let switched = call(
+        &client,
+        &admin,
+        Method::Put,
+        &format!("/templates/{kiosk_id}/default"),
+        json!({ "base_revision": rev }),
+        Status::Ok,
+    )
+    .await;
+    rev = switched["revision"].as_str().unwrap().to_owned();
+
+    let scope_b_after = call(
+        &client,
+        &admin,
+        Method::Get,
+        &format!("/scopes/device/{}", urlencoding::encode(&guid_b)),
+        Value::Null,
+        Status::Ok,
+    )
+    .await;
+    assert_eq!(scope_b_after["effective_template_id"], kiosk_id);
+    assert_eq!(
+        scope_b_after["inherited"]["enforced"]["disable-settings"]["value"],
+        true
+    );
+
+    // Deleting the old non-default template succeeds cleanly.
+    let deleted = call(
+        &client,
+        &admin,
+        Method::Delete,
+        &format!("/templates/{default_id}"),
+        json!({ "base_revision": rev }),
+        Status::Ok,
+    )
+    .await;
+    assert_ne!(deleted["revision"], rev);
 }

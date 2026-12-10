@@ -2,7 +2,10 @@ mod protocol;
 mod store;
 
 pub use protocol::{ChallengeRequest, DeviceRequest, EnrollmentRequest, Signed, Signer};
-pub use store::{Assignment, GroupChange, RevisionChange, ScopeChange, TicketRequest};
+pub use store::{
+    Assignment, GroupChange, RevisionChange, ScopeChange, TemplateAssignment, TemplateChange,
+    TicketRequest,
+};
 
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
@@ -78,6 +81,11 @@ impl CatalogEntry {
                 && units >= f64::from(range.min)
                 && units <= f64::from(range.max)
                 && units / scale == value;
+        }
+        if self.value_type == "string" && self.allowed_values.is_empty() {
+            return value.as_str().is_some_and(|s| {
+                s.len() <= 1024 && !s.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+            });
         }
         (match self.value_type.as_str() {
             "bool" | "boolean" => value.is_boolean(),
@@ -187,6 +195,12 @@ impl Scope {
     pub fn parse(kind: &str, id: &str) -> Result<Self, PolicyError> {
         match kind {
             "global" if id == "all" => Ok(Self::global()),
+            "template" if Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id) => {
+                Ok(Self {
+                    kind: "template",
+                    id: id.into(),
+                })
+            }
             "group" if Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id) => Ok(Self {
                 kind: "group",
                 id: id.into(),

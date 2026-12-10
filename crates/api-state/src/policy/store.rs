@@ -4,11 +4,15 @@ use super::{
     revision, sha256_hex, valid_device_guid, PolicyError, ResolvedRules, Rules, Scope,
 };
 use crate::{bearer::AuthenticatedUserInfo, database::Database};
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
-use utils::Token;
+use std::collections::BTreeMap;
+use utils::{guid_into_uuid, Token};
 use uuid::Uuid;
+
+pub const DEFAULT_TEMPLATE_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 pub struct PolicyStore<'a> {
     pub(super) db: &'a Database,
@@ -40,6 +44,26 @@ pub struct GroupChange {
 pub struct Assignment {
     base_revision: String,
     group_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateChange {
+    base_revision: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    clone_from_id: Option<String>,
+    #[serde(default)]
+    is_default: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateAssignment {
+    base_revision: String,
+    template_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +118,59 @@ async fn group_exists(conn: &mut SqliteConnection, id: &str) -> Result<(), Polic
     exists.then_some(()).ok_or(PolicyError::NotFound)
 }
 
+async fn template_exists(conn: &mut SqliteConnection, id: &str) -> Result<(), PolicyError> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM policy_template WHERE id = ?)")
+            .bind(id)
+            .fetch_one(conn)
+            .await?;
+    exists.then_some(()).ok_or(PolicyError::NotFound)
+}
+
+async fn ensure_default_template(conn: &mut SqliteConnection) -> Result<(), PolicyError> {
+    sqlx::query(
+        "INSERT INTO policy_template (id, name, description, is_default)
+         SELECT ?, 'Default',
+                'Default configuration template applied to managed clients without a specific template assignment.',
+                1
+         WHERE NOT EXISTS (SELECT 1 FROM policy_template)",
+    )
+    .bind(DEFAULT_TEMPLATE_ID)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn default_template_id(conn: &mut SqliteConnection) -> Result<Option<String>, PolicyError> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM policy_template WHERE is_default = 1 LIMIT 1")
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+async fn device_template(
+    conn: &mut SqliteConnection,
+    guid: &str,
+) -> Result<Option<String>, PolicyError> {
+    Ok(
+        sqlx::query_scalar("SELECT template_id FROM policy_device_template WHERE device_guid = ?")
+            .bind(guid)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+pub(super) async fn effective_device_template(
+    conn: &mut SqliteConnection,
+    guid: &str,
+) -> Result<Option<String>, PolicyError> {
+    if let Some(assigned) = device_template(conn, guid).await? {
+        return Ok(Some(assigned));
+    }
+    default_template_id(conn).await
+}
+
 pub(super) async fn device_group(
     conn: &mut SqliteConnection,
     guid: &str,
@@ -124,12 +201,17 @@ async fn rules(conn: &mut SqliteConnection, scope: &Scope) -> Result<Rules, Poli
 async fn inherited(
     conn: &mut SqliteConnection,
     scope: &Scope,
+    template: Option<&str>,
     group: Option<&str>,
 ) -> Result<ResolvedRules, PolicyError> {
     let mut result = ResolvedRules::default();
     if scope.kind != "global" {
         let global = Scope::global();
         result.layer(&global, rules(conn, &global).await?);
+    }
+    if let Some(template) = template {
+        let template = Scope::parse("template", template)?;
+        result.layer(&template, rules(conn, &template).await?);
     }
     if let Some(group) = group {
         let group = Scope::parse("group", group)?;
@@ -141,9 +223,10 @@ async fn inherited(
 pub(super) async fn resolve(
     conn: &mut SqliteConnection,
     scope: &Scope,
+    template: Option<&str>,
     group: Option<&str>,
 ) -> Result<ResolvedRules, PolicyError> {
-    let mut result = inherited(conn, scope, group).await?;
+    let mut result = inherited(conn, scope, template, group).await?;
     result.layer(scope, rules(conn, scope).await?);
     Ok(result)
 }
@@ -152,6 +235,7 @@ impl PolicyStore<'_> {
     pub async fn initialize_catalog(&self) -> Result<(), PolicyError> {
         let current = &catalog()?.sha256;
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+        ensure_default_template(&mut tx).await?;
         let previous: Option<String> =
             sqlx::query_scalar("SELECT catalog_sha256 FROM policy_authority WHERE id = 1")
                 .fetch_one(&mut *tx)
@@ -223,14 +307,28 @@ impl PolicyStore<'_> {
         let mut tx = self.db.pool.begin().await?;
         if scope.kind == "group" {
             group_exists(&mut tx, &scope.id).await?;
+        } else if scope.kind == "template" {
+            template_exists(&mut tx, &scope.id).await?;
         }
-        let group = if scope.kind == "device" {
-            device_group(&mut tx, &scope.id).await?
+        let (template, effective_template, group) = if scope.kind == "device" {
+            let assigned = device_template(&mut tx, &scope.id).await?;
+            let effective = match &assigned {
+                Some(id) => Some(id.clone()),
+                None => default_template_id(&mut tx).await?,
+            };
+            let group = device_group(&mut tx, &scope.id).await?;
+            (assigned, effective, group)
         } else {
-            None
+            (None, None, None)
         };
         let rules = rules(&mut tx, &scope).await?;
-        let inherited = inherited(&mut tx, &scope, group.as_deref()).await?;
+        let inherited = inherited(
+            &mut tx,
+            &scope,
+            effective_template.as_deref(),
+            group.as_deref(),
+        )
+        .await?;
         let revision = current_revision(&mut tx).await?;
         let effective_report = if scope.kind == "device" {
             let stored: Option<String> = sqlx::query_scalar(
@@ -264,6 +362,7 @@ impl PolicyStore<'_> {
         versions.push(json!({ "revision": "0" }));
         Ok(
             json!({ "revision": revision.to_string(), "scope": scope, "group_id": group,
+            "template_id": template, "effective_template_id": effective_template,
             "rules": rules, "inherited": inherited, "effective_report": effective_report, "history": versions }),
         )
     }
@@ -284,6 +383,8 @@ impl PolicyStore<'_> {
             .await?;
         if scope.kind == "group" {
             group_exists(&mut tx, &scope.id).await?;
+        } else if scope.kind == "template" {
+            template_exists(&mut tx, &scope.id).await?;
         }
         let rules = match (change.rules, change.rollback_revision) {
             (Some(rules), None) => rules,
@@ -490,6 +591,289 @@ impl PolicyStore<'_> {
         Ok(json!({ "revision": revision.to_string() }))
     }
 
+    pub async fn templates(&self) -> Result<Value, PolicyError> {
+        let mut tx = self.db.pool.begin().await?;
+        let revision = current_revision(&mut tx).await?;
+        let default_id = default_template_id(&mut tx).await?;
+        let rows: Vec<(String, String, String, i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT t.id, t.name, t.description, t.is_default, COUNT(dt.device_guid), s.rules
+             FROM policy_template t
+             LEFT JOIN policy_device_template dt ON dt.template_id = t.id
+             LEFT JOIN policy_scope s ON s.kind = 'template' AND s.id = t.id
+             GROUP BY t.id
+             ORDER BY t.is_default DESC, t.name ASC",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let templates = rows
+            .into_iter()
+            .map(|(id, name, description, is_default, devices, rules_json)| {
+                let rule_count = rules_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Rules>(raw).ok())
+                    .map(|r| r.defaults.len() + r.enforced.len())
+                    .unwrap_or(0);
+                json!({
+                    "id": id,
+                    "name": name,
+                    "description": description,
+                    "is_default": is_default != 0,
+                    "devices": devices,
+                    "rule_count": rule_count,
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "revision": revision.to_string(),
+            "default_template_id": default_id,
+            "templates": templates,
+        }))
+    }
+
+    pub async fn save_template(
+        &self,
+        admin: &AuthenticatedUserInfo,
+        id: Option<&str>,
+        change: TemplateChange,
+    ) -> Result<Value, PolicyError> {
+        let name = change.name.trim();
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err(bad("Enter a template name of 1 to 80 characters"));
+        }
+        let description = change.description.as_deref().unwrap_or("").trim();
+        if description.chars().count() > 500
+            || description
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(bad("Template description must be at most 500 characters"));
+        }
+        let new_id = Uuid::new_v4().to_string();
+        let target = Scope::parse("template", id.unwrap_or(&new_id))?;
+        let action = if id.is_some() {
+            "template_update"
+        } else {
+            "template_create"
+        };
+        let (mut tx, _) = self
+            .edit(admin, &change.base_revision, action, &target)
+            .await?;
+
+        let cloned_rules = if id.is_none() {
+            if let Some(source_id) = change.clone_from_id.as_deref().filter(|s| !s.is_empty()) {
+                let source = Scope::parse("template", source_id)?;
+                template_exists(&mut tx, &source.id).await?;
+                Some(rules(&mut tx, &source).await?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let make_default = change.is_default == Some(true);
+        if make_default {
+            sqlx::query("UPDATE policy_template SET is_default = 0 WHERE is_default = 1")
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        let result = if id.is_some() {
+            if make_default {
+                sqlx::query(
+                    "UPDATE policy_template SET name = ?, description = ?, is_default = 1, updated_at = unixepoch() WHERE id = ?",
+                )
+            } else {
+                sqlx::query(
+                    "UPDATE policy_template SET name = ?, description = ?, updated_at = unixepoch() WHERE id = ?",
+                )
+            }
+            .bind(name)
+            .bind(description)
+            .bind(&target.id)
+            .execute(&mut *tx)
+            .await
+        } else {
+            sqlx::query(
+                "INSERT INTO policy_template (id, name, description, is_default) VALUES (?, ?, ?, ?)",
+            )
+            .bind(&target.id)
+            .bind(name)
+            .bind(description)
+            .bind(if make_default { 1_i64 } else { 0_i64 })
+            .execute(&mut *tx)
+            .await
+        };
+
+        match result {
+            Ok(result) if result.rows_affected() == 0 => return Err(PolicyError::NotFound),
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                return Err(bad("A config template already has this name"));
+            }
+            result => {
+                result?;
+            }
+        }
+
+        let scope_rules_json = if let Some(cloned) = cloned_rules {
+            let serialized = serde_json::to_string(&cloned)?;
+            sqlx::query(
+                "INSERT INTO policy_scope (kind, id, rules) VALUES ('template', ?, ?)
+                 ON CONFLICT (kind, id) DO UPDATE SET rules = excluded.rules",
+            )
+            .bind(&target.id)
+            .bind(&serialized)
+            .execute(&mut *tx)
+            .await?;
+            Some(serialized)
+        } else {
+            None
+        };
+
+        let revision = bump(&mut tx).await?;
+        audit(
+            &mut tx,
+            &admin.username,
+            action,
+            &target,
+            revision,
+            "published",
+            scope_rules_json.as_deref(),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(json!({ "id": target.id, "revision": revision.to_string() }))
+    }
+
+    pub async fn set_default_template(
+        &self,
+        admin: &AuthenticatedUserInfo,
+        id: &str,
+        change: RevisionChange,
+    ) -> Result<Value, PolicyError> {
+        let target = Scope::parse("template", id)?;
+        let (mut tx, _) = self
+            .edit(admin, &change.base_revision, "template_default", &target)
+            .await?;
+        template_exists(&mut tx, &target.id).await?;
+        sqlx::query("UPDATE policy_template SET is_default = 0 WHERE is_default = 1")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE policy_template SET is_default = 1, updated_at = unixepoch() WHERE id = ?",
+        )
+        .bind(&target.id)
+        .execute(&mut *tx)
+        .await?;
+        let revision = bump(&mut tx).await?;
+        audit(
+            &mut tx,
+            &admin.username,
+            "template_default",
+            &target,
+            revision,
+            "published",
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(json!({ "revision": revision.to_string() }))
+    }
+
+    pub async fn delete_template(
+        &self,
+        admin: &AuthenticatedUserInfo,
+        id: &str,
+        change: RevisionChange,
+    ) -> Result<Value, PolicyError> {
+        let target = Scope::parse("template", id)?;
+        let (mut tx, _) = self
+            .edit(admin, &change.base_revision, "template_delete", &target)
+            .await?;
+        let is_default: Option<i64> =
+            sqlx::query_scalar("SELECT is_default FROM policy_template WHERE id = ?")
+                .bind(&target.id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(is_default) = is_default else {
+            return Err(PolicyError::NotFound);
+        };
+        if is_default != 0 {
+            return Err(bad(
+                "Set another default template before deleting the current default template",
+            ));
+        }
+        sqlx::query("DELETE FROM policy_device_template WHERE template_id = ?")
+            .bind(&target.id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM policy_scope WHERE kind = 'template' AND id = ?")
+            .bind(&target.id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM policy_template WHERE id = ?")
+            .bind(&target.id)
+            .execute(&mut *tx)
+            .await?;
+        let revision = bump(&mut tx).await?;
+        audit(
+            &mut tx,
+            &admin.username,
+            "template_delete",
+            &target,
+            revision,
+            "published",
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(json!({ "revision": revision.to_string() }))
+    }
+
+    pub async fn assign_template(
+        &self,
+        admin: &AuthenticatedUserInfo,
+        guid: &str,
+        change: TemplateAssignment,
+    ) -> Result<Value, PolicyError> {
+        let target = Scope::parse("device", guid)?;
+        let (mut tx, _) = self
+            .edit(admin, &change.base_revision, "assign_template", &target)
+            .await?;
+        remember_device(&mut tx, guid).await?;
+        if let Some(id) = &change.template_id {
+            let template_scope = Scope::parse("template", id)?;
+            template_exists(&mut tx, &template_scope.id).await?;
+            sqlx::query(
+                "INSERT INTO policy_device_template (device_guid, template_id) VALUES (?, ?)
+                 ON CONFLICT (device_guid) DO UPDATE SET template_id = excluded.template_id",
+            )
+            .bind(guid)
+            .bind(&template_scope.id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query("DELETE FROM policy_device_template WHERE device_guid = ?")
+                .bind(guid)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let revision = bump(&mut tx).await?;
+        audit(
+            &mut tx,
+            &admin.username,
+            "assign_template",
+            &target,
+            revision,
+            "published",
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(json!({ "revision": revision.to_string() }))
+    }
+
     pub async fn ticket(
         &self,
         admin: &AuthenticatedUserInfo,
@@ -581,12 +965,99 @@ impl PolicyStore<'_> {
     }
 
     pub async fn devices(&self) -> Result<Value, PolicyError> {
-        let rows: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT guid, group_id FROM policy_device ORDER BY guid")
-                .fetch_all(&self.db.pool)
-                .await?;
-        Ok(json!({ "devices": rows.into_iter().map(|(guid, group_id)|
-            json!({ "guid": guid, "group_id": group_id })).collect::<Vec<_>>() }))
+        let mut tx = self.db.pool.begin().await?;
+        let revision = current_revision(&mut tx).await?;
+        let default_template = default_template_id(&mut tx).await?;
+
+        let policy_rows: Vec<(String, Option<String>, Option<String>, bool)> = sqlx::query_as(
+            "SELECT d.guid, d.group_id, dt.template_id,
+                    EXISTS(SELECT 1 FROM policy_enrollment e
+                           WHERE e.device_guid = d.guid AND e.revoked_revision IS NULL)
+             FROM policy_device d
+             LEFT JOIN policy_device_template dt ON dt.device_guid = d.guid
+             ORDER BY d.guid",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let peer_rows: Vec<(Vec<u8>, String, Vec<u8>, String)> = sqlx::query_as(
+            "SELECT guid, id, uuid, info FROM peer WHERE length(uuid) BETWEEN 1 AND 256",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        struct DeviceRecord {
+            group_id: Option<String>,
+            template_id: Option<String>,
+            peer_id: Option<String>,
+            peer_guid: Option<String>,
+            hostname: Option<String>,
+            enrolled: bool,
+        }
+
+        let mut by_guid: BTreeMap<String, DeviceRecord> = BTreeMap::new();
+        for (guid, group_id, template_id, enrolled) in policy_rows {
+            by_guid.insert(
+                guid,
+                DeviceRecord {
+                    group_id,
+                    template_id,
+                    peer_id: None,
+                    peer_guid: None,
+                    hostname: None,
+                    enrolled,
+                },
+            );
+        }
+        for (peer_guid_bytes, peer_id, uuid_bytes, info_raw) in peer_rows {
+            let device_guid = BASE64_STANDARD.encode(&uuid_bytes);
+            if !valid_device_guid(&device_guid) {
+                continue;
+            }
+            let peer_guid = guid_into_uuid(peer_guid_bytes);
+            let hostname = serde_json::from_str::<Value>(&info_raw)
+                .ok()
+                .and_then(|v| v.get("hostname").and_then(Value::as_str).map(str::to_owned))
+                .filter(|h| !h.is_empty());
+            let entry = by_guid.entry(device_guid).or_insert(DeviceRecord {
+                group_id: None,
+                template_id: None,
+                peer_id: None,
+                peer_guid: None,
+                hostname: None,
+                enrolled: false,
+            });
+            entry.peer_id = Some(peer_id);
+            entry.peer_guid = peer_guid;
+            entry.hostname = hostname;
+        }
+
+        let devices = by_guid
+            .into_iter()
+            .map(|(guid, record)| {
+                let effective_template_id = record
+                    .template_id
+                    .clone()
+                    .or_else(|| default_template.clone());
+                json!({
+                    "guid": guid,
+                    "group_id": record.group_id,
+                    "template_id": record.template_id,
+                    "effective_template_id": effective_template_id,
+                    "peer_id": record.peer_id,
+                    "peer_guid": record.peer_guid,
+                    "hostname": record.hostname,
+                    "enrolled": record.enrolled,
+                })
+            })
+            .collect::<Vec<_>>();
+
+        Ok(json!({
+            "revision": revision.to_string(),
+            "default_template_id": default_template,
+            "devices": devices,
+        }))
     }
 
     pub async fn status(&self, guid: &str) -> Result<Value, PolicyError> {
@@ -596,6 +1067,11 @@ impl PolicyStore<'_> {
         let mut tx = self.db.pool.begin().await?;
         let revision = current_revision(&mut tx).await?;
         let group_id = device_group(&mut tx, guid).await?;
+        let template_id = device_template(&mut tx, guid).await?;
+        let effective_template_id = match &template_id {
+            Some(id) => Some(id.clone()),
+            None => default_template_id(&mut tx).await?,
+        };
         let ticket_pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM policy_ticket WHERE device_guid = ? AND
                 enrollment_id IS NULL AND expires_at > unixepoch())",
@@ -629,7 +1105,13 @@ impl PolicyStore<'_> {
                         && sources.values().any(|source| source == "unsupported") =>
                 {
                     let scope = Scope::parse("device", guid)?;
-                    let resolved = resolve(&mut tx, &scope, group_id.as_deref()).await?;
+                    let resolved = resolve(
+                        &mut tx,
+                        &scope,
+                        effective_template_id.as_deref(),
+                        group_id.as_deref(),
+                    )
+                    .await?;
                     sources.retain(|key, source| {
                         source != "unsupported"
                             || resolved.defaults.contains_key(key)
@@ -660,7 +1142,9 @@ impl PolicyStore<'_> {
         };
         tx.commit().await?;
         Ok(
-            json!({ "revision": revision.to_string(), "group_id": group_id, "ticket_pending": ticket_pending, "enrollment": enrollment }),
+            json!({ "revision": revision.to_string(), "group_id": group_id,
+            "template_id": template_id, "effective_template_id": effective_template_id,
+            "ticket_pending": ticket_pending, "enrollment": enrollment }),
         )
     }
 

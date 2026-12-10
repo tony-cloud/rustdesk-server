@@ -108,7 +108,13 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert_eq!(predecessor_59["catalog_sha256"], CATALOG_59_SHA256);
     assert_eq!(predecessor_59["revision"], "9007199254740993");
     assert_eq!(predecessor_59["disposition"], "active");
+    let predecessor_72 =
+        check_snapshot(&fixture["predecessor_72_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_72["catalog_sha256"], CATALOG_72_SHA256);
+    assert_eq!(predecessor_72["revision"], "9007199254740993");
+    assert_eq!(predecessor_72["disposition"], "active");
     let mut rules = ResolvedRules::default();
+    let template = Scope::parse("template", crate::policy::store::DEFAULT_TEMPLATE_ID).unwrap();
     let device = Scope::parse("device", GUID).unwrap();
     rules.layer(
         &Scope::global(),
@@ -123,6 +129,23 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
                 "show-monitors-toolbar": true, "show-remote-cursor": true, "sync-ab-tags": true,
                 "theme": "system", "use-texture-render": false, "view-style": "adaptive", "zoom-cursor": true},
             "enforced": {},
+        }))
+        .unwrap(),
+    );
+    rules.layer(
+        &template,
+        serde_json::from_value(json!({
+            "defaults": {
+                "allow-hide-cm": true,
+                "hide-recording-button": true,
+                "whitelist": "10.0.0.0/8"
+            },
+            "enforced": {
+                "access-mode": "full",
+                "direct-access-port": 21118,
+                "hide-stop-service": true,
+                "temporary-password-length": 8
+            },
         }))
         .unwrap(),
     );
@@ -176,6 +199,23 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         serde_json::to_value(predecessor_revocation).unwrap(),
         fixture["predecessor_59_revocation"]
     );
+    let predecessor_72_revocation = Snapshot {
+        schema_version: SCHEMA,
+        authority: &signer.authority,
+        device_guid: GUID,
+        enrollment_id: fixture["enrollment_id"].as_str().unwrap(),
+        revision: "9007199254740994".into(),
+        disposition: "revoked",
+        catalog_sha256: CATALOG_72_SHA256,
+        rules: ResolvedRules::default(),
+        unsupported: Vec::new(),
+    }
+    .sign(&signer)
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(predecessor_72_revocation).unwrap(),
+        fixture["predecessor_72_revocation"]
+    );
 }
 
 #[test]
@@ -189,7 +229,7 @@ fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() 
             .iter()
             .filter(|entry| !entry.modes.is_empty())
             .count(),
-        72
+        136
     );
     let check = |input| {
         serde_json::from_value::<Rules>(input)
@@ -198,7 +238,25 @@ fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() 
             .is_ok()
     };
     assert!(check(
-        json!({"defaults": {"show-remote-cursor": false}, "enforced": {}})
+        json!({"defaults": {"show-remote-cursor": false, "allow-hide-cm": true, "hide-recording-button": true, "hide-stop-service": true, "whitelist": "10.0.0.0/8", "direct-access-port": 21118, "temporary-password-length": 8, "access-mode": "view", "approve-mode": "password", "conn-type": "incoming", "disable-settings": true}, "enforced": {"hide-stop-service": true, "allow-hide-cm": true, "hide-recording-button": false, "hide-tray": true}})
+    ));
+    assert!(!check(
+        json!({"defaults": {"direct-access-port": 0}, "enforced": {}})
+    ));
+    assert!(!check(
+        json!({"defaults": {"direct-access-port": 65536}, "enforced": {}})
+    ));
+    assert!(!check(
+        json!({"defaults": {"temporary-password-length": 7}, "enforced": {}})
+    ));
+    assert!(!check(
+        json!({"defaults": {"approve-mode": "invalid"}, "enforced": {}})
+    ));
+    assert!(!check(
+        json!({"defaults": {"whitelist": "bad\nline"}, "enforced": {}})
+    ));
+    assert!(!check(
+        json!({"defaults": {"app-name": "Other"}, "enforced": {}})
     ));
     for (key, allowed, domain, effect) in [
         (
@@ -863,6 +921,8 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         (CATALOG_54_SHA256, Some(41_i64)),
         (CATALOG_59_SHA256, None),
         (CATALOG_59_SHA256, Some(41_i64)),
+        (CATALOG_72_SHA256, None),
+        (CATALOG_72_SHA256, Some(41_i64)),
     ] {
         let temp = Sandbox::new();
         let state = temp.state().await;

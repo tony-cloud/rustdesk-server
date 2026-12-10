@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use state::{
     policy::{
         self, Assignment, ChallengeRequest, DeviceRequest, EnrollmentRequest, GroupChange,
-        PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer, TicketRequest,
+        PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer, TemplateAssignment,
+        TemplateChange, TicketRequest,
     },
     ApiState,
 };
@@ -42,8 +43,14 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             post_group,
             put_group,
             delete_group,
+            get_templates,
+            post_template,
+            put_template,
+            delete_template,
+            put_default_template,
             devices,
             assign,
+            assign_template,
             ticket,
             revoke,
             device_status,
@@ -239,6 +246,70 @@ async fn delete_group(
     )
 }
 
+#[get("/templates")]
+async fn get_templates(_admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
+    reply(state.policy().templates().await)
+}
+
+#[post("/templates", format = "json", data = "<change>")]
+async fn post_template(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    change: Json<TemplateChange>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .save_template(&admin.info, None, change.into_inner())
+            .await,
+    )
+}
+
+#[put("/templates/<id>", format = "json", data = "<change>")]
+async fn put_template(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    id: &str,
+    change: Json<TemplateChange>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .save_template(&admin.info, Some(id), change.into_inner())
+            .await,
+    )
+}
+
+#[delete("/templates/<id>", format = "json", data = "<change>")]
+async fn delete_template(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    id: &str,
+    change: Json<RevisionChange>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .delete_template(&admin.info, id, change.into_inner())
+            .await,
+    )
+}
+
+#[put("/templates/<id>/default", format = "json", data = "<change>")]
+async fn put_default_template(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    id: &str,
+    change: Json<RevisionChange>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .set_default_template(&admin.info, id, change.into_inner())
+            .await,
+    )
+}
+
 #[get("/devices")]
 async fn devices(_admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
     reply(state.policy().devices().await)
@@ -255,6 +326,21 @@ async fn assign(
         state
             .policy()
             .assign(&admin.info, guid, change.into_inner())
+            .await,
+    )
+}
+
+#[put("/devices/<guid>/template", format = "json", data = "<change>")]
+async fn assign_template(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    guid: &str,
+    change: Json<TemplateAssignment>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .assign_template(&admin.info, guid, change.into_inner())
             .await,
     )
 }
