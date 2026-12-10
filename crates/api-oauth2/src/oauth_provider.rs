@@ -54,7 +54,10 @@ pub fn decode_oauth_id_token(
     struct Claims {
         iss: String,
         sub: String,
+        #[serde(default)]
         name: String,
+        #[serde(default)]
+        preferred_username: String,
         #[serde(default)]
         email: String,
     }
@@ -68,14 +71,23 @@ pub fn decode_oauth_id_token(
         .map_err(|_| Oauth2Error::DecodeIdTokenError)?;
     let claims: Claims =
         serde_json::from_slice(&claims).map_err(|_| Oauth2Error::DecodeIdTokenError)?;
-    if claims.iss.is_empty() || claims.sub.is_empty() || claims.name.trim().is_empty() {
+    let username = if !claims.name.trim().is_empty() {
+        claims.name.trim().to_string()
+    } else if !claims.preferred_username.trim().is_empty() {
+        claims.preferred_username.trim().to_string()
+    } else if !claims.email.trim().is_empty() {
+        claims.email.trim().to_string()
+    } else {
+        return Err(Oauth2Error::DecodeIdTokenError);
+    };
+    if claims.iss.is_empty() || claims.sub.is_empty() {
         return Err(Oauth2Error::DecodeIdTokenError);
     }
     Ok(OAuthResponse {
         // A different configured endpoint cannot claim identities issued by this endpoint.
         issuer: format!("{token_endpoint}\n{}", claims.iss),
         subject: claims.sub,
-        username: claims.name,
-        email: claims.email,
+        username,
+        email: claims.email.trim().to_string(),
     })
 }

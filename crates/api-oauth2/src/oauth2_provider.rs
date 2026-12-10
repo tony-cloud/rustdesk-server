@@ -78,7 +78,6 @@ impl OAuthProvider for Oauth2Provider {
         let provider_config = self.provider_config.clone();
 
         Box::pin(async move {
-            let code = form_urlencoded::byte_serialize(code.as_bytes()).collect::<String>();
             let authorization_header = get_authorization_header(&provider_config);
             let response = reqwest::Client::new()
                 .post(provider_config.token_exchange_url.as_str())
@@ -93,20 +92,29 @@ impl OAuthProvider for Oauth2Provider {
                 ])
                 .send()
                 .await
-                .map_err(|_| Oauth2Error::ExchangeCodeError)?;
+                .map_err(|err| {
+                    log::error!("OAuth2 token request failed for op '{}': {err}", provider_config.op);
+                    Oauth2Error::ExchangeCodeError
+                })?;
 
-            let response = response
-                .error_for_status()
-                .map_err(|_| Oauth2Error::ExchangeCodeError)?;
+            let response = response.error_for_status().map_err(|err| {
+                log::error!(
+                    "OAuth2 token endpoint returned HTTP error for op '{}': {}",
+                    provider_config.op,
+                    err.status().map(|s| s.as_u16()).unwrap_or(0)
+                );
+                Oauth2Error::ExchangeCodeError
+            })?;
 
-            let body = response
-                .json::<TokenResponse>()
-                .await
-                .map_err(|_| Oauth2Error::ExchangeCodeError)?;
+            let body = response.json::<TokenResponse>().await.map_err(|err| {
+                log::error!("OAuth2 token response parse failed for op '{}': {err}", provider_config.op);
+                Oauth2Error::ExchangeCodeError
+            })?;
 
             if let Some(id_token) = body.id_token {
                 decode_oauth_id_token(&id_token, provider_config.token_exchange_url.as_str())
             } else {
+                log::error!("OAuth2 token response for op '{}' did not include id_token", provider_config.op);
                 Err(Oauth2Error::ExchangeCodeError)
             }
         })

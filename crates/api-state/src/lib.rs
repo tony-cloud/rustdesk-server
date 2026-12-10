@@ -25,7 +25,7 @@ pub use utils::{SessionId, UserId};
 pub use bearer::{AuthenticatedAdmin, AuthenticatedUser};
 pub use password::UserPasswordInfo;
 pub use profile::ProfileError;
-pub use state::ApiState;
+pub use state::{ApiState, OidcPollOutcome};
 
 pub mod policy;
 pub mod types;

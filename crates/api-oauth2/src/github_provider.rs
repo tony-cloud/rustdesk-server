@@ -122,7 +122,6 @@ impl OAuthProvider for GithubProvider {
         let provider_config = self.provider_config.clone();
 
         Box::pin(async move {
-            let code = form_urlencoded::byte_serialize(code.as_bytes()).collect::<String>();
             let response = reqwest::Client::new()
                 .post(provider_config.token_exchange_url.as_str())
                 .header("Content-Type", "application/x-www-form-urlencoded")
@@ -135,7 +134,10 @@ impl OAuthProvider for GithubProvider {
                 ])
                 .send()
                 .await
-                .map_err(|_| Oauth2Error::ExchangeCodeError)?;
+                .map_err(|err| {
+                    log::error!("GitHub token request failed: {err}");
+                    Oauth2Error::ExchangeCodeError
+                })?;
 
             let response = response
                 .error_for_status()

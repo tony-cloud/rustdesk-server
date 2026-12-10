@@ -774,6 +774,14 @@ impl Database {
         // Serialize the name check and insert with other account creation and identity linking.
         let user_id = Uuid::new_v4().as_bytes().to_vec();
         let enabled = env::var("OAUTH2_CREATE_USER").as_deref() == Ok("1");
+        let email_opt = {
+            let trimmed = identity.email.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
         let inserted = sqlx::query(
             "INSERT INTO user (guid, grp, team, status, role, name, email, password)
              SELECT ?, (SELECT guid FROM grp WHERE name = 'Default'),
@@ -785,7 +793,7 @@ impl Database {
         .bind(&user_id)
         .bind(enabled)
         .bind(&identity.username)
-        .bind(&identity.email)
+        .bind(&email_opt)
         .bind(&identity.username)
         .bind(&identity.username)
         .bind(&identity.issuer)
@@ -824,6 +832,439 @@ impl Database {
         .ok()??;
         tx.commit().await.ok()?;
         Some((user_id, name, DatabaseUserInfo { active, admin }))
+    }
+
+    pub async fn oauth2_auto_enable_config(&self) -> Result<(bool, bool), String> {
+        if let Ok(raw) = env::var("OAUTH2_CREATE_USER") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return match trimmed.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => Ok((true, true)),
+                    "0" | "false" | "no" => Ok((false, true)),
+                    _ => Err(format!(
+                        "Invalid OAUTH2_CREATE_USER environment value '{trimmed}'."
+                    )),
+                };
+            }
+        }
+        let db_val: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'oauth2_create_user'")
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|err| {
+                    log::error!("Failed to read oauth2_create_user setting: {err}");
+                    "Database error reading OAuth2 settings.".to_string()
+                })?;
+        match db_val.as_deref().map(str::trim) {
+            None | Some("") => Ok((true, false)),
+            Some(v) => match v.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" => Ok((true, false)),
+                "0" | "false" | "no" => Ok((false, false)),
+                _ => Err(format!(
+                    "Invalid oauth2_create_user setting value '{v}'."
+                )),
+            },
+        }
+    }
+
+    pub async fn set_oauth2_auto_enable(&self, enabled: bool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('oauth2_create_user', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(if enabled { "1" } else { "0" })
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Production OAuth2 user resolution & safe auto-provisioning.
+    /// Never takes over an existing local user or reserved `admin` username.
+    pub async fn resolve_oauth2_user(
+        &self,
+        identity: &oauth2::oauth_provider::OAuthResponse,
+    ) -> Result<(UserId, String, String, DatabaseUserInfo), String> {
+        let (auto_enable, _) = self.oauth2_auto_enable_config().await?;
+        let mut tx = self.pool.begin().await.map_err(|err| {
+            log::error!("Failed to begin OAuth2 resolution transaction: {err}");
+            "Internal database error during sign-in.".to_string()
+        })?;
+
+        // 1. Existing bound identity always wins (even if provider changed display name).
+        let existing: Option<(UserId, String, Option<String>, bool, bool)> = sqlx::query_as(
+            "SELECT u.guid, u.name, u.email, u.status = 1, u.role = 1
+             FROM oauth_identity i JOIN user u ON u.guid = i.user
+             WHERE i.issuer = ? AND i.subject = ?",
+        )
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to query oauth_identity: {err}");
+            "Internal database error during sign-in.".to_string()
+        })?;
+
+        if let Some((user_id, name, email, active, admin)) = existing {
+            tx.commit().await.map_err(|err| {
+                log::error!("Failed to commit OAuth2 lookup tx: {err}");
+                "Internal database error during sign-in.".to_string()
+            })?;
+            if !active {
+                return Err(
+                    "Your account is disabled or pending administrator approval.".to_string(),
+                );
+            }
+            return Ok((
+                user_id,
+                name,
+                email.unwrap_or_default(),
+                DatabaseUserInfo { active, admin },
+            ));
+        }
+
+        // 2. Unbound identity: validate username and refuse reserved privileged names.
+        let base_name = identity.username.trim();
+        if base_name.is_empty() {
+            return Err("OAuth2 provider did not return a valid username.".to_string());
+        }
+        if base_name.eq_ignore_ascii_case("admin")
+            || base_name.eq_ignore_ascii_case("administrator")
+            || base_name.eq_ignore_ascii_case("root")
+            || base_name.eq_ignore_ascii_case("system")
+        {
+            return Err(format!(
+                "Username '{}' is reserved. Link your OAuth2 account from User Settings or sign in with another username.",
+                base_name
+            ));
+        }
+
+        // 3. Allocate a unique username without ever hijacking an existing account.
+        let base_trimmed: String = base_name.chars().take(80).collect();
+        let mut final_name = base_trimmed.clone();
+        let mut found_free_name = false;
+        for suffix in 1u32..=100 {
+            let candidate = if suffix == 1 {
+                base_trimmed.clone()
+            } else {
+                format!("{base_trimmed}-{suffix}")
+            };
+            let occupied: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM user WHERE name = ? COLLATE NOCASE)",
+            )
+            .bind(&candidate)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to check username occupancy during OAuth2 sign-in: {err}");
+                "Internal database error during sign-in.".to_string()
+            })?;
+            if !occupied {
+                final_name = candidate;
+                found_free_name = true;
+                break;
+            }
+        }
+        if !found_free_name {
+            return Err(
+                "Could not allocate a unique username for this OAuth2 account.".to_string(),
+            );
+        }
+
+        // 4. Store email only when non-empty and unused (email never establishes identity).
+        let trimmed_email = identity.email.trim();
+        let email_to_store: Option<String> = if trimmed_email.is_empty() {
+            None
+        } else {
+            let email_used: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM user WHERE email = ? COLLATE NOCASE)",
+            )
+            .bind(trimmed_email)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to check email uniqueness during OAuth2 sign-in: {err}");
+                "Internal database error during sign-in.".to_string()
+            })?;
+            if email_used {
+                None
+            } else {
+                Some(trimmed_email.to_string())
+            }
+        };
+
+        // 5. Resolve bootstrap team and group by GUID (falling back to 'Default' name).
+        let default_team: Vec<u8> = sqlx::query_scalar(
+            "SELECT guid FROM team WHERE guid = X'018f255622f77778a006702ca5c23714'
+             UNION ALL
+             SELECT guid FROM team WHERE name = 'Default'
+             LIMIT 1",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to look up default team during OAuth2 sign-in: {err}");
+            "Server configuration error: default tenant not found.".to_string()
+        })?
+        .ok_or_else(|| "Server configuration error: default tenant not found.".to_string())?;
+
+        let default_grp: Vec<u8> = sqlx::query_scalar(
+            "SELECT guid FROM grp WHERE guid = X'018f255622fb73ee9afdbbcdc0cc387b'
+             UNION ALL
+             SELECT guid FROM grp WHERE team = ? AND name = 'Default'
+             LIMIT 1",
+        )
+        .bind(&default_team)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to look up default group during OAuth2 sign-in: {err}");
+            "Server configuration error: default group not found.".to_string()
+        })?
+        .ok_or_else(|| "Server configuration error: default group not found.".to_string())?;
+
+        let user_id = Uuid::new_v4().as_bytes().to_vec();
+        sqlx::query(
+            "INSERT INTO user (guid, grp, team, status, role, name, email, password)
+             VALUES (?, ?, ?, ?, 0, ?, ?, '')",
+        )
+        .bind(&user_id)
+        .bind(&default_grp)
+        .bind(&default_team)
+        .bind(if auto_enable { 1i32 } else { 0i32 })
+        .bind(&final_name)
+        .bind(&email_to_store)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to create OAuth2 user '{}': {err}", final_name);
+            "Failed to create account for OAuth2 user.".to_string()
+        })?;
+
+        sqlx::query("INSERT INTO oauth_identity (issuer, subject, user) VALUES (?, ?, ?)")
+            .bind(&identity.issuer)
+            .bind(&identity.subject)
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to bind oauth_identity for '{}': {err}", final_name);
+                "Failed to link OAuth2 identity.".to_string()
+            })?;
+
+        let mut ab_name = format!("{}'s Personal Address Book", final_name);
+        let ab_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ab WHERE name = ?)")
+                .bind(&ab_name)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or(false);
+        if ab_exists {
+            let short = &Uuid::new_v4().simple().to_string()[..8];
+            ab_name = format!("{}'s Personal Address Book ({short})", final_name);
+        }
+        let ab_has_team: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('ab') WHERE name = 'team_guid'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0);
+        let ab_guid = Uuid::new_v4().as_bytes().to_vec();
+        if ab_has_team > 0 {
+            sqlx::query(
+                "INSERT INTO ab (guid, name, owner, personal, info, team_guid) VALUES (?, ?, ?, 1, '{}', ?)",
+            )
+            .bind(&ab_guid)
+            .bind(&ab_name)
+            .bind(&user_id)
+            .bind(&default_team)
+            .execute(&mut *tx)
+            .await
+        } else {
+            sqlx::query(
+                "INSERT INTO ab (guid, name, owner, personal, info) VALUES (?, ?, ?, 1, '{}')",
+            )
+            .bind(&ab_guid)
+            .bind(&ab_name)
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await
+        }
+        .map_err(|err| {
+            log::error!(
+                "Failed to create personal address book for OAuth2 user '{}': {err}",
+                final_name
+            );
+            "Failed to initialize personal address book.".to_string()
+        })?;
+
+        tx.commit().await.map_err(|err| {
+            log::error!("Failed to commit OAuth2 provisioning tx: {err}");
+            "Internal database error during sign-in.".to_string()
+        })?;
+
+        if !auto_enable {
+            return Err(
+                "Account created and waiting for administrator approval.".to_string(),
+            );
+        }
+
+        Ok((
+            user_id,
+            final_name,
+            email_to_store.unwrap_or_default(),
+            DatabaseUserInfo {
+                active: true,
+                admin: false,
+            },
+        ))
+    }
+
+    pub async fn link_oauth2_identity(
+        &self,
+        target_user: &UserId,
+        identity: &oauth2::oauth_provider::OAuthResponse,
+    ) -> Result<(), String> {
+        let mut tx = self.pool.begin().await.map_err(|err| {
+            log::error!("Failed to begin OAuth2 link tx: {err}");
+            "Internal database error while linking OAuth2 account.".to_string()
+        })?;
+
+        let active: Option<bool> =
+            sqlx::query_scalar("SELECT status = 1 FROM user WHERE guid = ?")
+                .bind(target_user)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|err| {
+                    log::error!("Failed to look up target user for OAuth2 link: {err}");
+                    "Internal database error while linking OAuth2 account.".to_string()
+                })?;
+        if active != Some(true) {
+            return Err("Target account is missing or disabled.".to_string());
+        }
+
+        let existing_owner: Option<UserId> = sqlx::query_scalar(
+            "SELECT user FROM oauth_identity WHERE issuer = ? AND subject = ?",
+        )
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to check existing OAuth2 identity: {err}");
+            "Internal database error while linking OAuth2 account.".to_string()
+        })?;
+
+        if let Some(owner) = existing_owner {
+            if owner == *target_user {
+                tx.commit().await.ok();
+                return Ok(());
+            }
+            return Err("This OAuth2 identity is already linked to another user.".to_string());
+        }
+
+        sqlx::query("INSERT INTO oauth_identity (issuer, subject, user) VALUES (?, ?, ?)")
+            .bind(&identity.issuer)
+            .bind(&identity.subject)
+            .bind(target_user)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to insert oauth_identity link: {err}");
+                "Failed to link OAuth2 identity.".to_string()
+            })?;
+
+        tx.commit().await.map_err(|err| {
+            log::error!("Failed to commit OAuth2 link tx: {err}");
+            "Internal database error while linking OAuth2 account.".to_string()
+        })?;
+        Ok(())
+    }
+
+    pub async fn list_oauth_identities(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<utils::OauthIdentityItem>, sqlx::Error> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT issuer, subject FROM oauth_identity WHERE user = ? ORDER BY issuer, subject",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(issuer, subject)| utils::OauthIdentityItem {
+                issuer,
+                subject,
+                created_at: String::new(),
+            })
+            .collect())
+    }
+
+    pub async fn unlink_oauth_identity(
+        &self,
+        user_id: &UserId,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<(), String> {
+        let mut tx = self.pool.begin().await.map_err(|err| {
+            log::error!("Failed to begin OAuth2 unlink tx: {err}");
+            "Internal database error.".to_string()
+        })?;
+
+        let password: Option<String> =
+            sqlx::query_scalar("SELECT password FROM user WHERE guid = ?")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|err| {
+                    log::error!("Failed to read user password before OAuth2 unlink: {err}");
+                    "Internal database error.".to_string()
+                })?;
+        let Some(password) = password else {
+            return Err("User not found.".to_string());
+        };
+        let has_password = !password.is_empty() && password != "!setup-required";
+        let identity_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM oauth_identity WHERE user = ?")
+                .bind(user_id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or(0);
+        if !has_password && identity_count <= 1 {
+            return Err(
+                "Cannot unlink the last sign-in method. Set a password first.".to_string(),
+            );
+        }
+
+        let res = sqlx::query(
+            "DELETE FROM oauth_identity WHERE user = ? AND issuer = ? AND subject = ?",
+        )
+        .bind(user_id)
+        .bind(issuer)
+        .bind(subject)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| {
+            log::error!("Failed to delete oauth_identity: {err}");
+            "Internal database error.".to_string()
+        })?;
+        if res.rows_affected() == 0 {
+            return Err("OAuth2 identity not found.".to_string());
+        }
+
+        // Revoke active sessions for the affected user.
+        sqlx::query("DELETE FROM api_session WHERE user = ?")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .ok();
+
+        tx.commit().await.map_err(|err| {
+            log::error!("Failed to commit OAuth2 unlink tx: {err}");
+            "Internal database error.".to_string()
+        })?;
+        Ok(())
     }
 
     pub async fn get_personal_address_book(&self, user_id: UserId) {

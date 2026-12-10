@@ -307,10 +307,14 @@ async function testSignIn(op: string): Promise<void> {
     const until = Date.now() + 2 * 60 * 1000
     while (Date.now() < until) {
       await new Promise((resolve) => setTimeout(resolve, 1500))
-      // the server answers an error until the person has signed in: keep polling, like the login page does
       const answer = await apiRequest<any>('get', '/api/oidc/auth-query', { params: { code: started.code, id, uuid } })
         .then((r) => r.data)
-        .catch(() => null)
+        .catch((err) => err?.response?.data ?? null)
+      if (answer?.error && !String(answer.error).includes('No authed oidc is found')) {
+        signInOk.value = false
+        signInMessage.value = String(answer.error)
+        return
+      }
       if (answer?.access_token) {
         signInOk.value = true
         signInMessage.value = t('settings.signInOk', { name: answer.user?.name ?? '' })

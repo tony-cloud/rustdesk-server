@@ -96,7 +96,9 @@ pub struct Config {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TokenResponse {
     pub access_token: String,
+    #[serde(default)]
     pub token_type: String,
+    #[serde(default)]
     pub expires_in: u64,
     pub id_token: Option<String>,
     pub refresh_token: Option<String>,

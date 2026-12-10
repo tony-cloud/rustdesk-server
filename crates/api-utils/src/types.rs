@@ -573,6 +573,14 @@ pub struct OidcState {
     pub identity: Option<Arc<oauth2::oauth_provider::OAuthResponse>>,
     /// The sign-in was started by the web console in redirect mode (see `OidcAuthRequest::console`).
     pub console: bool,
+    /// Terminal user-facing error for this attempt (returned immediately by `/api/oidc/auth-query`).
+    pub error: Option<String>,
+    /// Unix epoch seconds when this attempt was created (used for TTL cleanup).
+    pub created_at_epoch: u64,
+    /// Guard against concurrent or duplicate callback code exchanges.
+    pub exchange_claimed: bool,
+    /// Optional target user GUID when this attempt is linking an OAuth identity to an existing account.
+    pub link_target_user: Option<Vec<u8>>,
 }
 impl Default for OidcState {
     fn default() -> Self {
@@ -583,6 +591,10 @@ impl Default for OidcState {
             provider: None,
             identity: None,
             console: false,
+            error: None,
+            created_at_epoch: 0,
+            exchange_claimed: false,
+            link_target_user: None,
         }
     }
 }
@@ -941,7 +953,7 @@ pub struct UserProfile {
     pub admin: bool,
     /// A `data:image/...;base64,...` URL.
     pub avatar: Option<String>,
-    /// One of `en-US`, `fr-FR`, `de-DE`, `es-ES`, `pt-PT`, `it-IT`.
+    /// One of `en-US`, `zh-CN`, `fr-FR`, `de-DE`, `es-ES`, `pt-PT`, `it-IT`.
     pub language: Option<String>,
 }
 
@@ -974,4 +986,37 @@ pub struct WebClientResponse {
 #[derive(Serialize, Debug, JsonSchema)]
 pub struct ErrorBody {
     pub error: String,
+}
+
+/// Server-wide OAuth2 provisioning options (`GET/PUT /api/settings/oauth2-options`).
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct Oauth2OptionsResponse {
+    /// Whether new OAuth2 users are immediately enabled (`status = 1`) on first sign-in.
+    pub auto_enable_new_users: bool,
+    /// True when `OAUTH2_CREATE_USER` environment variable overrides the database setting.
+    pub env_override: bool,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct Oauth2OptionsUpdate {
+    pub auto_enable_new_users: bool,
+}
+
+/// One bound OAuth2 identity for a user.
+#[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
+pub struct OauthIdentityItem {
+    pub issuer: String,
+    pub subject: String,
+    pub created_at: String,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct OauthIdentityUnlinkRequest {
+    pub issuer: String,
+    pub subject: String,
+}
+
+#[derive(Deserialize, Debug, Clone, JsonSchema)]
+pub struct OauthIdentityLinkRequest {
+    pub op: String,
 }

@@ -61,6 +61,20 @@ pub struct AddressBookInfo {
 }
 
 const MAINTENANCE_INTERVAL_IN_SECS: u64 = 60;
+const OIDC_ATTEMPT_TTL_SECS: u64 = 600;
+
+/// Result of polling `GET /api/oidc/auth-query`.
+pub enum OidcPollOutcome {
+    Pending,
+    Ready {
+        token: Token,
+        username: String,
+        email: String,
+        info: DatabaseUserInfo,
+    },
+    Linked,
+    Failed(String),
+}
 
 fn secs_from_epoch() -> u64 {
     SystemTime::now()
@@ -105,6 +119,15 @@ impl ApiState {
     pub async fn maintenance(&self) {
         self.maintenance_flush_address_books().await;
         self.db.purge_old_sessions().await;
+        self.purge_expired_oidc_sessions().await;
+    }
+
+    async fn purge_expired_oidc_sessions(&self) {
+        let now = secs_from_epoch();
+        let mut sessions = self.oidc_sessions.write().await;
+        sessions.retain(|_, s| {
+            s.created_at_epoch == 0 || now.saturating_sub(s.created_at_epoch) <= OIDC_ATTEMPT_TTL_SECS
+        });
     }
 
     pub async fn check_maintenance(&self) {
@@ -342,9 +365,16 @@ impl ApiState {
     pub async fn insert_oidc_session(
         &self,
         uuid_code: String,
-        oidc_state: OidcState,
+        mut oidc_state: OidcState,
     ) -> Option<OidcState> {
+        let now = secs_from_epoch();
+        if oidc_state.created_at_epoch == 0 {
+            oidc_state.created_at_epoch = now;
+        }
         let mut oidc_sessions = self.oidc_sessions.write().await;
+        oidc_sessions.retain(|_, s| {
+            s.created_at_epoch == 0 || now.saturating_sub(s.created_at_epoch) <= OIDC_ATTEMPT_TTL_SECS
+        });
         let old_value = oidc_sessions.insert(uuid_code, oidc_state.clone());
         if old_value.is_none() {
             return Some(oidc_state);
@@ -357,21 +387,6 @@ impl ApiState {
         oidc_sessions.get(&uuid_code).map(|s| s.clone())
     }
 
-    /// Exchange code for tokens
-    ///
-    /// This function exchanges a code obtained from an oauth2 provider
-    /// for an access token.
-    /// If the oauth2 provider supports it, also an id token is exchanged.
-    ///
-    /// # Arguments
-    ///
-    /// * `authorization_code` - The code obtained from the oauth2 provider
-    /// * `uuid_code` - The unique code to identify this code exchange request
-    ///
-    /// # Returns
-    ///
-    /// If the code exchange was successful, an `Option` containing the access
-    /// and refresh tokens is returned, otherwise `None`.
     /// Whether the OIDC session `uuid_code` was started by the web console in redirect mode.
     pub async fn oidc_session_is_console(&self, uuid_code: &str) -> bool {
         self.oidc_sessions
@@ -382,46 +397,189 @@ impl ApiState {
             .unwrap_or(false)
     }
 
+    /// Record a terminal provider error from `/api/oidc/callback?error=...&state=...`.
+    pub async fn oidc_session_record_error(&self, uuid_code: &str, message: String) {
+        let mut sessions = self.oidc_sessions.write().await;
+        if let Some(session) = sessions.get_mut(uuid_code) {
+            if session.identity.is_none() && session.error.is_none() {
+                session.error = Some(message);
+                session.exchange_claimed = true;
+            }
+        }
+    }
+
+    /// Exchange authorization code with the OAuth2 provider and validate/provision the account.
+    /// Returns `Ok(())` on success or `Err(user_facing_reason)` on failure.
     pub async fn oidc_session_exchange_code(
         &self,
         authorization_code: String,
         uuid_code: String,
-    ) -> Option<()> {
-        let session = self.oidc_sessions.read().await.get(&uuid_code)?.clone();
-        let identity = session
-            .provider?
-            .exchange_code(&authorization_code, session.callback_url.as_deref()?)
-            .await
-            .ok()?;
-        self.oidc_sessions
-            .write()
-            .await
-            .get_mut(&uuid_code)?
-            .identity = Some(std::sync::Arc::new(identity));
-        Some(())
+    ) -> Result<(), String> {
+        let (provider, callback_url, link_target_user) = {
+            let mut sessions = self.oidc_sessions.write().await;
+            let Some(session) = sessions.get_mut(&uuid_code) else {
+                return Err("Sign-in session expired or not found.".to_string());
+            };
+            if let Some(err) = &session.error {
+                return Err(err.clone());
+            }
+            if session.identity.is_some() {
+                return Ok(());
+            }
+            if session.exchange_claimed {
+                return Err("Sign-in callback is already being processed.".to_string());
+            }
+            let Some(provider) = session.provider.clone() else {
+                let msg = "OAuth2 provider state is missing.".to_string();
+                session.error = Some(msg.clone());
+                return Err(msg);
+            };
+            let Some(callback_url) = session.callback_url.clone() else {
+                let msg = "OAuth2 callback URL is missing.".to_string();
+                session.error = Some(msg.clone());
+                return Err(msg);
+            };
+            session.exchange_claimed = true;
+            (provider, callback_url, session.link_target_user.clone())
+        };
+
+        // Release lock before network I/O.
+        let identity = match provider.exchange_code(&authorization_code, &callback_url).await {
+            Ok(identity) => identity,
+            Err(err) => {
+                log::error!("OAuth2 code exchange failed for session '{}': {:?}", uuid_code, err);
+                let msg = "OAuth2 provider sign-in failed while exchanging the authorization code."
+                    .to_string();
+                if let Some(session) = self.oidc_sessions.write().await.get_mut(&uuid_code) {
+                    session.error = Some(msg.clone());
+                }
+                return Err(msg);
+            }
+        };
+
+        if let Some(target_user) = link_target_user {
+            if let Err(reason) = self.db.link_oauth2_identity(&target_user, &identity).await {
+                log::warn!(
+                    "OAuth2 account link failed for session '{}': {}",
+                    uuid_code,
+                    reason
+                );
+                if let Some(session) = self.oidc_sessions.write().await.get_mut(&uuid_code) {
+                    session.error = Some(reason.clone());
+                }
+                return Err(reason);
+            }
+            if let Some(session) = self.oidc_sessions.write().await.get_mut(&uuid_code) {
+                session.identity = Some(std::sync::Arc::new(identity));
+            }
+            return Ok(());
+        }
+
+        // Resolve/provision account right away so callback and poller share the exact outcome.
+        if let Err(reason) = self.db.resolve_oauth2_user(&identity).await {
+            log::warn!(
+                "OAuth2 account resolution failed for session '{}': {}",
+                uuid_code,
+                reason
+            );
+            if let Some(session) = self.oidc_sessions.write().await.get_mut(&uuid_code) {
+                session.error = Some(reason.clone());
+            }
+            return Err(reason);
+        }
+
+        if let Some(session) = self.oidc_sessions.write().await.get_mut(&uuid_code) {
+            session.identity = Some(std::sync::Arc::new(identity));
+            Ok(())
+        } else {
+            Err("Sign-in session expired before completion.".to_string())
+        }
     }
 
-    pub async fn oidc_check_session(
-        &self,
-        code: &str,
-        id: &str,
-        uuid: &str,
-    ) -> Option<(Token, String, DatabaseUserInfo)> {
-        let mut sessions = self.oidc_sessions.write().await;
-        let session = sessions.get(code)?;
-        if session.id != id || session.uuid != uuid {
-            return None;
-        }
-        let identity = session.identity.clone()?;
-        sessions.remove(code);
-        drop(sessions);
+    pub async fn oidc_check_session(&self, code: &str, id: &str, uuid: &str) -> OidcPollOutcome {
+        let now = secs_from_epoch();
+        let (identity, link_mode) = {
+            let mut sessions = self.oidc_sessions.write().await;
+            let Some(session) = sessions.get(code) else {
+                return OidcPollOutcome::Failed(
+                    "Sign-in session expired or not found.".to_string(),
+                );
+            };
+            if session.created_at_epoch > 0
+                && now.saturating_sub(session.created_at_epoch) > OIDC_ATTEMPT_TTL_SECS
+            {
+                sessions.remove(code);
+                return OidcPollOutcome::Failed("Sign-in session expired.".to_string());
+            }
+            if session.id != id || session.uuid != uuid {
+                return OidcPollOutcome::Failed(
+                    "Sign-in session does not match this client.".to_string(),
+                );
+            }
+            if let Some(err) = &session.error {
+                return OidcPollOutcome::Failed(err.clone());
+            }
+            let Some(identity) = session.identity.clone() else {
+                return OidcPollOutcome::Pending;
+            };
+            let link_mode = session.link_target_user.is_some();
+            // Consume successful attempt atomically so concurrent polls cannot mint two tokens.
+            sessions.remove(code);
+            (identity, link_mode)
+        };
 
-        let (user_id, username, info) = self.db.get_user_for_oauth2(&identity).await?;
-        if !info.active {
-            return None;
+        if link_mode {
+            return OidcPollOutcome::Linked;
         }
-        let token = self.get_access_token(&user_id, info.admin, None).await?;
-        Some((token, username, info))
+
+        let (user_id, username, email, info) = match self.db.resolve_oauth2_user(&identity).await {
+            Ok(resolved) => resolved,
+            Err(reason) => return OidcPollOutcome::Failed(reason),
+        };
+        if !info.active {
+            return OidcPollOutcome::Failed(
+                "Your account is disabled or pending administrator approval.".to_string(),
+            );
+        }
+        let Some(token) = self.get_access_token(&user_id, info.admin, None).await else {
+            log::error!(
+                "Failed to persist OAuth2 API session for user '{}'",
+                username
+            );
+            return OidcPollOutcome::Failed(
+                "Failed to create session for your account. Please try again.".to_string(),
+            );
+        };
+        OidcPollOutcome::Ready {
+            token,
+            username,
+            email,
+            info,
+        }
+    }
+
+    pub async fn oauth2_auto_enable_config(&self) -> Result<(bool, bool), String> {
+        self.db.oauth2_auto_enable_config().await
+    }
+
+    pub async fn set_oauth2_auto_enable(&self, enabled: bool) -> Result<(), sqlx::Error> {
+        self.db.set_oauth2_auto_enable(enabled).await
+    }
+
+    pub async fn list_oauth_identities(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<utils::OauthIdentityItem>, sqlx::Error> {
+        self.db.list_oauth_identities(user_id).await
+    }
+
+    pub async fn unlink_oauth_identity(
+        &self,
+        user_id: &UserId,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<(), String> {
+        self.db.unlink_oauth_identity(user_id, issuer, subject).await
     }
 
     /// Get the users's personal address book guid
@@ -885,5 +1043,119 @@ mod session_tests {
         let path = temp_db("unknown");
         let state = state_with_user(&path).await;
         assert!(state.find_session(&Token::new_random()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn production_oauth2_provisioning_handles_collisions_null_emails_and_approval_mode() {
+        use oauth2::oauth_provider::OAuthResponse;
+
+        let path = temp_db("oidc-prod");
+        let state = state_with_user(&path).await;
+        let id = |issuer: &str, subject: &str, username: &str, email: &str| OAuthResponse {
+            issuer: issuer.into(),
+            subject: subject.into(),
+            username: username.into(),
+            email: email.into(),
+        };
+
+        // 1. Reserved admin name is refused instead of taking over or minting admin-2.
+        let err = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-admin", "Admin", "a@example.org"))
+            .await
+            .err()
+            .expect("reserved admin must fail");
+        assert!(err.contains("reserved"));
+
+        // 2. Existing non-admin username ("alice") is disambiguated to "alice-2", distinct user.
+        let (alice2_id, alice2_name, _, alice2_info) = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-alice2", "ALICE", ""))
+            .await
+            .expect("colliding non-admin username should disambiguate");
+        assert_eq!(alice2_name, "ALICE-2");
+        assert!(alice2_info.active);
+        assert!(!alice2_info.admin);
+
+        // Repeat login with same (issuer, subject) keeps same GUID even when display name changes.
+        let (same_id, same_name, _, _) = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-alice2", "RenamedAlice", ""))
+            .await
+            .unwrap();
+        assert_eq!(same_id, alice2_id);
+        assert_eq!(same_name, "ALICE-2");
+
+        // 3. Second user with empty email succeeds (NULL instead of "" UNIQUE collision).
+        let (bob_id, bob_name, bob_email, _) = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-bob", "bob", "   "))
+            .await
+            .expect("second empty email must succeed");
+        assert_ne!(bob_id, alice2_id);
+        assert_eq!(bob_name, "bob");
+        assert!(bob_email.is_empty());
+
+        // 4. Duplicate email never fails or hijacks an existing user.
+        let (c1_id, _, c1_email, _) = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-c1", "carol", "carol@example.org"))
+            .await
+            .unwrap();
+        assert_eq!(c1_email, "carol@example.org");
+        let (c2_id, _, c2_email, _) = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-c2", "carol-other", "carol@example.org"))
+            .await
+            .unwrap();
+        assert_ne!(c2_id, c1_id);
+        assert!(c2_email.is_empty());
+
+        // 5. Auto-enable disabled returns immediate approval-pending error.
+        state.set_oauth2_auto_enable(false).await.unwrap();
+        let pending_err = state
+            .db
+            .resolve_oauth2_user(&id("issuer", "sub-pending", "dave", ""))
+            .await
+            .err()
+            .expect("disabled auto-enable must fail fast");
+        assert!(pending_err.contains("approval") || pending_err.contains("disabled"));
+
+        // 6. State machine: Pending -> Failed retained, wrong tuple doesn't consume attempt.
+        state
+            .insert_oidc_session(
+                "sess-1".into(),
+                utils::OidcState {
+                    id: "client-1".into(),
+                    uuid: "dXVpZA==".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(matches!(
+            state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await,
+            OidcPollOutcome::Pending
+        ));
+        // Wrong tuple returns Failed without removing the session.
+        assert!(matches!(
+            state.oidc_check_session("sess-1", "wrong", "dXVpZA==").await,
+            OidcPollOutcome::Failed(_)
+        ));
+        assert!(matches!(
+            state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await,
+            OidcPollOutcome::Pending
+        ));
+        state
+            .oidc_session_record_error("sess-1", "Access denied".into())
+            .await;
+        match state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await {
+            OidcPollOutcome::Failed(msg) => assert_eq!(msg, "Access denied"),
+            _ => panic!("expected Failed outcome"),
+        }
+        // Retained on retry so redirect-mode or duplicate poll gets the same error.
+        match state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await {
+            OidcPollOutcome::Failed(msg) => assert_eq!(msg, "Access denied"),
+            _ => panic!("expected retained Failed outcome"),
+        }
     }
 }

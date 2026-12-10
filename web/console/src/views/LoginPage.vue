@@ -232,10 +232,16 @@ async function resumeOauth(code: string): Promise<void> {
     oauthCancelled = false;
     // the provider already answered: a few tries are enough, the session is ready or it never will be
     for (let i = 0; i < 10 && !oauthCancelled; i++) {
-        if (await oidcAuth_step2()) {
+        const step = await oidcAuth_step2();
+        if (step === 'ok') {
             oauthPending.value = null;
             await useProfileStore().load();
             router.push({ name: 'index' });
+            return;
+        }
+        if (step !== 'pending') {
+            oauthPending.value = null;
+            oauthError.value = step;
             return;
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
@@ -295,11 +301,17 @@ async function oidcAuth_step1(provider: OauthProvider): Promise<void> {
             if (oauthCancelled) {
                 return;
             }
-            if (await oidcAuth_step2()) {
+            const step = await oidcAuth_step2();
+            if (step === 'ok') {
                 closeOauthWindow();
                 oauthPending.value = null;
                 await useProfileStore().load();
                 router.push({ name: 'index' });
+                return;
+            }
+            if (step !== 'pending') {
+                oauthError.value = step;
+                cancelOauth();
                 return;
             }
         }
@@ -315,28 +327,42 @@ async function oidcAuth_step1(provider: OauthProvider): Promise<void> {
 /**
  * Performs the second step of the OIDC authentication process.
  *
- * @return {Promise<boolean>} A promise that resolves to true if the authentication is successful,
- *                           or false otherwise.
+ * @return {'ok' | 'pending' | string} `'ok'` on login, `'pending'` while waiting, or a terminal error message.
  */
-async function oidcAuth_step2(): Promise<boolean> {
+async function oidcAuth_step2(): Promise<'ok' | 'pending' | string> {
     const configuration = new Configuration({ basePath });
     const loginApi = new LoginApi(configuration);
     try {
         const { data } = await loginApi.oidcState(userStore.oidc_code, userStore.id, userStore.uuid_base64);
-        if (!data?.access_token || oauthCancelled) {
-            return false;
+        const payload = data as any;
+        if (oauthCancelled) {
+            return 'pending';
         }
-        configuration.accessToken = data.access_token;
+        if (payload?.error) {
+            const msg = String(payload.error);
+            if (msg.includes('No authed oidc is found')) {
+                return 'pending';
+            }
+            return msg;
+        }
+        if (!payload?.access_token) {
+            return 'pending';
+        }
+        configuration.accessToken = payload.access_token;
         userStore.user = {
-            name: data.user.name,
-            admin: data.user.is_admin,
-            email: data.user.email,
+            name: payload.user.name,
+            admin: payload.user.is_admin,
+            email: payload.user.email,
         };
         userStore.api_configuration = configuration;
         password.value = '';
-        return true;
-    } catch {
-        return false;
+        return 'ok';
+    } catch (err: any) {
+        const msg = err?.response?.data?.error;
+        if (typeof msg === 'string' && msg && !msg.includes('No authed oidc is found')) {
+            return msg;
+        }
+        return 'pending';
     }
 }
 
