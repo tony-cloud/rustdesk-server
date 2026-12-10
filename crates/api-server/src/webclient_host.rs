@@ -1,24 +1,38 @@
 //! Self-hosted TcDesk Flutter Web client serving (`/webui/`) and dynamic `/webui/network.json`.
 
-use crate::trusted_browser_url;
+use crate::{trusted_browser_url, AuthenticatedAdmin};
 use base64::prelude::{Engine as _, BASE64_STANDARD};
+use flate2::read::GzDecoder;
 use rocket::{
-    get,
+    data::{Data, ToByteUnit},
+    delete, get,
     http::{ContentType, Header, Status},
+    post,
     request::{FromRequest, Outcome, Request},
-    response::Responder,
-    routes, Build, Response, Rocket, State,
+    response::{status::Custom, Responder},
+    routes,
+    serde::json::Json,
+    Build, Response, Rocket, State,
 };
-use serde_json::{Map, Value};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::env;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use tar::Archive;
 use utils::get_host::get_host;
+use uuid::Uuid;
+
+const MAX_WEBCLIENT_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_WEBCLIENT_EXTRACTED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_WEBCLIENT_FILES: usize = 2048;
 
 #[derive(Clone, Debug)]
 pub(crate) struct WebClientHost {
-    root: Option<PathBuf>,
+    root: Arc<RwLock<Option<PathBuf>>>,
+    install_target: PathBuf,
     db_dir: Option<PathBuf>,
 }
 
@@ -34,12 +48,27 @@ impl WebClientHost {
             if !trimmed.is_empty() {
                 let candidate = PathBuf::from(trimmed);
                 let canonical = candidate.canonicalize().ok();
+                let root = canonical
+                    .clone()
+                    .filter(|p| p.join("index.html").is_file())
+                    .or_else(|| {
+                        candidate
+                            .join("index.html")
+                            .is_file()
+                            .then(|| candidate.clone())
+                    });
                 return Self {
-                    root: canonical.or(Some(candidate)),
+                    root: Arc::new(RwLock::new(root)),
+                    install_target: candidate,
                     db_dir,
                 };
             }
         }
+
+        let install_target = db_dir
+            .as_ref()
+            .map(|dir| dir.join("webui"))
+            .unwrap_or_else(|| PathBuf::from("webui"));
 
         let mut candidates: Vec<PathBuf> = vec![PathBuf::from("webui")];
         if let Some(ref dir) = db_dir {
@@ -56,26 +85,35 @@ impl WebClientHost {
             .find(|dir| dir.join("index.html").is_file())
             .and_then(|dir| dir.canonicalize().ok());
 
-        Self { root, db_dir }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_dir(root: PathBuf, db_dir: Option<PathBuf>) -> Self {
         Self {
-            root: root.canonicalize().ok().or(Some(root)),
+            root: Arc::new(RwLock::new(root)),
+            install_target,
             db_dir,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_dir(root: PathBuf, db_dir: Option<PathBuf>) -> Self {
+        let resolved = root.canonicalize().ok().or_else(|| Some(root.clone()));
+        Self {
+            root: Arc::new(RwLock::new(resolved)),
+            install_target: root,
+            db_dir,
+        }
+    }
+
+    fn current_root(&self) -> Option<PathBuf> {
+        self.root.read().ok().and_then(|g| g.clone())
+    }
+
     pub(crate) fn has_index(&self) -> bool {
-        self.root
-            .as_ref()
+        self.current_root()
             .is_some_and(|dir| dir.join("index.html").is_file())
     }
 
     /// Resolve a request path strictly inside `self.root`, rejecting traversal and symlink escapes.
     fn resolve_asset(&self, rel: &Path) -> Option<PathBuf> {
-        let root = self.root.as_ref()?.canonicalize().ok()?;
+        let root = self.current_root()?.canonicalize().ok()?;
         let mut clean = PathBuf::new();
         for comp in rel.components() {
             match comp {
@@ -124,6 +162,276 @@ impl WebClientHost {
         }
         None
     }
+
+    fn install_tar_gz(&self, archive_bytes: &[u8]) -> Result<usize, (Status, &'static str)> {
+        if archive_bytes.is_empty() {
+            return Err((Status::BadRequest, "empty_archive"));
+        }
+        if archive_bytes.len() > MAX_WEBCLIENT_ARCHIVE_BYTES {
+            return Err((Status::PayloadTooLarge, "payload_too_large"));
+        }
+
+        let parent = self
+            .install_target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)
+            .map_err(|_| (Status::InternalServerError, "storage_unavailable"))?;
+
+        let stage_dir = parent.join(format!(".webui-stage-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&stage_dir)
+            .map_err(|_| (Status::InternalServerError, "storage_unavailable"))?;
+
+        let extract_result = (|| -> Result<usize, (Status, &'static str)> {
+            let decoder = GzDecoder::new(Cursor::new(archive_bytes));
+            let mut archive = Archive::new(decoder);
+            let entries = archive
+                .entries()
+                .map_err(|_| (Status::BadRequest, "invalid_archive"))?;
+
+            let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+            let mut total_bytes: u64 = 0;
+
+            for entry in entries {
+                let mut entry = entry.map_err(|_| (Status::BadRequest, "invalid_archive"))?;
+                let etype = entry.header().entry_type();
+                if etype.is_dir()
+                    || etype.is_pax_global_extensions()
+                    || etype.is_pax_local_extensions()
+                    || etype.is_gnu_longname()
+                {
+                    continue;
+                }
+                if !etype.is_file() {
+                    return Err((Status::BadRequest, "unsupported_entry_type"));
+                }
+                let raw_path = entry
+                    .path()
+                    .map_err(|_| (Status::BadRequest, "invalid_archive"))?;
+                let mut clean = PathBuf::new();
+                for comp in raw_path.components() {
+                    match comp {
+                        Component::Normal(seg) => {
+                            let s = seg.to_string_lossy();
+                            if s.contains('\0') {
+                                return Err((Status::BadRequest, "invalid_path"));
+                            }
+                            clean.push(seg);
+                        }
+                        Component::CurDir => {}
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                            return Err((Status::BadRequest, "invalid_path"));
+                        }
+                    }
+                }
+                if clean.as_os_str().is_empty() {
+                    continue;
+                }
+                if files.len() >= MAX_WEBCLIENT_FILES {
+                    return Err((Status::BadRequest, "too_many_files"));
+                }
+                let size = entry.size();
+                total_bytes = total_bytes.saturating_add(size);
+                if total_bytes > MAX_WEBCLIENT_EXTRACTED_BYTES {
+                    return Err((Status::PayloadTooLarge, "extracted_too_large"));
+                }
+                let mut data = Vec::with_capacity(size.min(4 * 1024 * 1024) as usize);
+                std::io::Read::read_to_end(&mut entry, &mut data)
+                    .map_err(|_| (Status::BadRequest, "invalid_archive"))?;
+                files.push((clean, data));
+            }
+
+            if files.is_empty() {
+                return Err((Status::BadRequest, "empty_archive"));
+            }
+
+            let has_root_index = files.iter().any(|(p, _)| p == Path::new("index.html"));
+            let strip_prefix: Option<PathBuf> = if !has_root_index {
+                let first_top = files[0]
+                    .0
+                    .components()
+                    .next()
+                    .map(|c| PathBuf::from(c.as_os_str()));
+                if let Some(ref top) = first_top {
+                    let all_under_top = files.iter().all(|(p, _)| p.starts_with(top) && p != top);
+                    let has_nested_index = files.iter().any(|(p, _)| p == &top.join("index.html"));
+                    if all_under_top && has_nested_index {
+                        Some(top.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut has_index = false;
+            let mut written = 0usize;
+            for (path, data) in files {
+                let rel = match &strip_prefix {
+                    Some(prefix) => path
+                        .strip_prefix(prefix)
+                        .map(Path::to_path_buf)
+                        .map_err(|_| (Status::BadRequest, "invalid_path"))?,
+                    None => path,
+                };
+                if rel == Path::new("index.html") {
+                    has_index = true;
+                }
+                let dest = stage_dir.join(&rel);
+                if let Some(p) = dest.parent() {
+                    std::fs::create_dir_all(p)
+                        .map_err(|_| (Status::InternalServerError, "storage_unavailable"))?;
+                }
+                std::fs::write(&dest, &data)
+                    .map_err(|_| (Status::InternalServerError, "storage_unavailable"))?;
+                written += 1;
+            }
+
+            if !has_index {
+                return Err((Status::BadRequest, "missing_index_html"));
+            }
+
+            let target = &self.install_target;
+            let backup = parent.join(format!(".webui-old-{}", Uuid::new_v4()));
+            let had_old = target.exists();
+            if had_old {
+                std::fs::rename(target, &backup)
+                    .map_err(|_| (Status::InternalServerError, "swap_failed"))?;
+            }
+            if std::fs::rename(&stage_dir, target).is_err() {
+                if had_old {
+                    let _ = std::fs::rename(&backup, target);
+                }
+                return Err((Status::InternalServerError, "swap_failed"));
+            }
+            if had_old {
+                let _ = std::fs::remove_dir_all(&backup);
+            }
+            let canonical = target.canonicalize().ok().or_else(|| Some(target.clone()));
+            if let Ok(mut guard) = self.root.write() {
+                *guard = canonical;
+            }
+            Ok(written)
+        })();
+
+        if extract_result.is_err() {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+        }
+        extract_result
+    }
+
+    fn remove_installed(&self) -> Result<(), (Status, &'static str)> {
+        if self.install_target.exists() {
+            std::fs::remove_dir_all(&self.install_target)
+                .map_err(|_| (Status::InternalServerError, "remove_failed"))?;
+        }
+        if let Ok(mut guard) = self.root.write() {
+            *guard = None;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct WebClientStatusResponse {
+    hosted: bool,
+    external_url: Option<String>,
+    active_url: Option<String>,
+    has_public_key: bool,
+}
+
+#[get("/status")]
+async fn admin_webclient_status(
+    _admin: AuthenticatedAdmin,
+    host: &State<WebClientHost>,
+    headers: RequestHeaders,
+) -> Json<WebClientStatusResponse> {
+    let external_url = crate::configured_web_client();
+    let hosted = host.has_index();
+    let active_url = resolve_webclient_url(host, &headers.0);
+    Json(WebClientStatusResponse {
+        hosted,
+        external_url,
+        active_url,
+        has_public_key: host.resolve_public_key().is_some(),
+    })
+}
+
+#[post("/upload", data = "<data>")]
+async fn admin_webclient_upload(
+    _admin: AuthenticatedAdmin,
+    host: &State<WebClientHost>,
+    headers: RequestHeaders,
+    data: Data<'_>,
+) -> Result<Json<Value>, Custom<Json<Value>>> {
+    let stream = data.open((MAX_WEBCLIENT_ARCHIVE_BYTES + 1).bytes());
+    let bytes = stream.into_bytes().await.map_err(|_| {
+        Custom(
+            Status::BadRequest,
+            Json(json!({ "error": "Failed to read upload body.", "code": "read_failed" })),
+        )
+    })?;
+    if !bytes.is_complete() || bytes.len() > MAX_WEBCLIENT_ARCHIVE_BYTES {
+        return Err(Custom(
+            Status::PayloadTooLarge,
+            Json(
+                json!({ "error": "Web client archive exceeds 64 MiB limit.", "code": "payload_too_large" }),
+            ),
+        ));
+    }
+    let host_clone = host.inner().clone();
+    let raw = bytes.into_inner();
+    let files_written = tokio::task::spawn_blocking(move || host_clone.install_tar_gz(&raw))
+        .await
+        .map_err(|_| {
+            Custom(
+                Status::InternalServerError,
+                Json(json!({ "error": "Upload task failed.", "code": "internal_error" })),
+            )
+        })?
+        .map_err(|(status, code)| {
+            Custom(
+                status,
+                Json(json!({ "error": format!("Web client upload failed: {code}"), "code": code })),
+            )
+        })?;
+
+    Ok(Json(json!({
+        "hosted": true,
+        "files": files_written,
+        "active_url": resolve_webclient_url(host, &headers.0),
+    })))
+}
+
+#[delete("/")]
+async fn admin_webclient_delete(
+    _admin: AuthenticatedAdmin,
+    host: &State<WebClientHost>,
+    headers: RequestHeaders,
+) -> Result<Json<Value>, Custom<Json<Value>>> {
+    let host_clone = host.inner().clone();
+    tokio::task::spawn_blocking(move || host_clone.remove_installed())
+        .await
+        .map_err(|_| {
+            Custom(
+                Status::InternalServerError,
+                Json(json!({ "error": "Delete task failed.", "code": "internal_error" })),
+            )
+        })?
+        .map_err(|(status, code)| {
+            Custom(
+                status,
+                Json(json!({ "error": format!("Failed to remove web client: {code}"), "code": code })),
+            )
+        })?;
+    Ok(Json(json!({
+        "hosted": host.has_index(),
+        "active_url": resolve_webclient_url(host, &headers.0),
+    })))
 }
 
 pub(crate) fn validate_pubkey(raw: &str) -> Option<String> {
@@ -212,10 +520,20 @@ fn cache_control_for_path(path: &Path) -> &'static str {
 }
 
 pub(crate) fn mount(rocket: Rocket<Build>, host: WebClientHost) -> Rocket<Build> {
-    rocket.manage(host).mount(
-        "/webui",
-        routes![webui_index, webui_network_json, webui_asset,],
-    )
+    rocket
+        .manage(host)
+        .mount(
+            "/webui",
+            routes![webui_index, webui_network_json, webui_asset,],
+        )
+        .mount(
+            "/api/admin/webclient",
+            routes![
+                admin_webclient_status,
+                admin_webclient_upload,
+                admin_webclient_delete,
+            ],
+        )
 }
 
 #[get("/")]
@@ -476,5 +794,61 @@ mod tests {
         let net: Value = serde_json::from_str(&res.into_string().await.unwrap()).unwrap();
         assert_eq!(net["api-server"], "https://custom.example");
         assert!(net.get("key").is_none());
+    }
+
+    #[test]
+    fn install_tar_gz_strips_top_dir_blocks_missing_index_and_removes_cleanly() {
+        use flate2::{write::GzEncoder, Compression};
+        use tar::{Builder, Header as TarHeader};
+
+        fn make_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            {
+                let mut builder = Builder::new(&mut enc);
+                for (path, bytes) in entries {
+                    let mut header = TarHeader::new_gnu();
+                    header.set_size(bytes.len() as u64);
+                    header.set_mode(0o644);
+                    header.set_cksum();
+                    builder.append_data(&mut header, *path, *bytes).unwrap();
+                }
+                builder.finish().unwrap();
+            }
+            enc.finish().unwrap()
+        }
+
+        let dir = TempDir::new("upload");
+        let target = dir.0.join("webui");
+        let host = WebClientHost {
+            root: Arc::new(RwLock::new(None)),
+            install_target: target.clone(),
+            db_dir: Some(dir.0.clone()),
+        };
+        assert!(!host.has_index());
+
+        // Reject archive without index.html.
+        let no_index = make_tar_gz(&[("app.js", b"console.log(1)")]);
+        assert_eq!(
+            host.install_tar_gz(&no_index),
+            Err((Status::BadRequest, "missing_index_html"))
+        );
+        assert!(!host.has_index());
+
+        // Accept archive with single top-level directory and serve immediately.
+        let valid = make_tar_gz(&[
+            (
+                "tcdesk-web/index.html",
+                b"<!doctype html><title>Uploaded</title>",
+            ),
+            ("tcdesk-web/main.dart.js", b"// bundle"),
+        ]);
+        assert_eq!(host.install_tar_gz(&valid), Ok(2));
+        assert!(host.has_index());
+        assert!(host.resolve_asset(Path::new("index.html")).is_some());
+        assert!(host.resolve_asset(Path::new("main.dart.js")).is_some());
+
+        // Removal clears the bundle immediately.
+        assert_eq!(host.remove_installed(), Ok(()));
+        assert!(!host.has_index());
     }
 }

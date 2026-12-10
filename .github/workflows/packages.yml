@@ -7,6 +7,11 @@ on:
         description: "Release tag matching the Cargo.toml version"
         required: true
         type: string
+      is_dev:
+        description: "Build dev tarballs with SERVER_UPDATE_BUILD_VERSION override"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,6 +56,7 @@ jobs:
       - name: The tag matches the version of Cargo.toml
         env:
           TAG: ${{ inputs.tag }}
+          IS_DEV: ${{ inputs.is_dev }}
         run: |
           case "$TAG" in v*) ;; *) echo "::error::the tag must start with v"; exit 1;; esac
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -58,10 +64,12 @@ jobs:
             test "$GITHUB_REF" = "refs/tags/$TAG"
           fi
           version="${TAG#v}"
-          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          if [ "$version" != "$cargo_version" ]; then
-            echo "::error::the tag says $version but Cargo.toml says $cargo_version: the binaries would report the wrong version"
-            exit 1
+          if [ "$IS_DEV" != "true" ]; then
+            cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+            if [ "$version" != "$cargo_version" ]; then
+              echo "::error::the tag says $version but Cargo.toml says $cargo_version: the binaries would report the wrong version"
+              exit 1
+            fi
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
@@ -83,6 +91,8 @@ jobs:
           node-version: 24
 
       - name: Build
+        env:
+          SERVER_UPDATE_BUILD_VERSION: ${{ inputs.is_dev && env.VERSION || '' }}
         run: cargo build --release --locked --bins --target ${{ matrix.target }}
 
       - name: The binaries are static and run
@@ -100,6 +110,7 @@ jobs:
           "$bin/hbbr" --version
 
       - name: Install nfpm
+        if: ${{ !inputs.is_dev }}
         run: |
           base="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}"
           archive="nfpm_${NFPM_VERSION}_Linux_${{ matrix.nfpm_os_arch }}.tar.gz"
@@ -112,13 +123,16 @@ jobs:
         env:
           NFPM_ARCH: ${{ matrix.nfpm_arch }}
           BIN_DIR: target/${{ matrix.target }}/release
+          IS_DEV: ${{ inputs.is_dev }}
         run: |
           mkdir dist
-          for p in hbbs hbbr utils; do
-            for f in deb rpm; do
-              nfpm package --config "packaging/nfpm-$p.yaml" --packager "$f" --target dist/
+          if [ "$IS_DEV" != "true" ]; then
+            for p in hbbs hbbr utils; do
+              for f in deb rpm; do
+                nfpm package --config "packaging/nfpm-$p.yaml" --packager "$f" --target dist/
+              done
             done
-          done
+          fi
           archive="rustdesk-server-v${VERSION}-linux-${{ matrix.arch }}.tar.gz"
           tar -czf "dist/$archive" -C "$BIN_DIR" hbbs hbbr rustdesk-utils -C "$GITHUB_WORKSPACE" LICENSE
           cd dist && sha256sum * | tee "SHA256SUMS-${{ matrix.arch }}"
@@ -126,6 +140,7 @@ jobs:
       # Install them on a Debian and a Fedora of the same architecture (no systemd in the containers: the maintainer
       # scripts skip it) and run a binary from each
       - name: Install the deb on Debian
+        if: ${{ !inputs.is_dev }}
         run: |
           docker run --rm -v "$PWD/dist:/p:ro" debian:12 sh -c '
             apt-get update -qq && apt-get install -y -qq /p/*.deb >/dev/null &&
@@ -135,9 +150,11 @@ jobs:
             test ! -e /usr/bin/hbbs'
       # The former rustdesk-server-* packages mask the unit and (purged) delete /var/lib/rustdesk-server
       - name: Migrate from the former packages on Debian
+        if: ${{ !inputs.is_dev }}
         run: |
           docker run --rm -v "$PWD/dist:/p:ro" -v "$PWD/packaging:/t:ro" debian:12 sh /t/test-migration.sh /p
       - name: Install the rpm on Fedora
+        if: ${{ !inputs.is_dev }}
         run: |
           docker run --rm -v "$PWD/dist:/p:ro" fedora:latest sh -c '
             dnf install -y -q /p/*.rpm >/dev/null &&

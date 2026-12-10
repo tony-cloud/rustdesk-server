@@ -7,6 +7,10 @@ on:
         description: "Upload the verified artifacts to a draft GitHub release"
         type: boolean
         default: false
+      build_version:
+        description: "Optional dev build version override (branch-only, publish=false)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -21,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      is_dev: ${{ steps.version.outputs.is_dev }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,9 +36,18 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
           PUBLISH: ${{ inputs.publish }}
+          BUILD_VERSION: ${{ inputs.build_version }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ -n "$BUILD_VERSION" ]; then
+            test "$GITHUB_REF_TYPE" = "branch"
+            test "$PUBLISH" = "false"
+            [[ "$BUILD_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-tony\.[1-9][0-9]*)?-dev\.[A-Za-z0-9.-]+$ ]]
+            echo "tag=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
+            echo "is_dev=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-tony\.[1-9][0-9]*$ ]]
           tag="v$version"
           case "$GITHUB_REF_TYPE" in
@@ -42,14 +56,17 @@ jobs:
             *) exit 1 ;;
           esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "is_dev=false" >> "$GITHUB_OUTPUT"
 
   packages:
     needs: validate
     uses: ./.github/workflows/packages.yml
     with:
       tag: ${{ needs.validate.outputs.tag }}
+      is_dev: ${{ needs.validate.outputs.is_dev == 'true' }}
 
   binaries:
+    if: needs.validate.outputs.is_dev != 'true'
     needs: validate
     uses: ./.github/workflows/binaries.yml
     with:

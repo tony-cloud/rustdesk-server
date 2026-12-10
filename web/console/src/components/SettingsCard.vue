@@ -18,6 +18,7 @@ cannot work.
       </div>
       <!-- keyed by tab: switching tabs reloads a fresh editor instead of mixing two files' state -->
       <ServerUpdatePanel v-if="current === 'update'" />
+      <WebClientPanel v-else-if="current === 'webclient'" />
       <ConfigEditor v-else :key="current" :kind="current" />
     </template>
   </section>
@@ -28,12 +29,14 @@ import { t } from '@/i18n'
 import { useUserStore } from '@/stores/sctgDeskStore'
 import ConfigEditor from '@/components/settings/ConfigEditor.vue'
 import ServerUpdatePanel from '@/components/settings/ServerUpdatePanel.vue'
+import WebClientPanel from '@/components/settings/WebClientPanel.vue'
 
 const isAdmin = computed(() => !!(useUserStore().user as any)?.admin)
 const tabs = [
   { key: 's3' as const, label: 'settings.tabS3' },
   { key: 'oauth2' as const, label: 'settings.tabOauth2' },
+  { key: 'webclient' as const, label: 'settings.tabWebClient' },
   { key: 'update' as const, label: 'settings.tabUpdate' },
 ]
-const current = ref<'s3' | 'oauth2' | 'update'>('s3')
+const current = ref<'s3' | 'oauth2' | 'webclient' | 'update'>('s3')
 </script>

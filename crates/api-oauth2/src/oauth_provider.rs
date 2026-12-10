@@ -58,6 +58,8 @@ pub fn decode_oauth_id_token(
         name: String,
         #[serde(default)]
         preferred_username: String,
+        #[serde(default, alias = "displayName")]
+        display_name: String,
         #[serde(default)]
         email: String,
     }
@@ -75,6 +77,8 @@ pub fn decode_oauth_id_token(
         claims.name.trim().to_string()
     } else if !claims.preferred_username.trim().is_empty() {
         claims.preferred_username.trim().to_string()
+    } else if !claims.display_name.trim().is_empty() {
+        claims.display_name.trim().to_string()
     } else if !claims.email.trim().is_empty() {
         claims.email.trim().to_string()
     } else {

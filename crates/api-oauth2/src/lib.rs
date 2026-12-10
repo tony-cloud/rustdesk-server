@@ -95,13 +95,20 @@ pub struct Config {
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TokenResponse {
+    #[serde(default)]
     pub access_token: String,
     #[serde(default)]
     pub token_type: String,
     #[serde(default)]
     pub expires_in: u64,
+    #[serde(default)]
     pub id_token: Option<String>,
+    #[serde(default)]
     pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
 }
 
 /// Get the providers config from a config file

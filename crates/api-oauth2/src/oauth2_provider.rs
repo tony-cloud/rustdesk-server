@@ -117,8 +117,18 @@ impl OAuthProvider for Oauth2Provider {
                 Oauth2Error::ExchangeCodeError
             })?;
 
-            if let Some(id_token) = body.id_token {
-                decode_oauth_id_token(&id_token, provider_config.token_exchange_url.as_str())
+            if let Some(err) = body.error.as_deref().filter(|e| !e.trim().is_empty()) {
+                log::error!(
+                    "OAuth2 token endpoint returned error for op '{}': {} ({})",
+                    provider_config.op,
+                    err,
+                    body.error_description.as_deref().unwrap_or("")
+                );
+                return Err(Oauth2Error::ExchangeCodeError);
+            }
+
+            if let Some(id_token) = body.id_token.as_deref().filter(|t| !t.trim().is_empty()) {
+                decode_oauth_id_token(id_token, provider_config.token_exchange_url.as_str())
             } else {
                 log::error!(
                     "OAuth2 token response for op '{}' did not include id_token",
