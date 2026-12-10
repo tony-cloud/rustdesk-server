@@ -21,4 +21,10 @@
     background-color: #f8fafc;
     color: #0f172a;
   }
+
+  /* Prevent duplicate dropdown arrows when @tailwindcss/forms and flowbite styles overlap. */
+  select {
+    background-image: none !important;
+    appearance: auto;
+  }
 }

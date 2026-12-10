@@ -52,7 +52,7 @@
                 </div>
                 <div class="font-mono text-xs text-slate-400">{{ tenant.guid }}</div>
               </td>
-              <td class="px-4 py-3.5 text-slate-600">{{ tenant.email || '—' }}</td>
+              <td class="px-4 py-3.5 text-slate-600">{{ tenant.email && tenant.email !== 'Default' ? tenant.email : '—' }}</td>
               <td class="px-4 py-3.5 tabular-nums text-slate-700">{{ tenant.user_count }}</td>
               <td class="px-4 py-3.5 tabular-nums text-slate-700">{{ tenant.device_count }}</td>
               <td class="px-4 py-3.5 tabular-nums text-slate-700">{{ tenant.group_count }}</td>

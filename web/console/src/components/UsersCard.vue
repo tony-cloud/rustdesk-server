@@ -31,47 +31,47 @@
         <table class="w-full whitespace-nowrap text-left text-sm">
           <thead class="bg-slate-50 text-xs font-medium uppercase tracking-wider text-slate-500">
             <tr>
-              <th class="px-5 py-3">{{ t('admin.fields.name') }}</th>
-              <th class="px-4 py-3">{{ t('admin.fields.email') }}</th>
-              <th class="px-4 py-3">{{ t('admin.fields.role') }}</th>
-              <th v-if="profileStore.isSystemAdmin" class="px-4 py-3">{{ t('admin.fields.tenant') }}</th>
-              <th class="px-4 py-3">{{ t('admin.fields.group') }}</th>
-              <th class="px-4 py-3">{{ t('admin.fields.status') }}</th>
-              <th class="px-4 py-3">{{ t('admin.fields.note') }}</th>
-              <th v-if="profileStore.isAdminOrTenantAdmin" class="px-5 py-3 text-right">{{ t('common.actions') }}</th>
+              <th class="px-4 py-3">{{ t('admin.fields.name') }}</th>
+              <th class="px-3 py-3">{{ t('admin.fields.email') }}</th>
+              <th class="px-3 py-3">{{ t('admin.fields.role') }}</th>
+              <th v-if="profileStore.isSystemAdmin" class="px-3 py-3">{{ t('admin.fields.tenant') }}</th>
+              <th class="px-3 py-3">{{ t('admin.fields.group') }}</th>
+              <th class="px-3 py-3">{{ t('admin.fields.status') }}</th>
+              <th class="px-3 py-3">{{ t('admin.fields.note') }}</th>
+              <th v-if="profileStore.isAdminOrTenantAdmin" class="px-4 py-3 text-right">{{ t('common.actions') }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
             <tr v-for="user in filteredUsers" :key="user.guid" class="hover:bg-slate-50/70 transition-colors">
-              <td class="px-5 py-3.5">
+              <td class="px-4 py-3">
                 <div class="font-medium text-slate-900">{{ user.name }}</div>
-                <div class="mt-0.5"><ClipboardButton :msg="t('admin.users.copied')">{{ user.guid }}</ClipboardButton></div>
+                <div class="mt-0.5 max-w-[150px] truncate"><ClipboardButton :msg="t('admin.users.copied')">{{ user.guid }}</ClipboardButton></div>
               </td>
-              <td class="px-4 py-3.5 text-slate-600">{{ user.email || '—' }}</td>
-              <td class="px-4 py-3.5">
-                <span :class="roleBadgeClass(user.role, user.is_admin)" class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset">
+              <td class="px-3 py-3 text-slate-600 max-w-[180px] truncate">{{ user.email || '—' }}</td>
+              <td class="px-3 py-3">
+                <span :class="roleBadgeClass(user.role, user.is_admin)" class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset">
                   {{ roleLabel(user.role, user.is_admin) }}
                 </span>
               </td>
-              <td v-if="profileStore.isSystemAdmin" class="px-4 py-3.5 text-slate-600">
+              <td v-if="profileStore.isSystemAdmin" class="px-3 py-3 text-slate-600">
                 {{ user.team_name || 'Default' }}
               </td>
-              <td class="px-4 py-3.5 text-slate-600">{{ user.group_name || '—' }}</td>
-              <td class="px-4 py-3.5">
+              <td class="px-3 py-3 text-slate-600">{{ user.group_name || '—' }}</td>
+              <td class="px-3 py-3">
                 <span
                   :class="[
                     user.status == 1
                       ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
                       : 'bg-slate-100 text-slate-600 ring-slate-500/20',
-                    'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset',
+                    'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset',
                   ]"
                 >
                   <span :class="[user.status == 1 ? 'bg-emerald-500' : 'bg-slate-400', 'h-1.5 w-1.5 rounded-full']" />
                   {{ user.status == 1 ? t('admin.users.active') : t('admin.users.inactive') }}
                 </span>
               </td>
-              <td class="px-4 py-3.5 max-w-xs truncate text-slate-500">{{ user.note || '—' }}</td>
-              <td v-if="profileStore.isAdminOrTenantAdmin" class="px-5 py-3.5 text-right">
+              <td class="px-3 py-3 max-w-[140px] truncate text-slate-500">{{ user.note || '—' }}</td>
+              <td v-if="profileStore.isAdminOrTenantAdmin" class="px-4 py-3 text-right">
                 <div class="inline-flex items-center gap-1.5">
                   <button
                     type="button"
