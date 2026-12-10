@@ -126,7 +126,8 @@ impl ApiState {
         let now = secs_from_epoch();
         let mut sessions = self.oidc_sessions.write().await;
         sessions.retain(|_, s| {
-            s.created_at_epoch == 0 || now.saturating_sub(s.created_at_epoch) <= OIDC_ATTEMPT_TTL_SECS
+            s.created_at_epoch == 0
+                || now.saturating_sub(s.created_at_epoch) <= OIDC_ATTEMPT_TTL_SECS
         });
     }
 
@@ -394,7 +395,8 @@ impl ApiState {
         }
         let mut oidc_sessions = self.oidc_sessions.write().await;
         oidc_sessions.retain(|_, s| {
-            s.created_at_epoch == 0 || now.saturating_sub(s.created_at_epoch) <= OIDC_ATTEMPT_TTL_SECS
+            s.created_at_epoch == 0
+                || now.saturating_sub(s.created_at_epoch) <= OIDC_ATTEMPT_TTL_SECS
         });
         let old_value = oidc_sessions.insert(uuid_code, oidc_state.clone());
         if old_value.is_none() {
@@ -465,10 +467,17 @@ impl ApiState {
         };
 
         // Release lock before network I/O.
-        let identity = match provider.exchange_code(&authorization_code, &callback_url).await {
+        let identity = match provider
+            .exchange_code(&authorization_code, &callback_url)
+            .await
+        {
             Ok(identity) => identity,
             Err(err) => {
-                log::error!("OAuth2 code exchange failed for session '{}': {:?}", uuid_code, err);
+                log::error!(
+                    "OAuth2 code exchange failed for session '{}': {:?}",
+                    uuid_code,
+                    err
+                );
                 let msg = "OAuth2 provider sign-in failed while exchanging the authorization code."
                     .to_string();
                 if let Some(session) = self.oidc_sessions.write().await.get_mut(&uuid_code) {
@@ -600,7 +609,9 @@ impl ApiState {
         issuer: &str,
         subject: &str,
     ) -> Result<(), String> {
-        self.db.unlink_oauth_identity(user_id, issuer, subject).await
+        self.db
+            .unlink_oauth_identity(user_id, issuer, subject)
+            .await
     }
 
     /// Get the users's personal address book guid
@@ -1156,27 +1167,39 @@ mod session_tests {
             )
             .await;
         assert!(matches!(
-            state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await,
+            state
+                .oidc_check_session("sess-1", "client-1", "dXVpZA==")
+                .await,
             OidcPollOutcome::Pending
         ));
         // Wrong tuple returns Failed without removing the session.
         assert!(matches!(
-            state.oidc_check_session("sess-1", "wrong", "dXVpZA==").await,
+            state
+                .oidc_check_session("sess-1", "wrong", "dXVpZA==")
+                .await,
             OidcPollOutcome::Failed(_)
         ));
         assert!(matches!(
-            state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await,
+            state
+                .oidc_check_session("sess-1", "client-1", "dXVpZA==")
+                .await,
             OidcPollOutcome::Pending
         ));
         state
             .oidc_session_record_error("sess-1", "Access denied".into())
             .await;
-        match state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await {
+        match state
+            .oidc_check_session("sess-1", "client-1", "dXVpZA==")
+            .await
+        {
             OidcPollOutcome::Failed(msg) => assert_eq!(msg, "Access denied"),
             _ => panic!("expected Failed outcome"),
         }
         // Retained on retry so redirect-mode or duplicate poll gets the same error.
-        match state.oidc_check_session("sess-1", "client-1", "dXVpZA==").await {
+        match state
+            .oidc_check_session("sess-1", "client-1", "dXVpZA==")
+            .await
+        {
             OidcPollOutcome::Failed(msg) => assert_eq!(msg, "Access denied"),
             _ => panic!("expected retained Failed outcome"),
         }

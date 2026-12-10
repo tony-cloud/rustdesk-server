@@ -7,8 +7,7 @@ use rocket::{
     http::{ContentType, Header, Status},
     request::{FromRequest, Outcome, Request},
     response::Responder,
-    routes,
-    Build, Response, Rocket, State,
+    routes, Build, Response, Rocket, State,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -145,7 +144,10 @@ impl<'r> FromRequest<'r> for RequestHeaders {
     async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
         let mut map = HashMap::new();
         for h in request.headers().iter() {
-            map.insert(h.name().as_str().to_ascii_lowercase(), h.value().to_string());
+            map.insert(
+                h.name().as_str().to_ascii_lowercase(),
+                h.value().to_string(),
+            );
         }
         Outcome::Success(RequestHeaders(map))
     }
@@ -174,15 +176,15 @@ fn content_type_for_path(path: &Path) -> ContentType {
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
     {
-        Some("html") | Some("htm") => ContentType::new("text", "html")
-            .with_params([("charset", "utf-8")]),
-        Some("js") | Some("mjs") => ContentType::new("text", "javascript")
-            .with_params([("charset", "utf-8")]),
+        Some("html") | Some("htm") => {
+            ContentType::new("text", "html").with_params([("charset", "utf-8")])
+        }
+        Some("js") | Some("mjs") => {
+            ContentType::new("text", "javascript").with_params([("charset", "utf-8")])
+        }
         Some("wasm") => ContentType::new("application", "wasm"),
-        Some("json") => ContentType::new("application", "json")
-            .with_params([("charset", "utf-8")]),
-        Some("css") => ContentType::new("text", "css")
-            .with_params([("charset", "utf-8")]),
+        Some("json") => ContentType::new("application", "json").with_params([("charset", "utf-8")]),
+        Some("css") => ContentType::new("text", "css").with_params([("charset", "utf-8")]),
         Some("svg") => ContentType::new("image", "svg+xml"),
         Some("png") => ContentType::PNG,
         Some("jpg") | Some("jpeg") => ContentType::JPEG,
@@ -212,11 +214,7 @@ fn cache_control_for_path(path: &Path) -> &'static str {
 pub(crate) fn mount(rocket: Rocket<Build>, host: WebClientHost) -> Rocket<Build> {
     rocket.manage(host).mount(
         "/webui",
-        routes![
-            webui_index,
-            webui_network_json,
-            webui_asset,
-        ],
+        routes![webui_index, webui_network_json, webui_asset,],
     )
 }
 
@@ -265,7 +263,11 @@ async fn webui_network_json(
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| parsed_origin.as_ref().map(|u| u.origin().ascii_serialization()));
+        .or_else(|| {
+            parsed_origin
+                .as_ref()
+                .map(|u| u.origin().ascii_serialization())
+        });
 
     if let Some(api) = api_server.clone() {
         payload.insert("api-server".to_string(), Value::String(api));
@@ -288,7 +290,11 @@ async fn webui_network_json(
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| host_port.as_ref().map(|hp| format!("{ws_scheme}://{hp}/ws/id")));
+            .or_else(|| {
+                host_port
+                    .as_ref()
+                    .map(|hp| format!("{ws_scheme}://{hp}/ws/id"))
+            });
         let relay_server = env::var("WEB_CLIENT_RELAY_SERVER")
             .ok()
             .map(|s| s.trim().to_string())
@@ -309,7 +315,10 @@ async fn webui_network_json(
         if let Ok(port) = env::var("WEB_CLIENT_WS_PORT") {
             let trimmed = port.trim();
             if !trimmed.is_empty() {
-                payload.insert("websocket-port".to_string(), Value::String(trimmed.to_string()));
+                payload.insert(
+                    "websocket-port".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
             }
         }
     }
@@ -323,7 +332,10 @@ async fn webui_network_json(
 }
 
 #[get("/<path..>", rank = 2)]
-async fn webui_asset(host: &State<WebClientHost>, path: PathBuf) -> Result<WebAssetResponse, Status> {
+async fn webui_asset(
+    host: &State<WebClientHost>,
+    path: PathBuf,
+) -> Result<WebAssetResponse, Status> {
     let file_path = host.resolve_asset(&path).ok_or(Status::NotFound)?;
     let bytes = tokio::fs::read(&file_path)
         .await
@@ -381,8 +393,11 @@ mod tests {
         let dir = TempDir::new("host");
         let webui = dir.0.join("webui");
         std::fs::create_dir_all(webui.join("js")).unwrap();
-        std::fs::write(webui.join("index.html"), "<!doctype html><title>TcDesk Web</title>")
-            .unwrap();
+        std::fs::write(
+            webui.join("index.html"),
+            "<!doctype html><title>TcDesk Web</title>",
+        )
+        .unwrap();
         std::fs::write(webui.join("js/app.mjs"), "export const ok = true;").unwrap();
         std::fs::write(webui.join("codec.wasm"), [0x00, 0x61, 0x73, 0x6d]).unwrap();
         // Ship empty {} network.json just like Flutter's default checkout.
@@ -398,9 +413,7 @@ mod tests {
 
         let host = WebClientHost::from_dir(webui.clone(), Some(dir.0.clone()));
         assert!(host.has_index());
-        let client = Client::tracked(mount(rocket::build(), host))
-            .await
-            .unwrap();
+        let client = Client::tracked(mount(rocket::build(), host)).await.unwrap();
 
         // /webui serves index.html (both /webui and /webui/ work cleanly)
         let res = client.get("/webui/").dispatch().await;

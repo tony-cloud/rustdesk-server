@@ -66,7 +66,10 @@ async fn dashboard_summary(
     user: AuthenticatedUser,
 ) -> Result<Json<DashboardSummary>, Custom<Json<ErrorBody>>> {
     if !user.info.has_scope("dashboard:read") {
-        return Err(err_status(403, "API key lacks 'dashboard:read' scope.".into()));
+        return Err(err_status(
+            403,
+            "API key lacks 'dashboard:read' scope.".into(),
+        ));
     }
     state
         .dashboard_summary(&user.info)
@@ -84,7 +87,10 @@ async fn tenants_list(
     admin: AuthenticatedAdmin,
 ) -> Result<Json<TenantsResponse>, Custom<Json<ErrorBody>>> {
     if !admin.info.has_scope("tenants:read") {
-        return Err(err_status(403, "API key lacks 'tenants:read' scope.".into()));
+        return Err(err_status(
+            403,
+            "API key lacks 'tenants:read' scope.".into(),
+        ));
     }
     let data = state.list_tenants().await.map_err(|err| {
         log::error!("Failed to list tenants: {err}");
@@ -103,7 +109,10 @@ async fn tenants_create(
     request: Json<TenantCreateRequest>,
 ) -> Result<Json<TenantItem>, Custom<Json<ErrorBody>>> {
     if !admin.info.is_interactive() && !admin.info.has_scope("tenants:write") {
-        return Err(err_status(403, "API key lacks 'tenants:write' scope.".into()));
+        return Err(err_status(
+            403,
+            "API key lacks 'tenants:write' scope.".into(),
+        ));
     }
     state
         .create_tenant(&request)
@@ -112,7 +121,11 @@ async fn tenants_create(
         .map_err(|(c, m)| err_status(c, m))
 }
 
-#[put("/admin/tenants/<guid>", format = "application/json", data = "<request>")]
+#[put(
+    "/admin/tenants/<guid>",
+    format = "application/json",
+    data = "<request>"
+)]
 async fn tenants_update(
     state: &State<ApiState>,
     admin: AuthenticatedAdmin,
@@ -120,7 +133,10 @@ async fn tenants_update(
     request: Json<TenantUpdateRequest>,
 ) -> Result<Json<TenantItem>, Custom<Json<ErrorBody>>> {
     if !admin.info.is_interactive() && !admin.info.has_scope("tenants:write") {
-        return Err(err_status(403, "API key lacks 'tenants:write' scope.".into()));
+        return Err(err_status(
+            403,
+            "API key lacks 'tenants:write' scope.".into(),
+        ));
     }
     state
         .update_tenant(guid, &request)
@@ -136,7 +152,10 @@ async fn tenants_delete(
     guid: &str,
 ) -> Result<Json<Value>, Custom<Json<ErrorBody>>> {
     if !admin.info.is_interactive() && !admin.info.has_scope("tenants:write") {
-        return Err(err_status(403, "API key lacks 'tenants:write' scope.".into()));
+        return Err(err_status(
+            403,
+            "API key lacks 'tenants:write' scope.".into(),
+        ));
     }
     state
         .delete_tenant(guid)
@@ -161,7 +180,11 @@ async fn peer_grants_list(
         .map_err(|(c, m)| err_status(c, m))
 }
 
-#[post("/admin/peers/<guid>/grants", format = "application/json", data = "<request>")]
+#[post(
+    "/admin/peers/<guid>/grants",
+    format = "application/json",
+    data = "<request>"
+)]
 async fn peer_grants_add(
     state: &State<ApiState>,
     admin: AuthenticatedTenantAdmin,
@@ -195,7 +218,11 @@ async fn peer_grants_delete(
         .map_err(|(c, m)| err_status(c, m))
 }
 
-#[put("/admin/peers/<guid>/tenant", format = "application/json", data = "<request>")]
+#[put(
+    "/admin/peers/<guid>/tenant",
+    format = "application/json",
+    data = "<request>"
+)]
 async fn peer_assign_tenant(
     state: &State<ApiState>,
     admin: AuthenticatedAdmin,
@@ -362,16 +389,17 @@ mod tests {
             .1
             .to_base64();
 
-        let rocket = mount(rocket::build().manage(state)).mount(
-            "/",
-            routes![login, peers, user_add, users],
-        );
+        let rocket =
+            mount(rocket::build().manage(state)).mount("/", routes![login, peers, user_add, users]);
         let client = Client::tracked(rocket).await.unwrap();
 
         // 1. System Admin creates a second tenant "Acme Corp".
         let res = client
             .post("/api/admin/tenants")
-            .header(Header::new("Authorization", format!("Bearer {admin_token}")))
+            .header(Header::new(
+                "Authorization",
+                format!("Bearer {admin_token}"),
+            ))
             .header(ContentType::JSON)
             .body(json!({ "name": "Acme Corp", "email": "ops@acme.test" }).to_string())
             .dispatch()
@@ -383,7 +411,10 @@ mod tests {
         // 2. Create Tenant Admin (role=2) and External User (role=3) inside Acme Corp.
         let res = client
             .post("/api/user")
-            .header(Header::new("Authorization", format!("Bearer {admin_token}")))
+            .header(Header::new(
+                "Authorization",
+                format!("Bearer {admin_token}"),
+            ))
             .header(ContentType::JSON)
             .body(
                 json!({
@@ -404,7 +435,10 @@ mod tests {
 
         let res = client
             .post("/api/user")
-            .header(Header::new("Authorization", format!("Bearer {admin_token}")))
+            .header(Header::new(
+                "Authorization",
+                format!("Bearer {admin_token}"),
+            ))
             .header(ContentType::JSON)
             .body(
                 json!({

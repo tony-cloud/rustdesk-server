@@ -864,9 +864,7 @@ impl Database {
             Some(v) => match v.to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" => Ok((true, false)),
                 "0" | "false" | "no" => Ok((false, false)),
-                _ => Err(format!(
-                    "Invalid oauth2_create_user setting value '{v}'."
-                )),
+                _ => Err(format!("Invalid oauth2_create_user setting value '{v}'.")),
             },
         }
     }
@@ -1057,12 +1055,11 @@ impl Database {
             })?;
 
         let mut ab_name = format!("{}'s Personal Address Book", final_name);
-        let ab_exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ab WHERE name = ?)")
-                .bind(&ab_name)
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap_or(false);
+        let ab_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ab WHERE name = ?)")
+            .bind(&ab_name)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(false);
         if ab_exists {
             let short = &Uuid::new_v4().simple().to_string()[..8];
             ab_name = format!("{}'s Personal Address Book ({short})", final_name);
@@ -1108,9 +1105,7 @@ impl Database {
         })?;
 
         if !auto_enable {
-            return Err(
-                "Account created and waiting for administrator approval.".to_string(),
-            );
+            return Err("Account created and waiting for administrator approval.".to_string());
         }
 
         Ok((
@@ -1134,30 +1129,28 @@ impl Database {
             "Internal database error while linking OAuth2 account.".to_string()
         })?;
 
-        let active: Option<bool> =
-            sqlx::query_scalar("SELECT status = 1 FROM user WHERE guid = ?")
-                .bind(target_user)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|err| {
-                    log::error!("Failed to look up target user for OAuth2 link: {err}");
-                    "Internal database error while linking OAuth2 account.".to_string()
-                })?;
+        let active: Option<bool> = sqlx::query_scalar("SELECT status = 1 FROM user WHERE guid = ?")
+            .bind(target_user)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to look up target user for OAuth2 link: {err}");
+                "Internal database error while linking OAuth2 account.".to_string()
+            })?;
         if active != Some(true) {
             return Err("Target account is missing or disabled.".to_string());
         }
 
-        let existing_owner: Option<UserId> = sqlx::query_scalar(
-            "SELECT user FROM oauth_identity WHERE issuer = ? AND subject = ?",
-        )
-        .bind(&identity.issuer)
-        .bind(&identity.subject)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|err| {
-            log::error!("Failed to check existing OAuth2 identity: {err}");
-            "Internal database error while linking OAuth2 account.".to_string()
-        })?;
+        let existing_owner: Option<UserId> =
+            sqlx::query_scalar("SELECT user FROM oauth_identity WHERE issuer = ? AND subject = ?")
+                .bind(&identity.issuer)
+                .bind(&identity.subject)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|err| {
+                    log::error!("Failed to check existing OAuth2 identity: {err}");
+                    "Internal database error while linking OAuth2 account.".to_string()
+                })?;
 
         if let Some(owner) = existing_owner {
             if owner == *target_user {
@@ -1236,23 +1229,20 @@ impl Database {
                 .await
                 .unwrap_or(0);
         if !has_password && identity_count <= 1 {
-            return Err(
-                "Cannot unlink the last sign-in method. Set a password first.".to_string(),
-            );
+            return Err("Cannot unlink the last sign-in method. Set a password first.".to_string());
         }
 
-        let res = sqlx::query(
-            "DELETE FROM oauth_identity WHERE user = ? AND issuer = ? AND subject = ?",
-        )
-        .bind(user_id)
-        .bind(issuer)
-        .bind(subject)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| {
-            log::error!("Failed to delete oauth_identity: {err}");
-            "Internal database error.".to_string()
-        })?;
+        let res =
+            sqlx::query("DELETE FROM oauth_identity WHERE user = ? AND issuer = ? AND subject = ?")
+                .bind(user_id)
+                .bind(issuer)
+                .bind(subject)
+                .execute(&mut *tx)
+                .await
+                .map_err(|err| {
+                    log::error!("Failed to delete oauth_identity: {err}");
+                    "Internal database error.".to_string()
+                })?;
         if res.rows_affected() == 0 {
             return Err("OAuth2 identity not found.".to_string());
         }
@@ -2134,27 +2124,23 @@ impl Database {
         let grp: Vec<u8> = user_row.get("grp");
 
         let rows = match role {
-            1 => {
-                sqlx::query(
-                    "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
+            1 => sqlx::query(
+                "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
                      FROM ab WHERE ab.personal = 0
                      ORDER BY ab.name COLLATE NOCASE",
-                )
-                .fetch_all(&mut *conn)
-                .await
-                .ok()?
-            }
-            2 => {
-                sqlx::query(
-                    "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
+            )
+            .fetch_all(&mut *conn)
+            .await
+            .ok()?,
+            2 => sqlx::query(
+                "SELECT ab.guid, ab.name, ab.owner, 3 AS rule
                      FROM ab WHERE ab.personal = 0 AND ab.team_guid = ?
                      ORDER BY ab.name COLLATE NOCASE",
-                )
-                .bind(&team)
-                .fetch_all(&mut *conn)
-                .await
-                .ok()?
-            }
+            )
+            .bind(&team)
+            .fetch_all(&mut *conn)
+            .await
+            .ok()?,
             3 => {
                 // External users only see shared books granted directly to their user GUID in their sponsoring tenant.
                 sqlx::query(
@@ -2171,23 +2157,21 @@ impl Database {
                 .await
                 .ok()?
             }
-            _ => {
-                sqlx::query(
-                    r#"SELECT ab.guid, ab.name, ab.owner, MAX(r.rule) AS rule
+            _ => sqlx::query(
+                r#"SELECT ab.guid, ab.name, ab.owner, MAX(r.rule) AS rule
                        FROM ab
                        JOIN ab_rule r ON r.ab = ab.guid
                        WHERE ab.personal = 0 AND ab.team_guid = ?
                          AND (r."user" = ? OR r.grp = ?)
                        GROUP BY ab.guid, ab.name, ab.owner
                        ORDER BY ab.name COLLATE NOCASE"#,
-                )
-                .bind(&team)
-                .bind(&user_id)
-                .bind(&grp)
-                .fetch_all(&mut *conn)
-                .await
-                .ok()?
-            }
+            )
+            .bind(&team)
+            .bind(&user_id)
+            .bind(&grp)
+            .fetch_all(&mut *conn)
+            .await
+            .ok()?,
         };
 
         let mut address_books: Vec<AddressBook> = Vec::new();

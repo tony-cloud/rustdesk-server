@@ -93,7 +93,10 @@ impl OAuthProvider for Oauth2Provider {
                 .send()
                 .await
                 .map_err(|err| {
-                    log::error!("OAuth2 token request failed for op '{}': {err}", provider_config.op);
+                    log::error!(
+                        "OAuth2 token request failed for op '{}': {err}",
+                        provider_config.op
+                    );
                     Oauth2Error::ExchangeCodeError
                 })?;
 
@@ -107,14 +110,20 @@ impl OAuthProvider for Oauth2Provider {
             })?;
 
             let body = response.json::<TokenResponse>().await.map_err(|err| {
-                log::error!("OAuth2 token response parse failed for op '{}': {err}", provider_config.op);
+                log::error!(
+                    "OAuth2 token response parse failed for op '{}': {err}",
+                    provider_config.op
+                );
                 Oauth2Error::ExchangeCodeError
             })?;
 
             if let Some(id_token) = body.id_token {
                 decode_oauth_id_token(&id_token, provider_config.token_exchange_url.as_str())
             } else {
-                log::error!("OAuth2 token response for op '{}' did not include id_token", provider_config.op);
+                log::error!(
+                    "OAuth2 token response for op '{}' did not include id_token",
+                    provider_config.op
+                );
                 Err(Oauth2Error::ExchangeCodeError)
             }
         })

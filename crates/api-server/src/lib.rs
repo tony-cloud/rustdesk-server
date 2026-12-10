@@ -295,7 +295,8 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
         )
         .manage(state);
     let db_path_str = env::var("DB_URL").unwrap_or_else(|_| "db_v2.sqlite3".to_string());
-    let web_client_host = webclient_host::WebClientHost::resolve(Some(std::path::Path::new(&db_path_str)));
+    let web_client_host =
+        webclient_host::WebClientHost::resolve(Some(std::path::Path::new(&db_path_str)));
     let rocket = policy::mount(rocket, policy_signer);
     let rocket = server_update::mount(rocket, server_update::configure());
     let rocket = tenant_api::mount(rocket);
@@ -1242,7 +1243,11 @@ async fn groups(
         pageSize as usize
     };
     let offset = (current.max(1) as usize - 1).saturating_mul(page_size);
-    let data: Vec<_> = all_groups.into_iter().skip(offset).take(page_size).collect();
+    let data: Vec<_> = all_groups
+        .into_iter()
+        .skip(offset)
+        .take(page_size)
+        .collect();
     let response = GroupsResponse {
         msg: "success".to_string(),
         total,
@@ -1719,7 +1724,11 @@ async fn oidc_callback(
             Some(desc) => format!("OAuth2 provider rejected sign-in: {provider_err} ({desc})"),
             None => format!("OAuth2 provider rejected sign-in: {provider_err}"),
         };
-        log::warn!("OAuth2 callback error for state '{}': {}", oidc_code, message);
+        log::warn!(
+            "OAuth2 callback error for state '{}': {}",
+            oidc_code,
+            message
+        );
         apistate
             .oidc_session_record_error(oidc_code, message.clone())
             .await;
@@ -1776,9 +1785,7 @@ async fn oidc_state(
 ) -> Json<serde_json::Value> {
     match state.oidc_check_session(code, id, uuid).await {
         state::OidcPollOutcome::Pending => Json(serde_json::Value::Null),
-        state::OidcPollOutcome::Failed(reason) => {
-            Json(serde_json::json!({ "error": reason }))
-        }
+        state::OidcPollOutcome::Failed(reason) => Json(serde_json::json!({ "error": reason })),
         state::OidcPollOutcome::Linked => Json(serde_json::json!({ "linked": true })),
         state::OidcPollOutcome::Ready {
             token,
@@ -1973,7 +1980,10 @@ async fn me_oauth_identities_delete(
 }
 
 #[openapi(tag = "user")]
-#[get("/api/admin/users/<guid>/oauth-identities", format = "application/json")]
+#[get(
+    "/api/admin/users/<guid>/oauth-identities",
+    format = "application/json"
+)]
 async fn admin_user_oauth_identities_get(
     state: &State<ApiState>,
     _admin: AuthenticatedAdmin,
@@ -2601,8 +2611,9 @@ async fn user_add(
     }
 
     let requested_role = match user_parameters.role {
-        Some(r) => utils::UserRole::from_i64(r as i64)
-            .ok_or(status::Custom(Status::BadRequest, ()))?,
+        Some(r) => {
+            utils::UserRole::from_i64(r as i64).ok_or(status::Custom(Status::BadRequest, ()))?
+        }
         None => {
             if user_parameters.is_admin {
                 utils::UserRole::SystemAdmin
@@ -2613,7 +2624,10 @@ async fn user_add(
     };
     // Tenant admins may only create Member (0) or External (3) users inside their own tenant.
     if actor.info.is_tenant_admin()
-        && !matches!(requested_role, utils::UserRole::Member | utils::UserRole::External)
+        && !matches!(
+            requested_role,
+            utils::UserRole::Member | utils::UserRole::External
+        )
     {
         return Err(status::Custom(Status::Forbidden, ()));
     }

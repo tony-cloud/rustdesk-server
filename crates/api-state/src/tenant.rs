@@ -29,9 +29,7 @@ pub fn is_peer_online(last_online: &str, now_utc: i64) -> bool {
     let parsed = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S")
         .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
         .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
-        .or_else(|_| {
-            chrono::DateTime::parse_from_rfc3339(trimmed).map(|dt| dt.naive_utc())
-        });
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(trimmed).map(|dt| dt.naive_utc()));
     let Ok(dt) = parsed else {
         return false;
     };
@@ -95,10 +93,7 @@ fn row_to_peer(row: &sqlx::sqlite::SqliteRow, now_utc: i64) -> Option<Peer> {
         .ok()
         .flatten()
         .and_then(guid_into_uuid);
-    let team_name = row
-        .try_get::<Option<String>, _>("team_name")
-        .ok()
-        .flatten();
+    let team_name = row.try_get::<Option<String>, _>("team_name").ok().flatten();
     let online = is_peer_online(&last_online, now_utc);
     Some(Peer {
         guid: guid_into_uuid(guid_bytes)?,
@@ -156,7 +151,10 @@ impl ApiState {
     ) -> Result<TenantItem, (u16, String)> {
         let name = req.name.trim();
         if name.is_empty() || name.chars().count() > 100 {
-            return Err((400, "Tenant name must be between 1 and 100 characters.".to_string()));
+            return Err((
+                400,
+                "Tenant name must be between 1 and 100 characters.".to_string(),
+            ));
         }
         let email = req.email.trim();
         let note = req.note.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -181,19 +179,17 @@ impl ApiState {
         let team_guid = Uuid::new_v4().as_bytes().to_vec();
         let default_grp_guid = Uuid::new_v4().as_bytes().to_vec();
 
-        sqlx::query(
-            "INSERT INTO team (guid, name, email, note, info) VALUES (?, ?, ?, ?, '{}')",
-        )
-        .bind(&team_guid)
-        .bind(name)
-        .bind(email)
-        .bind(note)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| {
-            log::error!("Failed to insert tenant: {err}");
-            (500, "Failed to create tenant.".to_string())
-        })?;
+        sqlx::query("INSERT INTO team (guid, name, email, note, info) VALUES (?, ?, ?, ?, '{}')")
+            .bind(&team_guid)
+            .bind(name)
+            .bind(email)
+            .bind(note)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                log::error!("Failed to insert tenant: {err}");
+                (500, "Failed to create tenant.".to_string())
+            })?;
 
         sqlx::query(
             "INSERT INTO grp (guid, team, name, note, info) VALUES (?, ?, 'Default', 'Default tenant group', '{}')",
@@ -241,14 +237,12 @@ impl ApiState {
             .await
             .map_err(|_| (500, "Internal database error.".to_string()))?;
 
-        let existing = sqlx::query(
-            "SELECT name, email, note, created_at FROM team WHERE guid = ?",
-        )
-        .bind(&team_guid)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|_| (500, "Internal database error.".to_string()))?
-        .ok_or_else(|| (404, "Tenant not found.".to_string()))?;
+        let existing = sqlx::query("SELECT name, email, note, created_at FROM team WHERE guid = ?")
+            .bind(&team_guid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| (500, "Internal database error.".to_string()))?
+            .ok_or_else(|| (404, "Tenant not found.".to_string()))?;
 
         let current_name: String = existing.try_get("name").unwrap_or_default();
         let current_email: String = existing.try_get("email").unwrap_or_default();
@@ -265,7 +259,10 @@ impl ApiState {
                     ));
                 }
                 if team_guid.as_slice() == DEFAULT_TEAM_GUID_BYTES && trimmed != current_name {
-                    return Err((400, "Cannot rename the bootstrap Default tenant.".to_string()));
+                    return Err((
+                        400,
+                        "Cannot rename the bootstrap Default tenant.".to_string(),
+                    ));
                 }
                 trimmed.to_string()
             }
@@ -319,12 +316,11 @@ impl ApiState {
             .fetch_one(&mut *tx)
             .await
             .unwrap_or(0);
-        let device_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM peer WHERE team_guid = ?")
-                .bind(&team_guid)
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap_or(0);
+        let device_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peer WHERE team_guid = ?")
+            .bind(&team_guid)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(0);
         let group_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grp WHERE team = ?")
             .bind(&team_guid)
             .fetch_one(&mut *tx)
@@ -354,7 +350,10 @@ impl ApiState {
             return Err((400, "Invalid tenant GUID.".to_string()));
         };
         if team_guid.as_slice() == DEFAULT_TEAM_GUID_BYTES {
-            return Err((409, "Cannot delete the bootstrap Default tenant.".to_string()));
+            return Err((
+                409,
+                "Cannot delete the bootstrap Default tenant.".to_string(),
+            ));
         }
         let mut tx = self
             .db
@@ -363,12 +362,11 @@ impl ApiState {
             .await
             .map_err(|_| (500, "Internal database error.".to_string()))?;
 
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team WHERE guid = ?)")
-                .bind(&team_guid)
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap_or(false);
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team WHERE guid = ?)")
+            .bind(&team_guid)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(false);
         if !exists {
             return Err((404, "Tenant not found.".to_string()));
         }
@@ -695,7 +693,8 @@ impl ApiState {
         let Some(peer_team) = peer_team else {
             return Err((404, "Device not found.".to_string()));
         };
-        if !principal.is_system_admin() && peer_team.as_deref() != Some(principal.team_id.as_slice())
+        if !principal.is_system_admin()
+            && peer_team.as_deref() != Some(principal.team_id.as_slice())
         {
             return Err((404, "Device not found.".to_string()));
         }
@@ -750,7 +749,10 @@ impl ApiState {
         let Some(peer_guid) = uuid_into_guid(peer_guid_str) else {
             return Err((400, "Invalid peer GUID.".to_string()));
         };
-        let has_user = req.user_guid.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_user = req
+            .user_guid
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let has_ab = req.ab_guid.as_deref().is_some_and(|s| !s.trim().is_empty());
         if has_user == has_ab {
             return Err((
@@ -768,7 +770,8 @@ impl ApiState {
         let Some(peer_team) = peer_team else {
             return Err((404, "Device not found.".to_string()));
         };
-        if !principal.is_system_admin() && peer_team.as_deref() != Some(principal.team_id.as_slice())
+        if !principal.is_system_admin()
+            && peer_team.as_deref() != Some(principal.team_id.as_slice())
         {
             return Err((404, "Device not found.".to_string()));
         }
@@ -776,47 +779,56 @@ impl ApiState {
         let grant_id = Uuid::new_v4().as_bytes().to_vec();
         let now = Utc::now().timestamp();
 
-        let (user_bytes, user_name, ab_bytes, ab_name) = if let Some(u_str) =
-            req.user_guid.as_deref().filter(|s| !s.trim().is_empty())
-        {
-            let Some(u_guid) = uuid_into_guid(u_str) else {
-                return Err((400, "Invalid user_guid.".to_string()));
+        let (user_bytes, user_name, ab_bytes, ab_name) =
+            if let Some(u_str) = req.user_guid.as_deref().filter(|s| !s.trim().is_empty()) {
+                let Some(u_guid) = uuid_into_guid(u_str) else {
+                    return Err((400, "Invalid user_guid.".to_string()));
+                };
+                let row = sqlx::query("SELECT name, team FROM user WHERE guid = ?")
+                    .bind(&u_guid)
+                    .fetch_optional(&self.db.pool)
+                    .await
+                    .map_err(|_| (500, "Internal database error.".to_string()))?
+                    .ok_or_else(|| (404, "User not found.".to_string()))?;
+                let u_team: Vec<u8> = row.try_get("team").unwrap_or_default();
+                if !principal.is_system_admin() && u_team != principal.team_id {
+                    return Err((
+                        403,
+                        "Cannot grant device to a user in another tenant.".to_string(),
+                    ));
+                }
+                let name: String = row.try_get("name").unwrap_or_default();
+                (Some(u_guid), Some(name), None, None)
+            } else {
+                let a_str = req.ab_guid.as_deref().unwrap_or("");
+                let Some(a_guid) = uuid_into_guid(a_str) else {
+                    return Err((400, "Invalid ab_guid.".to_string()));
+                };
+                let row = sqlx::query("SELECT name, personal, team_guid FROM ab WHERE guid = ?")
+                    .bind(&a_guid)
+                    .fetch_optional(&self.db.pool)
+                    .await
+                    .map_err(|_| (500, "Internal database error.".to_string()))?
+                    .ok_or_else(|| (404, "Address book not found.".to_string()))?;
+                let personal: i64 = row.try_get("personal").unwrap_or(1);
+                if personal != 0 {
+                    return Err((
+                        400,
+                        "Device grants can only target shared address books.".to_string(),
+                    ));
+                }
+                let a_team: Option<Vec<u8>> = row.try_get("team_guid").ok().flatten();
+                if !principal.is_system_admin()
+                    && a_team.as_deref() != Some(principal.team_id.as_slice())
+                {
+                    return Err((
+                        403,
+                        "Cannot grant device to another tenant's address book.".to_string(),
+                    ));
+                }
+                let name: String = row.try_get("name").unwrap_or_default();
+                (None, None, Some(a_guid), Some(name))
             };
-            let row = sqlx::query("SELECT name, team FROM user WHERE guid = ?")
-                .bind(&u_guid)
-                .fetch_optional(&self.db.pool)
-                .await
-                .map_err(|_| (500, "Internal database error.".to_string()))?
-                .ok_or_else(|| (404, "User not found.".to_string()))?;
-            let u_team: Vec<u8> = row.try_get("team").unwrap_or_default();
-            if !principal.is_system_admin() && u_team != principal.team_id {
-                return Err((403, "Cannot grant device to a user in another tenant.".to_string()));
-            }
-            let name: String = row.try_get("name").unwrap_or_default();
-            (Some(u_guid), Some(name), None, None)
-        } else {
-            let a_str = req.ab_guid.as_deref().unwrap_or("");
-            let Some(a_guid) = uuid_into_guid(a_str) else {
-                return Err((400, "Invalid ab_guid.".to_string()));
-            };
-            let row = sqlx::query("SELECT name, personal, team_guid FROM ab WHERE guid = ?")
-                .bind(&a_guid)
-                .fetch_optional(&self.db.pool)
-                .await
-                .map_err(|_| (500, "Internal database error.".to_string()))?
-                .ok_or_else(|| (404, "Address book not found.".to_string()))?;
-            let personal: i64 = row.try_get("personal").unwrap_or(1);
-            if personal != 0 {
-                return Err((400, "Device grants can only target shared address books.".to_string()));
-            }
-            let a_team: Option<Vec<u8>> = row.try_get("team_guid").ok().flatten();
-            if !principal.is_system_admin() && a_team.as_deref() != Some(principal.team_id.as_slice())
-            {
-                return Err((403, "Cannot grant device to another tenant's address book.".to_string()));
-            }
-            let name: String = row.try_get("name").unwrap_or_default();
-            (None, None, Some(a_guid), Some(name))
-        };
 
         sqlx::query(
             "INSERT OR IGNORE INTO peer_grant (id, peer_guid, user_guid, ab_guid, created_at)
@@ -866,7 +878,8 @@ impl ApiState {
         let Some(peer_team) = peer_team else {
             return Err((404, "Device not found.".to_string()));
         };
-        if !principal.is_system_admin() && peer_team.as_deref() != Some(principal.team_id.as_slice())
+        if !principal.is_system_admin()
+            && peer_team.as_deref() != Some(principal.team_id.as_slice())
         {
             return Err((404, "Device not found.".to_string()));
         }
@@ -936,7 +949,10 @@ impl ApiState {
     }
 
     /// Helper to check whether a user can view/access a given peer ID.
-    pub async fn user_visible_peer_ids(&self, principal: &AuthenticatedUserInfo) -> BTreeSet<String> {
+    pub async fn user_visible_peer_ids(
+        &self,
+        principal: &AuthenticatedUserInfo,
+    ) -> BTreeSet<String> {
         self.get_scoped_peers(principal)
             .await
             .into_iter()

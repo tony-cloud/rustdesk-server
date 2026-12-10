@@ -245,7 +245,10 @@ impl ApiState {
         }
         let name = req.name.trim();
         if name.is_empty() || name.chars().count() > 100 {
-            return Err((400, "API key name must be between 1 and 100 characters.".to_string()));
+            return Err((
+                400,
+                "API key name must be between 1 and 100 characters.".to_string(),
+            ));
         }
 
         let target_user_guid = if admin_mode {
@@ -275,7 +278,10 @@ impl ApiState {
 
         let target_status: i64 = target_row.try_get("status").unwrap_or(0);
         if target_status != 1 {
-            return Err((400, "Cannot create an API key for a disabled user.".to_string()));
+            return Err((
+                400,
+                "Cannot create an API key for a disabled user.".to_string(),
+            ));
         }
         let target_team: Vec<u8> = target_row.try_get("team").unwrap_or_default();
         let target_role_raw: i64 = target_row.try_get("role").unwrap_or(0);
@@ -285,7 +291,10 @@ impl ApiState {
         if target_user_guid != principal.user_id {
             if principal.is_tenant_admin() {
                 if target_team != principal.team_id || target_role.is_system_admin() {
-                    return Err((403, "Cannot issue API keys outside your tenant.".to_string()));
+                    return Err((
+                        403,
+                        "Cannot issue API keys outside your tenant.".to_string(),
+                    ));
                 }
             } else if !principal.is_system_admin() {
                 return Err((403, "Forbidden.".to_string()));
@@ -312,12 +321,18 @@ impl ApiState {
         let now = now_unix();
         let expires_at = if let Some(ts) = req.expires_at {
             if ts <= now {
-                return Err((400, "Expiration timestamp must be in the future.".to_string()));
+                return Err((
+                    400,
+                    "Expiration timestamp must be in the future.".to_string(),
+                ));
             }
             Some(ts)
         } else if let Some(days) = req.expires_in_days {
             if !(1..=3650).contains(&days) {
-                return Err((400, "Expiration days must be between 1 and 3650.".to_string()));
+                return Err((
+                    400,
+                    "Expiration days must be between 1 and 3650.".to_string(),
+                ));
             }
             Some(now + days * 86_400)
         } else {

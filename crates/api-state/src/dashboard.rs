@@ -179,49 +179,46 @@ impl ApiState {
             let d = today - Duration::days(offset);
             day_counts.insert(d.format("%Y-%m-%d").to_string(), 0);
         }
-        let start_date_str = format!("{} 00:00:00", (today - Duration::days(13)).format("%Y-%m-%d"));
+        let start_date_str = format!(
+            "{} 00:00:00",
+            (today - Duration::days(13)).format("%Y-%m-%d")
+        );
 
         let conn_rows: Vec<(String, i64)> = match principal.role {
-            UserRole::SystemAdmin => {
-                sqlx::query_as(
-                    "SELECT substr(started_at, 1, 10) AS day, COUNT(*)
+            UserRole::SystemAdmin => sqlx::query_as(
+                "SELECT substr(started_at, 1, 10) AS day, COUNT(*)
                      FROM conn_history
                      WHERE started_at >= ?
                      GROUP BY day",
-                )
-                .bind(&start_date_str)
-                .fetch_all(&self.db.pool)
-                .await
-                .unwrap_or_default()
-            }
-            UserRole::TenantAdmin => {
-                sqlx::query_as(
-                    "SELECT substr(started_at, 1, 10) AS day, COUNT(*)
+            )
+            .bind(&start_date_str)
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap_or_default(),
+            UserRole::TenantAdmin => sqlx::query_as(
+                "SELECT substr(started_at, 1, 10) AS day, COUNT(*)
                      FROM conn_history
                      WHERE started_at >= ?
                        AND (team_guid = ? OR \"user\" IN (SELECT guid FROM user WHERE team = ?))
                      GROUP BY day",
-                )
-                .bind(&start_date_str)
-                .bind(&principal.team_id)
-                .bind(&principal.team_id)
-                .fetch_all(&self.db.pool)
-                .await
-                .unwrap_or_default()
-            }
-            UserRole::Member | UserRole::External => {
-                sqlx::query_as(
-                    "SELECT substr(started_at, 1, 10) AS day, COUNT(*)
+            )
+            .bind(&start_date_str)
+            .bind(&principal.team_id)
+            .bind(&principal.team_id)
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap_or_default(),
+            UserRole::Member | UserRole::External => sqlx::query_as(
+                "SELECT substr(started_at, 1, 10) AS day, COUNT(*)
                      FROM conn_history
                      WHERE started_at >= ? AND \"user\" = ?
                      GROUP BY day",
-                )
-                .bind(&start_date_str)
-                .bind(&principal.user_id)
-                .fetch_all(&self.db.pool)
-                .await
-                .unwrap_or_default()
-            }
+            )
+            .bind(&start_date_str)
+            .bind(&principal.user_id)
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap_or_default(),
         };
 
         let mut connections_14d_total = 0i64;
@@ -243,27 +240,23 @@ impl ApiState {
                     .await
                     .unwrap_or(0)
             }
-            UserRole::TenantAdmin => {
-                sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM conn_history
+            UserRole::TenantAdmin => sqlx::query_scalar(
+                "SELECT COUNT(*) FROM conn_history
                      WHERE ended_at IS NULL
                        AND (team_guid = ? OR \"user\" IN (SELECT guid FROM user WHERE team = ?))",
-                )
-                .bind(&principal.team_id)
-                .bind(&principal.team_id)
-                .fetch_one(&self.db.pool)
-                .await
-                .unwrap_or(0)
-            }
-            UserRole::Member | UserRole::External => {
-                sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM conn_history WHERE ended_at IS NULL AND \"user\" = ?",
-                )
-                .bind(&principal.user_id)
-                .fetch_one(&self.db.pool)
-                .await
-                .unwrap_or(0)
-            }
+            )
+            .bind(&principal.team_id)
+            .bind(&principal.team_id)
+            .fetch_one(&self.db.pool)
+            .await
+            .unwrap_or(0),
+            UserRole::Member | UserRole::External => sqlx::query_scalar(
+                "SELECT COUNT(*) FROM conn_history WHERE ended_at IS NULL AND \"user\" = ?",
+            )
+            .bind(&principal.user_id)
+            .fetch_one(&self.db.pool)
+            .await
+            .unwrap_or(0),
         };
 
         let compliance = if principal.is_admin_or_tenant_admin() {

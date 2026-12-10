@@ -199,9 +199,7 @@ impl<'r> rocket_okapi::request::OpenApiFromRequest<'r> for AuthenticatedAdmin<Be
         _required: bool,
     ) -> rocket_okapi::Result<rocket_okapi::request::RequestHeaderInput> {
         let security_scheme = SecurityScheme {
-            description: Some(
-                "System administrator bearer token or API key.".to_owned(),
-            ),
+            description: Some("System administrator bearer token or API key.".to_owned()),
             data: SecuritySchemeData::Http {
                 scheme: "bearer".to_owned(),
                 bearer_format: Some("Session token or tcdk_ API key".to_owned()),
@@ -227,9 +225,7 @@ impl<'r> rocket_okapi::request::OpenApiFromRequest<'r>
         _required: bool,
     ) -> rocket_okapi::Result<rocket_okapi::request::RequestHeaderInput> {
         let security_scheme = SecurityScheme {
-            description: Some(
-                "System or Tenant administrator bearer token or API key.".to_owned(),
-            ),
+            description: Some("System or Tenant administrator bearer token or API key.".to_owned()),
             data: SecuritySchemeData::Http {
                 scheme: "bearer".to_owned(),
                 bearer_format: Some("Session token or tcdk_ API key".to_owned()),
