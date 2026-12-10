@@ -75,6 +75,7 @@
 import { onMounted, ref } from 'vue'
 import { t } from '@/i18n'
 import { useUserStore } from '@/stores/sctgDeskStore'
+import { useProfileStore } from '@/stores/profileStore'
 import { basePath } from '@/utilities/api'
 
 interface WebClientStatus {
@@ -140,6 +141,7 @@ async function uploadBundle() {
       return
     }
     notice.value = t('settings.webClient.uploadOk', { count: body.files ?? 0 })
+    useProfileStore().webClientUrl = body.active_url || null
     selectedFile.value = null
     if (fileInput.value) fileInput.value.value = ''
     await loadStatus()
@@ -163,6 +165,8 @@ async function removeBundle() {
       errorMsg.value = t('settings.webClient.removeFailed')
       return
     }
+    const body = await res.json().catch(() => ({}))
+    useProfileStore().webClientUrl = body.active_url || null
     notice.value = t('settings.webClient.removeOk')
     await loadStatus()
   } catch {
