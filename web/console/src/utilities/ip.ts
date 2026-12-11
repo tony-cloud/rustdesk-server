@@ -15,7 +15,40 @@ export interface IpGeoRecord {
   is_hosting: boolean
   fetched_at: number
   cached: boolean
+  // Extended IPLocate intelligence fields
+  continent?: string
+  postal_code?: string
+  time_zone?: string
+  latitude?: number | null
+  longitude?: number | null
+  is_eu?: boolean
+  calling_code?: string
+  currency_code?: string
+  is_anycast?: boolean
+  is_satellite?: boolean
+  asn_name?: string
+  asn_netname?: string
+  asn_route?: string
+  asn_type?: string
+  asn_domain?: string
+  asn_rir?: string
+  company_name?: string
+  company_domain?: string
+  company_type?: string
+  is_abuser?: boolean
+  is_anonymous?: boolean
+  is_bogon?: boolean
+  is_tor?: boolean
+  is_icloud_relay?: boolean
+  hosting_provider?: string
+  hosting_domain?: string
+  abuse_name?: string
+  abuse_email?: string
+  abuse_phone?: string
+  abuse_address?: string
 }
+
+export type IpRiskLevel = 'private' | 'high' | 'medium' | 'hosting' | 'clean'
 
 interface IpGeoLookupResponse {
   enabled: boolean
@@ -44,7 +77,6 @@ export function normalizeIp(raw?: string | null): string {
     }
   }
 
-  // Strip IPv6 scope/zone suffix if present
   const zoneIdx = s.indexOf('%')
   if (zoneIdx > 0) {
     s = s.slice(0, zoneIdx)
@@ -77,7 +109,16 @@ export function countryFlag(code?: string | null): string {
   return String.fromCodePoint(0x1f1e6 + (a - 65), 0x1f1e6 + (b - 65))
 }
 
-/** Compact location label for table cells, e.g. "🇨🇳 Shenzhen, Guangdong" or "LAN". */
+/** Classify an IP record into an overall risk/network tier for quick visual assessment. */
+export function classifyIpRisk(geo: IpGeoRecord | undefined): IpRiskLevel {
+  if (!geo || geo.is_private) return 'private'
+  if (geo.is_abuser || geo.is_tor) return 'high'
+  if (geo.is_vpn || geo.is_proxy || geo.is_anonymous || geo.is_bogon) return 'medium'
+  if (geo.is_hosting) return 'hosting'
+  return 'clean'
+}
+
+/** Compact location label for table cells, e.g. "🇨🇳 Guangzhou, Guangdong" or "LAN". */
 export function formatIpGeoLabel(geo: IpGeoRecord | undefined, lanLabel: string): string {
   if (!geo) return ''
   if (geo.is_private) return lanLabel
@@ -106,34 +147,37 @@ export function formatIpGeoLabel(geo: IpGeoRecord | undefined, lanLabel: string)
   return text || flag
 }
 
-/** Rich tooltip text including country, region, city, ISP/org, ASN and privacy flags. */
-export function formatIpGeoTooltip(geo: IpGeoRecord | undefined, lanLabel: string): string {
+/** Full location line for the IP popover header. */
+export function formatIpFullLocation(geo: IpGeoRecord | undefined, lanLabel: string): string {
   if (!geo) return ''
-  if (geo.is_private) return `${geo.ip} — ${lanLabel}`
-
-  const lines: string[] = []
-  const locParts: string[] = []
-  for (const part of [geo.city, geo.subdivision, geo.country]) {
-    const v = part?.trim()
-    if (v && !locParts.some((p) => p.toLowerCase() === v.toLowerCase())) {
-      locParts.push(v)
+  if (geo.is_private) return lanLabel
+  const parts: string[] = []
+  for (const val of [geo.city, geo.subdivision, geo.country]) {
+    const v = val?.trim()
+    if (v && !parts.some((existing) => existing.toLowerCase() === v.toLowerCase())) {
+      parts.push(v)
     }
   }
-  if (locParts.length > 0) {
-    lines.push(locParts.join(', '))
+  const base = parts.join(', ')
+  if (geo.continent) {
+    return base ? `${base} · ${geo.continent}` : geo.continent
   }
-  const net = [geo.org, geo.asn].filter(Boolean).join(' · ')
-  if (net) {
-    lines.push(net)
+  return base
+}
+
+/** Current local wall-clock time for an IANA time zone (e.g. "Asia/Shanghai"). */
+export function formatLocalTimeInZone(timeZone?: string): string {
+  if (!timeZone) return ''
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date())
+  } catch {
+    return ''
   }
-  const flags: string[] = []
-  if (geo.is_vpn) flags.push('VPN')
-  if (geo.is_proxy) flags.push('Proxy')
-  if (geo.is_hosting) flags.push('Hosting')
-  if (flags.length > 0) {
-    lines.push(flags.join(' / '))
-  }
-  return lines.join('\n')
 }
 
 export const ipGeoCache = reactive<Record<string, IpGeoRecord>>({})

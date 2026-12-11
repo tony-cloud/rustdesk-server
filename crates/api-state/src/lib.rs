@@ -29,7 +29,7 @@ pub use utils::{SessionId, UserId};
 pub use bearer::{
     AuthenticatedAdmin, AuthenticatedTenantAdmin, AuthenticatedUser, AuthenticatedUserInfo,
 };
-pub use ip_geo::{IpGeoRecord, IpLocateSettingsStatus, IP_GEO_CACHE_TTL_SECS};
+pub use ip_geo::{IpGeoDetails, IpGeoRecord, IpLocateSettingsStatus, IP_GEO_CACHE_TTL_SECS};
 pub use password::UserPasswordInfo;
 pub use profile::ProfileError;
 pub use state::{ApiState, OidcPollOutcome};

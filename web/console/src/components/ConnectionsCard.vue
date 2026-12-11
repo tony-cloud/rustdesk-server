@@ -104,14 +104,7 @@ Administrators can also purge it (a selection, or everything). A click on a devi
                 <span :class="typeBadgeClass(r.conn_type)" class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium">{{ typeName(r.conn_type) }}</span>
               </td>
               <td class="px-4 py-3">
-                <div class="font-mono text-xs text-slate-600">{{ formatConnIp(r.ip) || '—' }}</div>
-                <div
-                  v-if="connGeoLabel(r.ip)"
-                  :title="connGeoTooltip(r.ip)"
-                  class="mt-0.5 max-w-[200px] truncate text-xs text-slate-400"
-                >
-                  {{ connGeoLabel(r.ip) }}
-                </div>
+                <IpAddressCell :ip="r.ip" />
               </td>
               <td class="px-4 py-3">
                 <textarea v-model="r.note" rows="1" @blur="saveNote(r)" :aria-label="t('connections.noteOf', { id: r.device_id })"
@@ -151,11 +144,9 @@ import axios from 'axios';
 import { computed, onMounted, ref } from 'vue';
 import { useUserStore } from '@/stores/sctgDeskStore';
 import Modal from '@/components/Modal.vue';
+import IpAddressCell from '@/components/IpAddressCell.vue';
 import { t } from '@/i18n';
 import {
-  formatIpGeoLabel,
-  formatIpGeoTooltip,
-  getIpGeo,
   lookupIpGeo,
   normalizeIp,
 } from '@/utilities/ip';
@@ -215,18 +206,6 @@ function request(path: string, method: 'get' | 'put' | 'delete', params?: object
 
 function filters(current: number, pageSize: number) {
   return { current, pageSize, q: q.value || undefined, from: from.value || undefined, to: to.value || undefined };
-}
-
-function formatConnIp(raw?: string | null): string {
-  return normalizeIp(raw);
-}
-
-function connGeoLabel(raw?: string | null): string {
-  return formatIpGeoLabel(getIpGeo(raw), t('ipgeo.lan'));
-}
-
-function connGeoTooltip(raw?: string | null): string {
-  return formatIpGeoTooltip(getIpGeo(raw), t('ipgeo.lan'));
 }
 
 async function load() {

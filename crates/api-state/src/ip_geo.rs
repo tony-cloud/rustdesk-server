@@ -11,7 +11,71 @@ const SETTING_ENABLED: &str = "iplocate_enabled";
 const SETTING_API_KEY: &str = "iplocate_api_key";
 const ENV_API_KEY: &str = "IPLOCATE_API_KEY";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct IpGeoDetails {
+    #[serde(default)]
+    pub continent: String,
+    #[serde(default)]
+    pub postal_code: String,
+    #[serde(default)]
+    pub time_zone: String,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub is_eu: bool,
+    #[serde(default)]
+    pub calling_code: String,
+    #[serde(default)]
+    pub currency_code: String,
+    #[serde(default)]
+    pub is_anycast: bool,
+    #[serde(default)]
+    pub is_satellite: bool,
+    #[serde(default)]
+    pub asn_name: String,
+    #[serde(default)]
+    pub asn_netname: String,
+    #[serde(default)]
+    pub asn_route: String,
+    #[serde(default)]
+    pub asn_type: String,
+    #[serde(default)]
+    pub asn_domain: String,
+    #[serde(default)]
+    pub asn_rir: String,
+    #[serde(default)]
+    pub company_name: String,
+    #[serde(default)]
+    pub company_domain: String,
+    #[serde(default)]
+    pub company_type: String,
+    #[serde(default)]
+    pub is_abuser: bool,
+    #[serde(default)]
+    pub is_anonymous: bool,
+    #[serde(default)]
+    pub is_bogon: bool,
+    #[serde(default)]
+    pub is_tor: bool,
+    #[serde(default)]
+    pub is_icloud_relay: bool,
+    #[serde(default)]
+    pub hosting_provider: String,
+    #[serde(default)]
+    pub hosting_domain: String,
+    #[serde(default)]
+    pub abuse_name: String,
+    #[serde(default)]
+    pub abuse_email: String,
+    #[serde(default)]
+    pub abuse_phone: String,
+    #[serde(default)]
+    pub abuse_address: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct IpGeoRecord {
     pub ip: String,
     #[serde(default)]
@@ -38,6 +102,8 @@ pub struct IpGeoRecord {
     pub fetched_at: i64,
     #[serde(default)]
     pub cached: bool,
+    #[serde(default, flatten)]
+    pub details: IpGeoDetails,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,11 +153,13 @@ impl ApiState {
 
     pub async fn ip_geo_cache_count(&self) -> i64 {
         let cutoff = chrono::Utc::now().timestamp() - IP_GEO_CACHE_TTL_SECS;
-        sqlx::query_scalar("SELECT COUNT(*) FROM ip_geo_cache WHERE fetched_at > ?")
-            .bind(cutoff)
-            .fetch_one(&self.db.pool)
-            .await
-            .unwrap_or(0)
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ip_geo_cache WHERE fetched_at > ? AND details_json <> ''",
+        )
+        .bind(cutoff)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap_or(0)
     }
 
     pub async fn iplocate_settings_status(&self) -> IpLocateSettingsStatus {
@@ -176,15 +244,18 @@ impl ApiState {
         let cutoff = chrono::Utc::now().timestamp() - IP_GEO_CACHE_TTL_SECS;
         let row = sqlx::query(
             "SELECT ip, country, country_code, subdivision, city, org, asn,
-                    is_vpn, is_proxy, is_hosting, fetched_at
+                    is_vpn, is_proxy, is_hosting, details_json, fetched_at
              FROM ip_geo_cache
-             WHERE ip = ? AND fetched_at > ?",
+             WHERE ip = ? AND fetched_at > ? AND details_json <> ''",
         )
         .bind(&normalized)
         .bind(cutoff)
         .fetch_optional(&self.db.pool)
         .await
         .ok()??;
+
+        let details_raw: String = row.get("details_json");
+        let details = serde_json::from_str::<IpGeoDetails>(&details_raw).unwrap_or_default();
 
         Some(IpGeoRecord {
             ip: row.get("ip"),
@@ -200,6 +271,7 @@ impl ApiState {
             is_hosting: row.get::<i64, _>("is_hosting") != 0,
             fetched_at: row.get("fetched_at"),
             cached: true,
+            details,
         })
     }
 
@@ -214,11 +286,13 @@ impl ApiState {
         } else {
             now
         };
+        let details_json =
+            serde_json::to_string(&record.details).unwrap_or_else(|_| "{}".to_string());
         let res = sqlx::query(
             "INSERT INTO ip_geo_cache (
                 ip, country, country_code, subdivision, city, org, asn,
-                is_vpn, is_proxy, is_hosting, fetched_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_vpn, is_proxy, is_hosting, details_json, fetched_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(ip) DO UPDATE SET
                 country = excluded.country,
                 country_code = excluded.country_code,
@@ -229,6 +303,7 @@ impl ApiState {
                 is_vpn = excluded.is_vpn,
                 is_proxy = excluded.is_proxy,
                 is_hosting = excluded.is_hosting,
+                details_json = excluded.details_json,
                 fetched_at = excluded.fetched_at",
         )
         .bind(&normalized)
@@ -241,6 +316,7 @@ impl ApiState {
         .bind(if record.is_vpn { 1_i64 } else { 0_i64 })
         .bind(if record.is_proxy { 1_i64 } else { 0_i64 })
         .bind(if record.is_hosting { 1_i64 } else { 0_i64 })
+        .bind(&details_json)
         .bind(fetched_at)
         .execute(&self.db.pool)
         .await;
@@ -273,7 +349,7 @@ mod tests {
     use uuid::Uuid;
 
     #[tokio::test]
-    async fn ip_geo_cache_respects_24h_ttl() {
+    async fn ip_geo_cache_respects_24h_ttl_and_persists_full_details() {
         let path = std::env::temp_dir().join(format!("ip-geo-cache-{}.sqlite3", Uuid::new_v4()));
         let state = ApiState::new_with_db(&path).await;
 
@@ -292,6 +368,24 @@ mod tests {
             is_hosting: true,
             fetched_at: now,
             cached: false,
+            details: IpGeoDetails {
+                continent: "North America".to_string(),
+                postal_code: "94035".to_string(),
+                time_zone: "America/Los_Angeles".to_string(),
+                latitude: Some(37.38605),
+                longitude: Some(-122.08385),
+                is_anycast: true,
+                asn_route: "8.8.8.0/24".to_string(),
+                asn_netname: "GOOGLE".to_string(),
+                asn_type: "hosting".to_string(),
+                asn_rir: "ARIN".to_string(),
+                company_name: "Google LLC".to_string(),
+                company_domain: "google.com".to_string(),
+                company_type: "business".to_string(),
+                is_anonymous: true,
+                abuse_email: "network-abuse@google.com".to_string(),
+                ..Default::default()
+            },
         };
         state.put_cached_ip_geo(&rec).await;
 
@@ -304,6 +398,12 @@ mod tests {
         assert_eq!(hit.city, "Mountain View");
         assert!(hit.is_hosting);
         assert!(hit.cached);
+        assert_eq!(hit.details.continent, "North America");
+        assert_eq!(hit.details.time_zone, "America/Los_Angeles");
+        assert_eq!(hit.details.asn_route, "8.8.8.0/24");
+        assert_eq!(hit.details.abuse_email, "network-abuse@google.com");
+        assert!(hit.details.is_anycast);
+        assert!(hit.details.is_anonymous);
         assert_eq!(state.ip_geo_cache_count().await, 1);
 
         // Age entry past 24 hours (25h ago) -> must miss cache

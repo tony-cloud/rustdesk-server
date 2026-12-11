@@ -213,12 +213,27 @@ impl Database {
                 is_vpn integer NOT NULL DEFAULT 0,
                 is_proxy integer NOT NULL DEFAULT 0,
                 is_hosting integer NOT NULL DEFAULT 0,
+                details_json text NOT NULL DEFAULT '',
                 fetched_at integer NOT NULL DEFAULT(unixepoch())
             ) WITHOUT ROWID",
         )
         .execute(&mut *conn)
         .await
         .unwrap();
+        let has_geo_details: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('ip_geo_cache') WHERE name = 'details_json'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap_or(0);
+        if has_geo_details == 0 {
+            sqlx::query(
+                "ALTER TABLE ip_geo_cache ADD COLUMN details_json TEXT NOT NULL DEFAULT ''",
+            )
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
         // Normalize any legacy IPv4-mapped IPv6 addresses stored in conn_history.
         let _ = sqlx::query(
             "UPDATE conn_history

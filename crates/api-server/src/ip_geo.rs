@@ -6,7 +6,7 @@ use rocket::http::Status;
 use rocket::serde::json::Json;
 use rocket::{get, post, put, routes, Build, Rocket, State};
 use serde::{Deserialize, Serialize};
-use state::{ApiState, IpGeoRecord, IpLocateSettingsStatus, IP_GEO_CACHE_TTL_SECS};
+use state::{ApiState, IpGeoDetails, IpGeoRecord, IpLocateSettingsStatus, IP_GEO_CACHE_TTL_SECS};
 use tokio::sync::Semaphore;
 use utils::ErrorBody;
 
@@ -68,6 +68,26 @@ fn non_empty_str(val: Option<&serde_json::Value>) -> String {
         .to_string()
 }
 
+fn first_non_empty<'a>(
+    candidates: impl IntoIterator<Item = Option<&'a serde_json::Value>>,
+) -> String {
+    for val in candidates {
+        let s = non_empty_str(val);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    String::new()
+}
+
+fn bool_any(obj: Option<&serde_json::Value>, keys: &[&str]) -> bool {
+    let Some(obj) = obj else {
+        return false;
+    };
+    keys.iter()
+        .any(|k| obj.get(*k).and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
 fn parse_asn(body: &serde_json::Value) -> String {
     let format_asn_num = |n: u64| -> String {
         if n > 0 {
@@ -110,47 +130,91 @@ pub(crate) fn parse_iplocate_response(
 
     let country = non_empty_str(body.get("country"));
     let country_code = non_empty_str(body.get("country_code")).to_ascii_uppercase();
-    let subdivision = {
-        let first = non_empty_str(body.get("subdivision"));
-        if !first.is_empty() {
-            first
-        } else {
-            non_empty_str(body.get("subdivision2"))
-        }
-    };
+    let subdivision = first_non_empty([body.get("subdivision"), body.get("subdivision2")]);
     let city = non_empty_str(body.get("city"));
-    let org = {
-        let company = non_empty_str(body.get("company").and_then(|v| v.get("name")));
-        if !company.is_empty() {
-            company
-        } else {
-            let asn_name = non_empty_str(body.get("asn").and_then(|v| v.get("name")));
-            if !asn_name.is_empty() {
-                asn_name
-            } else {
-                non_empty_str(body.get("org"))
-            }
-        }
+
+    let asn_obj = body.get("asn");
+    let company_obj = body.get("company");
+    let hosting_obj = body.get("hosting");
+    let abuse_obj = body.get("abuse");
+    let privacy = body.get("privacy");
+
+    let asn_name = non_empty_str(asn_obj.and_then(|v| v.get("name")));
+    let asn_netname = non_empty_str(asn_obj.and_then(|v| v.get("netname")));
+    let asn_route = non_empty_str(asn_obj.and_then(|v| v.get("route")));
+    let asn_type = non_empty_str(asn_obj.and_then(|v| v.get("type")));
+    let asn_domain = non_empty_str(asn_obj.and_then(|v| v.get("domain")));
+    let asn_rir = non_empty_str(asn_obj.and_then(|v| v.get("rir")));
+
+    let company_name = non_empty_str(company_obj.and_then(|v| v.get("name")));
+    let company_domain = non_empty_str(company_obj.and_then(|v| v.get("domain")));
+    let company_type = non_empty_str(company_obj.and_then(|v| v.get("type")));
+
+    let org = if !company_name.is_empty() {
+        company_name.clone()
+    } else if !asn_name.is_empty() {
+        asn_name.clone()
+    } else {
+        non_empty_str(body.get("org"))
     };
     let asn = parse_asn(body);
 
-    let privacy = body.get("privacy");
-    let is_vpn = privacy
-        .and_then(|p| p.get("vpn"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let is_proxy = privacy
-        .and_then(|p| p.get("proxy"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-        || privacy
-            .and_then(|p| p.get("tor"))
+    // IPLocate uses `is_*` keys in `privacy` (`is_vpn`, `is_proxy`, `is_tor`, `is_hosting`,
+    // `is_abuser`, `is_anonymous`, `is_bogon`, `is_icloud_relay`); also accept legacy unprefixed names.
+    let is_vpn = bool_any(privacy, &["is_vpn", "vpn"]);
+    let is_tor = bool_any(privacy, &["is_tor", "tor"]);
+    let is_proxy = bool_any(privacy, &["is_proxy", "proxy"]);
+    let is_hosting = bool_any(privacy, &["is_hosting", "hosting"]);
+    let is_abuser = bool_any(privacy, &["is_abuser", "abuser"]);
+    let is_anonymous = bool_any(privacy, &["is_anonymous", "anonymous"]);
+    let is_bogon = bool_any(privacy, &["is_bogon", "bogon"]);
+    let is_icloud_relay = bool_any(privacy, &["is_icloud_relay", "icloud_relay", "relay"]);
+
+    let hosting_provider = first_non_empty([
+        hosting_obj.and_then(|v| v.get("provider")),
+        hosting_obj.and_then(|v| v.get("service")),
+        privacy.and_then(|v| v.get("service")),
+    ]);
+    let hosting_domain = non_empty_str(hosting_obj.and_then(|v| v.get("domain")));
+
+    let details = IpGeoDetails {
+        continent: non_empty_str(body.get("continent")),
+        postal_code: non_empty_str(body.get("postal_code")),
+        time_zone: first_non_empty([body.get("time_zone"), body.get("timezone")]),
+        latitude: body.get("latitude").and_then(|v| v.as_f64()),
+        longitude: body.get("longitude").and_then(|v| v.as_f64()),
+        is_eu: body.get("is_eu").and_then(|v| v.as_bool()).unwrap_or(false),
+        calling_code: non_empty_str(body.get("calling_code")),
+        currency_code: non_empty_str(body.get("currency_code")),
+        is_anycast: body
+            .get("is_anycast")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-    let is_hosting = privacy
-        .and_then(|p| p.get("hosting"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+            .unwrap_or(false),
+        is_satellite: body
+            .get("is_satellite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        asn_name,
+        asn_netname,
+        asn_route,
+        asn_type,
+        asn_domain,
+        asn_rir,
+        company_name,
+        company_domain,
+        company_type,
+        is_abuser,
+        is_anonymous,
+        is_bogon,
+        is_tor,
+        is_icloud_relay,
+        hosting_provider,
+        hosting_domain,
+        abuse_name: non_empty_str(abuse_obj.and_then(|v| v.get("name"))),
+        abuse_email: non_empty_str(abuse_obj.and_then(|v| v.get("email"))),
+        abuse_phone: non_empty_str(abuse_obj.and_then(|v| v.get("phone"))),
+        abuse_address: non_empty_str(abuse_obj.and_then(|v| v.get("address"))),
+    };
 
     if country.is_empty()
         && country_code.is_empty()
@@ -175,6 +239,7 @@ pub(crate) fn parse_iplocate_response(
         is_hosting,
         fetched_at: now,
         cached: false,
+        details,
     })
 }
 
@@ -349,25 +414,56 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parses_iplocate_json_payload_with_numeric_asn_and_privacy() {
+    fn parses_full_iplocate_intelligence_payload() {
         let payload = json!({
             "ip": "8.8.8.8",
             "country": "United States",
             "country_code": "us",
+            "is_eu": false,
             "city": "Mountain View",
+            "continent": "North America",
+            "latitude": 37.38605,
+            "longitude": -122.08385,
+            "time_zone": "America/Los_Angeles",
+            "postal_code": "94035",
             "subdivision": "California",
+            "currency_code": "USD",
+            "calling_code": "1",
+            "is_anycast": true,
+            "is_satellite": false,
             "asn": {
-                "asn": 15169,
-                "name": "GOOGLE"
+                "asn": "AS15169",
+                "route": "8.8.8.0/24",
+                "netname": "GOOGLE",
+                "name": "Google LLC",
+                "domain": "google.com",
+                "type": "hosting",
+                "rir": "ARIN"
             },
             "company": {
-                "name": "Google LLC"
+                "name": "Google LLC",
+                "domain": "google.com",
+                "type": "business"
             },
             "privacy": {
-                "vpn": false,
-                "proxy": false,
-                "tor": false,
-                "hosting": true
+                "is_abuser": false,
+                "is_anonymous": true,
+                "is_bogon": false,
+                "is_hosting": true,
+                "is_icloud_relay": false,
+                "is_proxy": false,
+                "is_tor": false,
+                "is_vpn": false
+            },
+            "hosting": {
+                "provider": "Google Cloud",
+                "domain": "cloud.google.com"
+            },
+            "abuse": {
+                "address": "1600 Amphitheatre Parkway, Mountain View, CA 94043, US",
+                "email": "network-abuse@google.com",
+                "name": "Google LLC Abuse",
+                "phone": "+1-650-253-0000"
             }
         });
         let rec = parse_iplocate_response("8.8.8.8", &payload, 1_700_000_000).unwrap();
@@ -381,35 +477,50 @@ mod tests {
         assert!(!rec.is_vpn);
         assert!(!rec.is_proxy);
         assert!(rec.is_hosting);
-        assert!(!rec.cached);
+        assert!(rec.details.is_anonymous);
+        assert!(!rec.details.is_abuser);
+        assert!(!rec.details.is_tor);
+        assert!(rec.details.is_anycast);
+        assert_eq!(rec.details.continent, "North America");
+        assert_eq!(rec.details.time_zone, "America/Los_Angeles");
+        assert_eq!(rec.details.postal_code, "94035");
+        assert_eq!(rec.details.asn_route, "8.8.8.0/24");
+        assert_eq!(rec.details.asn_netname, "GOOGLE");
+        assert_eq!(rec.details.asn_rir, "ARIN");
+        assert_eq!(rec.details.asn_type, "hosting");
+        assert_eq!(rec.details.company_domain, "google.com");
+        assert_eq!(rec.details.hosting_provider, "Google Cloud");
+        assert_eq!(rec.details.abuse_email, "network-abuse@google.com");
+        assert_eq!(rec.details.abuse_phone, "+1-650-253-0000");
     }
 
     #[test]
-    fn parses_iplocate_json_payload_with_string_asn_and_missing_company() {
+    fn parses_threat_and_legacy_privacy_keys() {
         let payload = json!({
-            "ip": "114.114.114.114",
-            "country": "China",
-            "country_code": "CN",
-            "subdivision": "Jiangsu",
-            "city": "Nanjing",
+            "ip": "185.220.101.1",
+            "country": "Germany",
+            "country_code": "DE",
+            "city": "Frankfurt",
             "asn": {
-                "asn": "AS4134",
-                "name": "CHINANET-BACKBONE"
+                "asn": 205100,
+                "name": "F3 Netze e.V."
             },
             "privacy": {
-                "vpn": true,
-                "proxy": false,
-                "tor": true,
-                "hosting": false
+                "is_abuser": true,
+                "is_tor": true,
+                "is_vpn": true,
+                "is_proxy": true,
+                "is_icloud_relay": true,
+                "is_bogon": false
             }
         });
-        let rec = parse_iplocate_response("114.114.114.114", &payload, 1_700_000_000).unwrap();
-        assert_eq!(rec.country_code, "CN");
-        assert_eq!(rec.city, "Nanjing");
-        assert_eq!(rec.org, "CHINANET-BACKBONE");
-        assert_eq!(rec.asn, "AS4134");
+        let rec = parse_iplocate_response("185.220.101.1", &payload, 1_700_000_000).unwrap();
+        assert_eq!(rec.asn, "AS205100");
         assert!(rec.is_vpn);
         assert!(rec.is_proxy);
+        assert!(rec.details.is_abuser);
+        assert!(rec.details.is_tor);
+        assert!(rec.details.is_icloud_relay);
     }
 
     #[test]

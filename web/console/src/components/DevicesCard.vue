@@ -136,25 +136,7 @@
                 </div>
               </td>
               <td class="px-4 py-3.5">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-mono text-xs text-slate-700">{{ formatPeerIp(peer.info?.ip) || '—' }}</span>
-                  <span v-if="peer.info?.version" class="text-xs text-slate-400">v{{ peer.info.version }}</span>
-                </div>
-                <div
-                  v-if="peerGeoLabel(peer.info?.ip)"
-                  :title="peerGeoTooltip(peer.info?.ip)"
-                  class="mt-0.5 flex items-center gap-1 text-xs text-slate-500"
-                >
-                  <span class="max-w-[200px] truncate">{{ peerGeoLabel(peer.info?.ip) }}</span>
-                  <span
-                    v-if="peerGeo(peer.info?.ip)?.is_vpn"
-                    class="rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
-                  >VPN</span>
-                  <span
-                    v-else-if="peerGeo(peer.info?.ip)?.is_proxy"
-                    class="rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
-                  >Proxy</span>
-                </div>
+                <IpAddressCell :ip="peer.info?.ip" :version="peer.info?.version" />
               </td>
               <td v-if="profileStore.isSystemAdmin" class="px-4 py-3.5">
                 <span class="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
@@ -278,12 +260,12 @@ import { ArrowPathIcon, GlobeAltIcon, MagnifyingGlassIcon } from '@heroicons/vue
 import { t } from '@/i18n'
 import { useProfileStore } from '@/stores/profileStore'
 import ClipboardButton from '@/components/ClipboardButton.vue'
+import IpAddressCell from '@/components/IpAddressCell.vue'
 import Modal from '@/components/Modal.vue'
 import ConnectButtons from '@/components/ConnectButtons.vue'
 import { apiRequest } from '@/utilities/http'
 import {
   formatIpGeoLabel,
-  formatIpGeoTooltip,
   getIpGeo,
   lookupIpGeo,
   normalizeIp,
@@ -377,20 +359,8 @@ const visiblePeers = computed(() => {
   })
 })
 
-function formatPeerIp(raw?: string | null): string {
-  return normalizeIp(raw)
-}
-
-function peerGeo(raw?: string | null) {
-  return getIpGeo(raw)
-}
-
 function peerGeoLabel(raw?: string | null): string {
   return formatIpGeoLabel(getIpGeo(raw), t('ipgeo.lan'))
-}
-
-function peerGeoTooltip(raw?: string | null): string {
-  return formatIpGeoTooltip(getIpGeo(raw), t('ipgeo.lan'))
 }
 
 function formatLastSeen(raw: string): string {
