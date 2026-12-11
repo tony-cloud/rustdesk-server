@@ -561,6 +561,14 @@ fn content_type_for_path(path: &Path) -> ContentType {
 }
 
 fn cache_control_for_path(path: &Path) -> &'static str {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if matches!(
+            name,
+            "flutter_service_worker.js" | "flutter_bootstrap.js" | "sw_cleanup.js" | "version.json"
+        ) {
+            return "no-cache";
+        }
+    }
     match path
         .extension()
         .and_then(|e| e.to_str())
