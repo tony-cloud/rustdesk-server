@@ -32,29 +32,29 @@ Talks to `/api/admin/server/update` (hbbs + co-located hbbr / rustdesk-utils).
 
       <!-- Current status summary -->
       <dl class="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border border-gray-200 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-        <div>
+        <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.currentVersion') }}</dt>
-          <dd class="mt-0.5 font-mono text-gray-900">{{ status.current_version }}</dd>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-900">{{ status.current_version }}</dd>
         </div>
-        <div>
+        <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.availableVersion') }}</dt>
-          <dd class="mt-0.5 font-mono text-gray-900">{{ status.available_version || '—' }}</dd>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-900">{{ status.available_version || '—' }}</dd>
         </div>
-        <div>
+        <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.status') }}</dt>
           <dd class="mt-0.5 font-medium text-gray-900">{{ stateLabel(status.state) }}</dd>
         </div>
-        <div>
+        <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.managedBinaries') }}</dt>
-          <dd class="mt-0.5 font-mono text-xs text-gray-700">{{ status.managed_binaries.join(', ') }}</dd>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-700">{{ status.managed_binaries.join(', ') }}</dd>
         </div>
-        <div>
+        <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.lastNextCheck') }}</dt>
           <dd class="mt-0.5 text-gray-700">{{ formatDate(status.last_check) }} / {{ formatDate(status.next_check) }}</dd>
         </div>
-        <div>
+        <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.rollbackVersion') }}</dt>
-          <dd class="mt-0.5 font-mono text-gray-900">{{ status.rollback_version || '—' }}</dd>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-900">{{ status.rollback_version || '—' }}</dd>
         </div>
         <div v-if="status.last_rollback">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.lastRollback') }}</dt>
