@@ -122,11 +122,16 @@ impl ApiState {
                 .execute(&mut *conn)
                 .await;
                 let key = "device_id = ? AND conn_id = ? AND session_id = ?";
-                if let Some(ip) = ev.ip.as_deref().filter(|ip| !ip.is_empty()) {
+                if let Some(ip) = ev
+                    .ip
+                    .as_deref()
+                    .map(utils::normalize_ip)
+                    .filter(|ip| !ip.is_empty())
+                {
                     let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE conn_history SET ip = ? WHERE {key} AND (ip IS NULL OR ip = '')"
                     )))
-                    .bind(ip)
+                    .bind(&ip)
                     .bind(device_id)
                     .bind(conn_id)
                     .bind(&effective_session_id)
@@ -319,7 +324,9 @@ impl ApiState {
                         controller_name: row.get("controller_name"),
                         user: row.get("user_name"),
                         conn_type,
-                        ip: row.get("ip"),
+                        ip: row
+                            .get::<Option<String>, _>("ip")
+                            .map(|ip| utils::normalize_ip(&ip)),
                         note: row.get("note"),
                         started_at: row.get("started_at"),
                         ended_at: row.get("ended_at"),

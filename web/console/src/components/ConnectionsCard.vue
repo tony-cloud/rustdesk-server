@@ -103,7 +103,16 @@ Administrators can also purge it (a selection, or everything). A click on a devi
               <td class="px-4 py-3">
                 <span :class="typeBadgeClass(r.conn_type)" class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium">{{ typeName(r.conn_type) }}</span>
               </td>
-              <td class="px-4 py-3 font-mono text-xs text-slate-500">{{ r.ip || '—' }}</td>
+              <td class="px-4 py-3">
+                <div class="font-mono text-xs text-slate-600">{{ formatConnIp(r.ip) || '—' }}</div>
+                <div
+                  v-if="connGeoLabel(r.ip)"
+                  :title="connGeoTooltip(r.ip)"
+                  class="mt-0.5 max-w-[200px] truncate text-xs text-slate-400"
+                >
+                  {{ connGeoLabel(r.ip) }}
+                </div>
+              </td>
               <td class="px-4 py-3">
                 <textarea v-model="r.note" rows="1" @blur="saveNote(r)" :aria-label="t('connections.noteOf', { id: r.device_id })"
                   class="block w-full rounded-lg border-slate-200 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:ring-indigo-500"></textarea>
@@ -143,6 +152,13 @@ import { computed, onMounted, ref } from 'vue';
 import { useUserStore } from '@/stores/sctgDeskStore';
 import Modal from '@/components/Modal.vue';
 import { t } from '@/i18n';
+import {
+  formatIpGeoLabel,
+  formatIpGeoTooltip,
+  getIpGeo,
+  lookupIpGeo,
+  normalizeIp,
+} from '@/utilities/ip';
 import { nativeClientUrl, openWebClient, webClientAvailable } from '@/utilities/webclient';
 
 interface Connection {
@@ -201,11 +217,24 @@ function filters(current: number, pageSize: number) {
   return { current, pageSize, q: q.value || undefined, from: from.value || undefined, to: to.value || undefined };
 }
 
+function formatConnIp(raw?: string | null): string {
+  return normalizeIp(raw);
+}
+
+function connGeoLabel(raw?: string | null): string {
+  return formatIpGeoLabel(getIpGeo(raw), t('ipgeo.lan'));
+}
+
+function connGeoTooltip(raw?: string | null): string {
+  return formatIpGeoTooltip(getIpGeo(raw), t('ipgeo.lan'));
+}
+
 async function load() {
   try {
     const response = await request('/api/audit/conn', 'get', filters(page.value, PAGE_SIZE));
     records.value = response.data.data;
     total.value = response.data.total;
+    void lookupIpGeo(records.value.map((r) => r.ip));
   } catch (error) {
     console.error(error);
     records.value = [];
@@ -346,7 +375,7 @@ async function exportCsv() {
   const lines = [['started', 'ended', 'device', 'deviceId', 'controlledFrom', 'user', 'type', 'address', 'note']
     .map((key) => quote(h(key))).join(',')];
   for (const r of response.data.data as Connection[]) {
-    lines.push([r.started_at, r.ended_at, r.device_name, r.device_id, r.controller_name, r.user, typeName(r.conn_type), r.ip, r.note]
+    lines.push([r.started_at, r.ended_at, r.device_name, r.device_id, r.controller_name, r.user, typeName(r.conn_type), normalizeIp(r.ip), r.note]
       .map(quote).join(','));
   }
   const url = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));

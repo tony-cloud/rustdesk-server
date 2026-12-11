@@ -136,8 +136,25 @@
                 </div>
               </td>
               <td class="px-4 py-3.5">
-                <div class="font-mono text-xs text-slate-700">{{ peer.info?.ip || '—' }}</div>
-                <div v-if="peer.info?.version" class="text-xs text-slate-400">v{{ peer.info.version }}</div>
+                <div class="flex items-center gap-1.5">
+                  <span class="font-mono text-xs text-slate-700">{{ formatPeerIp(peer.info?.ip) || '—' }}</span>
+                  <span v-if="peer.info?.version" class="text-xs text-slate-400">v{{ peer.info.version }}</span>
+                </div>
+                <div
+                  v-if="peerGeoLabel(peer.info?.ip)"
+                  :title="peerGeoTooltip(peer.info?.ip)"
+                  class="mt-0.5 flex items-center gap-1 text-xs text-slate-500"
+                >
+                  <span class="max-w-[200px] truncate">{{ peerGeoLabel(peer.info?.ip) }}</span>
+                  <span
+                    v-if="peerGeo(peer.info?.ip)?.is_vpn"
+                    class="rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
+                  >VPN</span>
+                  <span
+                    v-else-if="peerGeo(peer.info?.ip)?.is_proxy"
+                    class="rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
+                  >Proxy</span>
+                </div>
               </td>
               <td v-if="profileStore.isSystemAdmin" class="px-4 py-3.5">
                 <span class="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
@@ -264,6 +281,13 @@ import ClipboardButton from '@/components/ClipboardButton.vue'
 import Modal from '@/components/Modal.vue'
 import ConnectButtons from '@/components/ConnectButtons.vue'
 import { apiRequest } from '@/utilities/http'
+import {
+  formatIpGeoLabel,
+  formatIpGeoTooltip,
+  getIpGeo,
+  lookupIpGeo,
+  normalizeIp,
+} from '@/utilities/ip'
 import { openWebClient, webClientAvailable } from '@/utilities/webclient'
 import {
   devicePath,
@@ -346,11 +370,28 @@ const visiblePeers = computed(() => {
       peer.info?.hostname,
       peer.info?.username,
       peer.info?.os,
-      peer.info?.ip,
+      normalizeIp(peer.info?.ip),
+      peerGeoLabel(peer.info?.ip),
       peer.team_name,
     ].some((value) => String(value ?? '').toLowerCase().includes(query))
   })
 })
+
+function formatPeerIp(raw?: string | null): string {
+  return normalizeIp(raw)
+}
+
+function peerGeo(raw?: string | null) {
+  return getIpGeo(raw)
+}
+
+function peerGeoLabel(raw?: string | null): string {
+  return formatIpGeoLabel(getIpGeo(raw), t('ipgeo.lan'))
+}
+
+function peerGeoTooltip(raw?: string | null): string {
+  return formatIpGeoTooltip(getIpGeo(raw), t('ipgeo.lan'))
+}
 
 function formatLastSeen(raw: string): string {
   if (!raw || raw.startsWith('2011-11-16') || raw.startsWith('1901-')) {
@@ -389,6 +430,7 @@ async function loadPeers(): Promise<void> {
       throw new Error('Invalid devices response')
     }
     peers.value = response.data.data
+    void lookupIpGeo(peers.value.map((p) => p.info?.ip))
     await loadPolicyTargets()
   } catch {
     loadFailed.value = true

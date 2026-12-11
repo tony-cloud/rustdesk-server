@@ -200,6 +200,33 @@ impl Database {
         .execute(&mut *conn)
         .await
         .unwrap();
+        // 24-hour IP geolocation cache (populated via IPLocate.io API).
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS ip_geo_cache (
+                ip text PRIMARY KEY NOT NULL,
+                country text NOT NULL DEFAULT '',
+                country_code text NOT NULL DEFAULT '',
+                subdivision text NOT NULL DEFAULT '',
+                city text NOT NULL DEFAULT '',
+                org text NOT NULL DEFAULT '',
+                asn text NOT NULL DEFAULT '',
+                is_vpn integer NOT NULL DEFAULT 0,
+                is_proxy integer NOT NULL DEFAULT 0,
+                is_hosting integer NOT NULL DEFAULT 0,
+                fetched_at integer NOT NULL DEFAULT(unixepoch())
+            ) WITHOUT ROWID",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        // Normalize any legacy IPv4-mapped IPv6 addresses stored in conn_history.
+        let _ = sqlx::query(
+            "UPDATE conn_history
+             SET ip = substr(ip, 8)
+             WHERE lower(ip) LIKE '::ffff:%.%.%.%'",
+        )
+        .execute(&mut *conn)
+        .await;
         // Clean up legacy duplicate conn_history rows created when initial `new` (session_id='0', ip)
         // and post-auth (session_id!='0', peer/type) events inserted two separate rows.
         sqlx::query(
@@ -840,7 +867,7 @@ impl Database {
                 let res = res.unwrap();
                 let old_systeminfo: utils::SystemInfo =
                     rocket::serde::json::from_str(&res.info).unwrap();
-                systeminfo.ip = old_systeminfo.ip.clone();
+                systeminfo.ip = old_systeminfo.ip.as_deref().map(utils::normalize_ip);
             }
             let systeminfo_string = rocket::serde::json::to_string(&systeminfo).unwrap();
             log::debug!("systeminfo_string: {:?}", systeminfo_string);
@@ -2239,7 +2266,10 @@ impl Database {
                 log::error!("get_all_peers error: {:?}", peer_info);
                 return None;
             }
-            let peer_info = peer_info.unwrap();
+            let mut peer_info = peer_info.unwrap();
+            if let Some(ip) = peer_info.ip.as_deref() {
+                peer_info.ip = Some(utils::normalize_ip(ip));
+            }
             let now_utc = chrono::Utc::now().timestamp();
             let online = crate::tenant::is_peer_online(&row.last_online, now_utc);
             peers.push(Peer {
@@ -3011,13 +3041,16 @@ impl Database {
         let mut peers = Vec::new();
         for row in rows {
             let info: String = row.get("info");
-            let peer_info = match serde_json::from_str::<utils::PeerInfo>(&info) {
+            let mut peer_info = match serde_json::from_str::<utils::PeerInfo>(&info) {
                 Ok(peer_info) => peer_info,
                 Err(e) => {
                     log::error!("get_peers_of_groups error: {:?}", e);
                     return None;
                 }
             };
+            if let Some(ip) = peer_info.ip.as_deref() {
+                peer_info.ip = Some(utils::normalize_ip(ip));
+            }
             let last_online: String = row.get("last_online");
             let now_utc = chrono::Utc::now().timestamp();
             let online = crate::tenant::is_peer_online(&last_online, now_utc);

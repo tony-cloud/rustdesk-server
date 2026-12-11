@@ -17,6 +17,7 @@ mod api;
 mod backup;
 mod extended_json;
 mod extended_request;
+mod ip_geo;
 mod policy;
 mod secret_key;
 mod server_update;
@@ -304,6 +305,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
     let rocket = policy::mount(rocket, policy_signer);
     let rocket = server_update::mount(rocket, server_update::configure());
     let rocket = tenant_api::mount(rocket);
+    let rocket = ip_geo::mount(rocket);
     let rocket = webclient_host::mount(rocket, web_client_host);
 
     #[cfg(feature = "ui")]

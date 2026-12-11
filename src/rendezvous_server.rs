@@ -815,7 +815,7 @@ impl RendezvousServer {
             return Err(INVALID_ID_FORMAT);
         }
         let id = rk.id;
-        let ip = addr.ip().to_string();
+        let ip = try_into_v4(addr).ip().to_string();
         if id.len() < 6 {
             return Err(UUID_MISMATCH);
             //return Err(send_rk_res(socket, addr, UUID_MISMATCH).await);
@@ -914,9 +914,9 @@ impl RendezvousServer {
     ) -> ResultType<()> {
         let (request_pk, ip_change) = if let Some(old) = self.pm.get_in_memory(&id).await {
             let mut old = old.write().await;
-            let ip = socket_addr.ip();
+            let ip = try_into_v4(socket_addr).ip();
             let ip_change = if old.socket_addr.port() != 0 {
-                ip != old.socket_addr.ip()
+                ip != try_into_v4(old.socket_addr).ip()
             } else {
                 ip.to_string() != old.info.ip
             } && !ip.is_loopback();

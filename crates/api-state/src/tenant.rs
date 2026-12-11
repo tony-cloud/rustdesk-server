@@ -87,7 +87,10 @@ fn row_to_peer(row: &sqlx::sqlite::SqliteRow, now_utc: i64) -> Option<Peer> {
     let status: i32 = row.try_get("status").unwrap_or(1);
     let last_online: String = row.try_get("last_online").unwrap_or_default();
     let info_raw: String = row.try_get("info").unwrap_or_else(|_| "{}".to_string());
-    let info: PeerInfo = serde_json::from_str(&info_raw).unwrap_or_default();
+    let mut info: PeerInfo = serde_json::from_str(&info_raw).unwrap_or_default();
+    if let Some(ip) = info.ip.as_deref() {
+        info.ip = Some(utils::normalize_ip(ip));
+    }
     let team_guid = row
         .try_get::<Option<Vec<u8>>, _>("team_guid")
         .ok()

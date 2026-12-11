@@ -210,7 +210,7 @@ export default {
     signInTimeout: 'No sign-in within 2 minutes.',
     saveFirst: 'Save the configuration first.',
     title: 'Server settings', adminOnly: 'Only administrators can change the server settings.',
-    tabS3: 'Software download (S3)', tabOauth2: 'OAuth2 providers', tabSession: 'Session & Security', tabWebClient: 'Web Client', tabUpdate: 'Server update',
+    tabS3: 'Software download (S3)', tabOauth2: 'OAuth2 providers', tabSession: 'Session & Security', tabIpGeo: 'IP Geolocation', tabWebClient: 'Web Client', tabUpdate: 'Server update',
     session: {
       title: 'Idle session timeout',
       intro: 'Control how long web console and client login sessions remain valid without activity. Active sessions are automatically renewed on use; only sessions idle past this duration are signed out.',
@@ -227,6 +227,25 @@ export default {
       saving: 'Saving…',
       savedOk: 'Idle session timeout setting saved.',
       rangeError: 'Enter a whole number between {min} and {max} hours.',
+    },
+    ipgeo: {
+      title: 'IP Geolocation (IPLocate.io)',
+      intro: 'Resolve public device and connection IP addresses to country, city, and network information using IPLocate.io. Results are cached locally in SQLite for 24 hours.',
+      enabledLabel: 'Enable IP geolocation lookup',
+      enabledHelp: 'When enabled, public IPs not in the {hours}-hour cache are queried via iplocate.io. Private/LAN IPs are detected locally and never sent externally.',
+      apiKeyLabel: 'IPLocate API Key (optional)',
+      apiKeyPlaceholder: 'Paste your IPLocate.io API key for higher rate limits',
+      apiKeyPlaceholderReplace: 'Leave blank to keep existing API key, or enter a new key',
+      apiKeyHelp: 'Works on the free tier without an API key, or configure an API key here (or via IPLOCATE_API_KEY env var) for higher daily quotas.',
+      keySourceDatabase: 'Configured (saved)',
+      keySourceEnv: 'Configured (environment)',
+      keySourceNone: 'Free tier (no key)',
+      cacheStats: 'Cached IPs (valid within {hours}h): {count}',
+      clearKey: 'Remove key',
+      clearCache: 'Clear cache',
+      savedOk: 'IP geolocation settings saved.',
+      keyCleared: 'Saved API key removed.',
+      cacheCleared: 'IP geolocation cache cleared.',
     },
     webClient: {
       title: 'Self-hosted Web Client',
@@ -356,5 +375,8 @@ export default {
     oauthUnlinkConfirm: 'Unlink this OAuth2 identity from the account?',
     oauthUnlinkOk: 'OAuth2 identity unlinked.',
     oauthUnlinkFailed: 'Failed to unlink OAuth2 identity.',
+  },
+  ipgeo: {
+    lan: 'LAN',
   },
 } as Messages

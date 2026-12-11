@@ -216,7 +216,7 @@ export default {
     signInTimeout: '2 分钟内未完成登录。',
     saveFirst: '请先保存配置。',
     title: '系统设置', adminOnly: '仅系统管理员可以修改系统设置。',
-    tabS3: '客户端下载（S3）', tabOauth2: 'OAuth2 登录', tabSession: '会话与安全', tabWebClient: '网页客户端', tabUpdate: '服务器更新',
+    tabS3: '客户端下载（S3）', tabOauth2: 'OAuth2 登录', tabSession: '会话与安全', tabIpGeo: 'IP 归属地', tabWebClient: '网页客户端', tabUpdate: '服务器更新',
     session: {
       title: '空闲会话超时',
       intro: '控制网页控制台和客户端登录会话在无操作后的过期时长。用户持续操作时会自动顺延有效期，仅在连续空闲超过该时长后才会自动退出登录。',
@@ -233,6 +233,25 @@ export default {
       saving: '正在保存…',
       savedOk: '空闲会话超时设置已保存。',
       rangeError: '请输入 {min} 到 {max} 之间的整数小时。',
+    },
+    ipgeo: {
+      title: 'IP 归属地查询（IPLocate.io）',
+      intro: '通过 IPLocate.io 接口解析设备与连接记录中的公网 IP 国家、城市与运营商信息，查询结果会在本地 SQLite 缓存 24 小时。',
+      enabledLabel: '启用 IP 归属地查询',
+      enabledHelp: '启用后，未命中 {hours} 小时缓存的公网 IP 将通过 iplocate.io 查询；内网/局域网 IP 仅在本地识别，绝不外发。',
+      apiKeyLabel: 'IPLocate API Key（可选）',
+      apiKeyPlaceholder: '填入 IPLocate.io API Key 以获得更高查询额度',
+      apiKeyPlaceholderReplace: '留空保持当前 API Key 不变，或输入新 Key 替换',
+      apiKeyHelp: '不填 API Key 也可使用免费额度；如需更高每日配额，可在此配置或通过环境变量 IPLOCATE_API_KEY 提供。',
+      keySourceDatabase: '已配置（数据库）',
+      keySourceEnv: '已配置（环境变量）',
+      keySourceNone: '免费额度（未配置 Key）',
+      cacheStats: '当前有效缓存（{hours} 小时内）：{count} 条',
+      clearKey: '清除 Key',
+      clearCache: '清空缓存',
+      savedOk: 'IP 归属地设置已保存。',
+      keyCleared: '已清除保存的 API Key。',
+      cacheCleared: '已清空 IP 归属地缓存。',
     },
     webClient: {
       title: '自托管网页客户端',
@@ -362,5 +381,8 @@ export default {
     oauthUnlinkConfirm: '确定要从此账号解绑该 OAuth2 身份吗？',
     oauthUnlinkOk: '已解绑 OAuth2 身份。',
     oauthUnlinkFailed: '解绑 OAuth2 身份失败。',
+  },
+  ipgeo: {
+    lan: '局域网',
   },
 } as Messages
