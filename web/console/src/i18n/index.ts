@@ -123,9 +123,29 @@ export function t(key: string, params?: Record<string, string | number>): string
   return message.replace(/\{(\w+)\}/g, (whole, name) => (name in params ? String(params[name]) : whole))
 }
 
+/**
+ * Looks up a literal map entry under a dotted `prefix` (useful when keys themselves contain `.`,
+ * such as full English sentences or option names), falling back to `en-US` and then `fallback`.
+ */
+export function tMap(prefix: string, exactKey: string, fallback?: string): string {
+  const getBranch = (tree: Messages): Messages | undefined => {
+    let node: string | Messages | undefined = tree
+    for (const part of prefix.split('.')) {
+      if (typeof node !== 'object' || node === null) return undefined
+      node = node[part]
+    }
+    return typeof node === 'object' && node !== null ? node : undefined
+  }
+  const active = getBranch(MESSAGES[locale.value])?.[exactKey]
+  if (typeof active === 'string') return active
+  const english = getBranch(MESSAGES[DEFAULT_LOCALE])?.[exactKey]
+  if (typeof english === 'string') return english
+  return fallback ?? exactKey
+}
+
 /** Composable form, for `<script setup>` code that prefers destructuring. */
 export function useI18n() {
-  return { t, locale, setLocale, locales: LOCALES }
+  return { t, tMap, locale, setLocale, locales: LOCALES }
 }
 
 document.documentElement.lang = locale.value

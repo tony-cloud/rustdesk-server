@@ -24,6 +24,8 @@ pub struct ScopeChange {
     base_revision: String,
     rules: Option<Rules>,
     rollback_revision: Option<String>,
+    #[serde(default)]
+    request_restart: bool,
 }
 
 #[derive(Deserialize)]
@@ -232,6 +234,36 @@ pub(super) async fn resolve(
 }
 
 impl PolicyStore<'_> {
+    pub(super) async fn pending_restart_nonce(
+        conn: &mut SqliteConnection,
+        device_guid: &str,
+        template: Option<&str>,
+        group: Option<&str>,
+        applied_revision: Option<i64>,
+    ) -> Result<Option<(String, i64)>, PolicyError> {
+        let Some(applied) = applied_revision else {
+            return Ok(None);
+        };
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT nonce, revision FROM policy_restart
+             WHERE revision > ?
+               AND (
+                    (kind = 'global' AND id = 'all')
+                 OR (kind = 'template' AND id = ?)
+                 OR (kind = 'group' AND id = ?)
+                 OR (kind = 'device' AND id = ?)
+               )
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(applied)
+        .bind(template.unwrap_or(""))
+        .bind(group.unwrap_or(""))
+        .bind(device_guid)
+        .fetch_optional(conn)
+        .await?;
+        Ok(row)
+    }
+
     pub async fn initialize_catalog(&self) -> Result<(), PolicyError> {
         let current = &catalog()?.sha256;
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -289,14 +321,28 @@ impl PolicyStore<'_> {
                 .await?
             }
         } else {
+            let lifetime_hours: i64 = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM settings WHERE key = 'session_lifetime_hours'",
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+            .as_deref()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .map(|h| {
+                h.clamp(
+                    Database::MIN_SESSION_LIFETIME_HOURS,
+                    Database::MAX_SESSION_LIFETIME_HOURS,
+                )
+            })
+            .unwrap_or(Database::DEFAULT_SESSION_LIFETIME_HOURS);
             sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM api_session s JOIN user u ON u.guid = s.user
                  WHERE s.token_hash = ? AND u.guid = ? AND u.status = 1 AND u.role IN (1, 2)
-                   AND s.created_at > datetime('now', printf('-%d days', ?)))",
+                   AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?)))",
             )
             .bind(Database::token_hash(&admin.access_token))
             .bind(&admin.user_id)
-            .bind(Database::SESSION_LIFETIME_DAYS)
+            .bind(lifetime_hours)
             .fetch_one(&mut *tx)
             .await?
         };
@@ -459,8 +505,82 @@ impl PolicyStore<'_> {
             Some(&rules),
         )
         .await?;
+        let restart_nonce = if change.request_restart {
+            let nonce = Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO policy_restart (kind, id, nonce, revision, requested_at)
+                 VALUES (?, ?, ?, ?, unixepoch())
+                 ON CONFLICT (kind, id) DO UPDATE SET
+                   nonce = excluded.nonce,
+                   revision = excluded.revision,
+                   requested_at = excluded.requested_at",
+            )
+            .bind(scope.kind)
+            .bind(&scope.id)
+            .bind(&nonce)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+            audit(
+                &mut tx,
+                &admin.username,
+                "request_restart",
+                &scope,
+                revision,
+                "published",
+                None,
+            )
+            .await?;
+            Some(nonce)
+        } else {
+            None
+        };
         tx.commit().await?;
-        Ok(json!({ "revision": revision.to_string() }))
+        if let Some(nonce) = restart_nonce {
+            Ok(json!({ "revision": revision.to_string(), "restart_nonce": nonce }))
+        } else {
+            Ok(json!({ "revision": revision.to_string() }))
+        }
+    }
+
+    pub async fn request_restart(
+        &self,
+        admin: &AuthenticatedUserInfo,
+        guid: &str,
+        change: RevisionChange,
+    ) -> Result<Value, PolicyError> {
+        let target = Scope::parse("device", guid)?;
+        let (mut tx, _) = self
+            .edit(admin, &change.base_revision, "request_restart", &target)
+            .await?;
+        remember_device(&mut tx, guid).await?;
+        let revision = bump(&mut tx).await?;
+        let nonce = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO policy_restart (kind, id, nonce, revision, requested_at)
+             VALUES ('device', ?, ?, ?, unixepoch())
+             ON CONFLICT (kind, id) DO UPDATE SET
+               nonce = excluded.nonce,
+               revision = excluded.revision,
+               requested_at = excluded.requested_at",
+        )
+        .bind(guid)
+        .bind(&nonce)
+        .bind(revision)
+        .execute(&mut *tx)
+        .await?;
+        audit(
+            &mut tx,
+            &admin.username,
+            "request_restart",
+            &target,
+            revision,
+            "published",
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(json!({ "revision": revision.to_string(), "restart_nonce": nonce }))
     }
 
     pub async fn groups(&self) -> Result<Value, PolicyError> {
@@ -1148,12 +1268,26 @@ impl PolicyStore<'_> {
             } else {
                 status
             };
+            let pending_restart = if revoked.is_none() {
+                Self::pending_restart_nonce(
+                    &mut tx,
+                    guid,
+                    effective_template_id.as_deref(),
+                    group_id.as_deref(),
+                    applied,
+                )
+                .await?
+                .is_some()
+            } else {
+                false
+            };
             Some(
                 json!({ "fingerprint": sha256_hex(row.get::<&[u8], _>("public_key")),
                 "authority": row.get::<&str, _>("authority"), "platform": row.get::<&str, _>("platform"), "unsupported": unsupported, "disposition": if revoked.is_some() { "revoked" } else { "active" },
                 "status": delivery, "target_revision": target.to_string(),
                 "delivered_revision": delivered.map(|n| n.to_string()),
-                "applied_revision": applied.map(|n| n.to_string()), "last_sync_at": row.get::<Option<i64>, _>("last_sync_at"), "effective_report": effective_report }),
+                "applied_revision": applied.map(|n| n.to_string()), "last_sync_at": row.get::<Option<i64>, _>("last_sync_at"),
+                "pending_restart": pending_restart, "effective_report": effective_report }),
             )
         } else {
             None

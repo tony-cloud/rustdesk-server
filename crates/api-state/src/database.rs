@@ -167,6 +167,70 @@ impl Database {
                 .unwrap();
             }
         }
+        // Track session idle time via last_active_at (sliding expiration).
+        let has_last_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('api_session') WHERE name = 'last_active_at'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap_or(0);
+        if has_last_active == 0 {
+            sqlx::query("ALTER TABLE api_session ADD COLUMN last_active_at DATETIME")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE api_session SET last_active_at = created_at WHERE last_active_at IS NULL",
+            )
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        // Optional per-scope restart requests for next-app-start managed settings.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS policy_restart (
+                kind text NOT NULL CHECK(kind IN ('global', 'template', 'group', 'device')),
+                id text NOT NULL,
+                nonce text NOT NULL,
+                revision integer NOT NULL,
+                requested_at integer NOT NULL DEFAULT(unixepoch()),
+                PRIMARY KEY (kind, id)
+            ) WITHOUT ROWID",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        // Clean up legacy duplicate conn_history rows created when initial `new` (session_id='0', ip)
+        // and post-auth (session_id!='0', peer/type) events inserted two separate rows.
+        sqlx::query(
+            "UPDATE conn_history
+             SET ip = COALESCE(
+                 NULLIF(ip, ''),
+                 (SELECT p.ip FROM conn_history p
+                  WHERE p.device_id = conn_history.device_id
+                    AND p.conn_id = conn_history.conn_id
+                    AND p.session_id = '0'
+                    AND p.ip IS NOT NULL AND p.ip <> ''
+                  LIMIT 1)
+             )
+             WHERE session_id <> '0' AND (ip IS NULL OR ip = '')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "DELETE FROM conn_history
+             WHERE session_id = '0'
+               AND EXISTS (
+                   SELECT 1 FROM conn_history r
+                   WHERE r.device_id = conn_history.device_id
+                     AND r.conn_id = conn_history.conn_id
+                     AND r.session_id <> '0'
+               )",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
         crate::switch_grant::create_table(&mut conn).await.unwrap();
         drop(conn);
         Self::provision_admin(pool, bootstrap_password().as_deref())
@@ -281,8 +345,8 @@ impl Database {
         password_hash: Option<&str>,
     ) -> Option<()> {
         let inserted = sqlx::query(
-            "INSERT INTO api_session (token_hash, user)
-             SELECT ?, guid FROM user
+            "INSERT INTO api_session (token_hash, user, last_active_at)
+             SELECT ?, guid, current_timestamp FROM user
              WHERE guid = ? AND status = 1 AND (role = 1) = ?
                    AND (? IS NULL OR password = ?)",
         )
@@ -322,7 +386,7 @@ impl Database {
         let lifetime_hours = self.session_lifetime_hours().await;
         let res = sqlx::query(
             "DELETE FROM api_session
-             WHERE created_at <= datetime('now', printf('-%d hours', ?))
+             WHERE COALESCE(last_active_at, created_at) <= datetime('now', printf('-%d hours', ?))
                 OR user NOT IN (SELECT guid FROM user WHERE status = 1)",
         )
         .bind(lifetime_hours)
@@ -338,18 +402,33 @@ impl Database {
         token: &utils::Token,
     ) -> Option<(UserId, String, i64, Vec<u8>, Vec<u8>)> {
         let lifetime_hours = self.session_lifetime_hours().await;
-        sqlx::query_as(
+        let token_hash = Self::token_hash(token);
+        let row: Option<(UserId, String, i64, Vec<u8>, Vec<u8>)> = sqlx::query_as(
             "SELECT u.guid, u.name, u.role, u.team, u.grp
              FROM api_session s JOIN user u ON u.guid = s.user
              WHERE s.token_hash = ? AND u.status = 1
-               AND s.created_at > datetime('now', printf('-%d hours', ?))",
+               AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?))",
         )
-        .bind(Self::token_hash(token))
+        .bind(&token_hash)
         .bind(lifetime_hours)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| log::error!("cannot read the session: {e}"))
-        .ok()?
+        .ok()?;
+        if row.is_some() {
+            // Sliding idle timeout: refresh last_active_at at most once per minute per session
+            // to avoid unnecessary SQLite writes during bursty console requests.
+            let _ = sqlx::query(
+                "UPDATE api_session
+                 SET last_active_at = current_timestamp
+                 WHERE token_hash = ?
+                   AND (last_active_at IS NULL OR last_active_at <= datetime('now', '-60 seconds'))",
+            )
+            .bind(&token_hash)
+            .execute(&self.pool)
+            .await;
+        }
+        row
     }
 
     pub async fn find_user_by_name(

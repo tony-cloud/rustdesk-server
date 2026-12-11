@@ -2,9 +2,21 @@
 =========================================================
 * © 2024-2026 Ronan LE MEILLAT for SCTG Development
 =========================================================
-Opens the separate web client. A device can be passed in the query or through an `{id}` placeholder.
+Opens the separate web client and hands off the active console login session so users
+do not have to sign in a second time.
 */
 import { useProfileStore } from '@/stores/profileStore'
+import { useUserStore } from '@/stores/sctgDeskStore'
+import { apiRequest } from '@/utilities/http'
+
+interface HandoffResponse {
+  code?: string
+  issuer?: string | null
+  rendezvous?: string | null
+  relay?: string | null
+  key?: string | null
+  webclient_url?: string | null
+}
 
 /** True when the server has a web client configured: the "connect" buttons are only shown then. */
 export function webClientAvailable(): boolean {
@@ -38,9 +50,112 @@ export function nativeClientUrl(deviceId: string): string {
   return `tcdesk://${encodeURIComponent(deviceId)}`
 }
 
-export function openWebClient(deviceId?: string): void {
-  const url = webClientUrl(deviceId)
-  if (url) {
-    window.open(url, '_blank', 'noopener,noreferrer')
+function seedSameOriginWebClientStorage(info: HandoffResponse): void {
+  const userStore = useUserStore()
+  const token = typeof userStore.api_configuration?.accessToken === 'string'
+    ? userStore.api_configuration.accessToken
+    : ''
+  if (!token) return
+
+  const issuer = (info.issuer || window.location.origin).replace(/\/$/, '')
+  const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const rendezvous = info.rendezvous || `${wsProto}//${window.location.host}/ws/id`
+  const key = info.key || ''
+
+  try {
+    localStorage.setItem('api-server', issuer)
+    localStorage.setItem('custom-rendezvous-server', rendezvous)
+    if (info.relay) {
+      localStorage.setItem('relay-server', info.relay)
+    }
+    if (key) {
+      localStorage.setItem('key', key)
+    }
+    localStorage.setItem('web-account-credential', JSON.stringify({
+      issuer,
+      rendezvous,
+      key,
+      token,
+    }))
+    if (userStore.user) {
+      localStorage.setItem('option:local:user_info', JSON.stringify({
+        name: userStore.user.name,
+        email: (userStore.user as any).email || '',
+        status: 1,
+        is_admin: !!(userStore.user as any).admin,
+      }))
+    }
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
   }
+}
+
+export function clearWebClientCredential(): void {
+  try {
+    localStorage.removeItem('web-account-credential')
+    localStorage.removeItem('option:local:access_token')
+    localStorage.removeItem('option:local:user_info')
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function openWebClient(deviceId?: string): void {
+  const baseUrl = webClientUrl(deviceId)
+  if (!baseUrl) return
+
+  const userStore = useUserStore()
+  const hasSession = !!(userStore.api_configuration?.accessToken && userStore.user)
+  if (!hasSession) {
+    window.open(baseUrl, '_blank', 'noopener,noreferrer')
+    return
+  }
+
+  // Open the target window synchronously inside the click gesture so pop-up blockers allow it,
+  // then hand off the login session via same-origin storage and a 60s single-use #handoff code.
+  const popup = window.open('about:blank', '_blank')
+  const navigate = (target: string) => {
+    if (popup && !popup.closed) {
+      try {
+        popup.opener = null
+      } catch {
+        // Ignore cross-origin opener errors.
+      }
+      popup.location.replace(target)
+    } else {
+      window.open(target, '_blank', 'noopener,noreferrer')
+    }
+  }
+
+  void (async () => {
+    try {
+      const response = await apiRequest<HandoffResponse>('post', '/api/webclient/handoff', {
+        accept: [401, 403, 404],
+      })
+      const target = new URL(baseUrl)
+      if (response.status === 200 && response.data) {
+        if (target.origin === window.location.origin) {
+          seedSameOriginWebClientStorage(response.data)
+        }
+        if (response.data.code) {
+          const hashParams = new URLSearchParams(target.hash.replace(/^#/, ''))
+          hashParams.set('handoff', response.data.code)
+          target.hash = hashParams.toString()
+        }
+      } else if (target.origin === window.location.origin) {
+        seedSameOriginWebClientStorage({})
+      }
+      navigate(target.toString())
+    } catch {
+      try {
+        const target = new URL(baseUrl)
+        if (target.origin === window.location.origin) {
+          seedSameOriginWebClientStorage({})
+        }
+      } catch {
+        // Ignore URL parsing fallback errors.
+      }
+      navigate(baseUrl)
+    }
+  })()
 }

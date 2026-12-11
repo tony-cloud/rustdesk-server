@@ -177,6 +177,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         catalog_sha256: &catalog().unwrap().sha256,
         rules,
         unsupported: vec!["main-window-always-on-top".into()],
+        restart_nonce: None,
     }
     .sign(&signer)
     .unwrap();
@@ -192,6 +193,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         catalog_sha256: CATALOG_59_SHA256,
         rules: ResolvedRules::default(),
         unsupported: Vec::new(),
+        restart_nonce: None,
     }
     .sign(&signer)
     .unwrap();
@@ -209,6 +211,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         catalog_sha256: CATALOG_72_SHA256,
         rules: ResolvedRules::default(),
         unsupported: Vec::new(),
+        restart_nonce: None,
     }
     .sign(&signer)
     .unwrap();
@@ -1054,4 +1057,183 @@ async fn policy_migration_upgrades_a_database_with_existing_peers() {
     .await
     .unwrap());
     assert_eq!(state.policy().groups().await.unwrap()["revision"], "0");
+}
+
+#[tokio::test]
+async fn policy_restart_nonce_delivered_once_and_cleared_after_apply() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    state
+        .add_user(AddUserRequest {
+            name: "policy-admin".into(),
+            password: "test-password".into(),
+            confirm_password: "test-password".into(),
+            email: "admin@example.invalid".into(),
+            is_admin: true,
+            group_name: "Default".into(),
+            role: None,
+            team_guid: None,
+        })
+        .await
+        .unwrap();
+    let (_, token) = state
+        .user_login(
+            &"policy-admin".to_string(),
+            UserPasswordInfo::from_password("test-password"),
+            false,
+        )
+        .await
+        .unwrap();
+    let admin = state.find_session(&token).await.unwrap();
+    let signer = fixture_signer();
+    let (device_public, device_secret) = sign::gen_keypair();
+    let public_key = BASE64_STANDARD.encode(device_public.as_ref());
+    let fingerprint = sha256_hex(device_public.as_ref());
+
+    // Enroll device at revision 1.
+    let issued = state
+        .policy()
+        .ticket(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(json!({
+                "base_revision": "0",
+                "public_key": public_key,
+                "fingerprint": fingerprint,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ticket = issued["ticket"].as_str().unwrap().to_string();
+    let enroll_challenge = signer
+        .challenge(
+            serde_json::from_value(json!({
+                "operation": "enroll",
+                "authority": signer.authority,
+                "device_guid": GUID,
+                "enrollment_id": null,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let enroll_proof_bytes = serde_json::to_vec(&json!({
+        "schema_version": SCHEMA,
+        "operation": "enroll",
+        "authority": signer.authority,
+        "device_guid": GUID,
+        "enrollment_id": null,
+        "nonce": enroll_challenge["nonce"],
+        "public_key": public_key,
+        "catalog_sha256": catalog().unwrap().sha256,
+        "applied_revision": null,
+        "status": "enrolling",
+        "ticket_sha256": sha256_hex(ticket.as_bytes()),
+        "platform": "linux",
+        "effective_sources": null,
+    }))
+    .unwrap();
+    let enroll_sig = sign::sign_detached(
+        &signed_bytes(PROOF_PREFIX, &enroll_proof_bytes),
+        &device_secret,
+    );
+    let enrolled = state
+        .policy()
+        .enroll(
+            &signer,
+            serde_json::from_value(json!({
+                "payload": BASE64_STANDARD.encode(&enroll_proof_bytes),
+                "signature": BASE64_STANDARD.encode(enroll_sig.to_bytes()),
+                "challenge": enroll_challenge["challenge"],
+                "ticket": ticket,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let enrollment_id = enrolled["enrollment_id"].as_str().unwrap().to_string();
+    let first_snap = check_snapshot(&enrolled["snapshot"], &signer.public).unwrap();
+    assert!(first_snap.get("restart_nonce").is_none());
+    let rev1 = first_snap["revision"].as_str().unwrap().to_string();
+
+    // Publish global next-app-start setting with request_restart: true -> rev 2.
+    let published = state
+        .policy()
+        .publish(
+            &admin,
+            Scope::global(),
+            serde_json::from_value(json!({
+                "base_revision": rev1,
+                "rules": { "defaults": {}, "enforced": { "hide-tray": true } },
+                "request_restart": true,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let expected_nonce = published["restart_nonce"].as_str().unwrap().to_string();
+    let rev2 = published["revision"].as_str().unwrap().to_string();
+
+    let make_sync = |applied_rev: &str| {
+        let ch = signer
+            .challenge(
+                serde_json::from_value(json!({
+                    "operation": "sync",
+                    "authority": signer.authority,
+                    "device_guid": GUID,
+                    "enrollment_id": enrollment_id,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let proof_bytes = serde_json::to_vec(&json!({
+            "schema_version": SCHEMA,
+            "operation": "sync",
+            "authority": signer.authority,
+            "device_guid": GUID,
+            "enrollment_id": enrollment_id,
+            "nonce": ch["nonce"],
+            "public_key": public_key,
+            "catalog_sha256": catalog().unwrap().sha256,
+            "applied_revision": applied_rev,
+            "status": "applied",
+            "ticket_sha256": null,
+            "platform": "linux",
+            "effective_sources": null,
+        }))
+        .unwrap();
+        let sig = sign::sign_detached(&signed_bytes(PROOF_PREFIX, &proof_bytes), &device_secret);
+        serde_json::from_value(json!({
+            "payload": BASE64_STANDARD.encode(proof_bytes),
+            "signature": BASE64_STANDARD.encode(sig.to_bytes()),
+            "challenge": ch["challenge"],
+        }))
+        .unwrap()
+    };
+
+    // Sync from rev 1 receives restart_nonce.
+    let reply = state
+        .policy()
+        .sync(&signer, make_sync(&rev1))
+        .await
+        .unwrap();
+    let snap = check_snapshot(&serde_json::to_value(reply).unwrap(), &signer.public).unwrap();
+    assert_eq!(snap["revision"], rev2);
+    assert_eq!(snap["restart_nonce"], expected_nonce);
+
+    // Status reports pending_restart = true while applied_revision is still rev 1.
+    let status = state.policy().status(GUID).await.unwrap();
+    assert_eq!(status["enrollment"]["pending_restart"], true);
+
+    // Once device restarts and syncs applied_revision = rev 2, restart_nonce is omitted!
+    let reply2 = state
+        .policy()
+        .sync(&signer, make_sync(&rev2))
+        .await
+        .unwrap();
+    let snap2 = check_snapshot(&serde_json::to_value(reply2).unwrap(), &signer.public).unwrap();
+    assert!(snap2.get("restart_nonce").is_none());
+    let status2 = state.policy().status(GUID).await.unwrap();
+    assert_eq!(status2["enrollment"]["pending_restart"], false);
 }

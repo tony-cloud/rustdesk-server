@@ -1,99 +1,111 @@
 <template>
   <div class="space-y-5 text-gray-900">
-    <div class="flex flex-wrap gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1" aria-label="Managed settings views">
+    <div class="flex flex-wrap gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1" :aria-label="t('policy.viewsLabel')">
       <button v-for="item in tabs" :key="item.id" type="button" :disabled="busy"
         :aria-pressed="tab === item.id"
         :class="tab === item.id ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600 hover:bg-white'"
         class="rounded-md px-4 py-2 text-sm font-medium"
-        @click="openTab(item.id)">{{ item.label }}</button>
+        @click="openTab(item.id)">{{ t(item.labelKey) }}</button>
     </div>
     <div v-if="error" role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-md bg-red-50 px-4 py-3 text-sm text-red-800">
       <span>{{ error }}</span>
       <button v-if="conflict" type="button" class="font-semibold underline" :disabled="busy" @click="refresh">
-        Reload current revision
+        {{ t('policy.reloadCurrent') }}
       </button>
     </div>
     <p v-if="notice" role="status" class="rounded-md bg-green-50 px-4 py-3 text-sm text-green-800">{{ notice }}</p>
-    <p v-if="!metadata && busy" role="status" class="text-sm text-gray-600">Loading managed settings…</p>
-    <button v-if="!metadata && error && !busy" class="secondary" type="button" @click="refresh">Retry</button>
+    <p v-if="!metadata && busy" role="status" class="text-sm text-gray-600">{{ t('policy.loading') }}</p>
+    <button v-if="!metadata && error && !busy" class="secondary" type="button" @click="refresh">{{ t('policy.retry') }}</button>
 
     <template v-if="metadata">
       <div v-if="tab === 'editor'" class="space-y-5">
         <div class="flex flex-wrap items-end gap-3 rounded-lg border border-gray-200 bg-white p-4">
           <label class="grid gap-1 text-sm font-medium">
-            Policy scope
+            {{ t('policy.scopes.scope') }}
             <select v-model="kind" :disabled="busy" class="field" @change="selectScope">
-              <option value="template">Config template</option>
-              <option value="global">Global</option>
-              <option value="group">Device policy group</option>
-              <option value="device">Device</option>
+              <option value="template">{{ t('policy.scopes.template') }}</option>
+              <option value="global">{{ t('policy.scopes.global') }}</option>
+              <option value="group">{{ t('policy.scopes.group') }}</option>
+              <option value="device">{{ t('policy.scopes.device') }}</option>
             </select>
           </label>
           <label v-if="kind === 'template'" class="grid gap-1 text-sm font-medium">
-            Config template
+            {{ t('policy.scopes.template') }}
             <select v-model="scopeId" :disabled="busy" class="field" @change="loadEditor">
-              <option value="">Select a template</option>
+              <option value="">{{ t('policy.scopes.selectTemplate') }}</option>
               <option v-for="item in templates" :key="item.id" :value="item.id">
-                {{ item.name }}{{ item.is_default ? ' (Default)' : '' }}
+                {{ item.name }}{{ item.is_default ? t('policy.scopes.defaultSuffix') : '' }}
               </option>
             </select>
           </label>
           <label v-if="kind === 'group'" class="grid gap-1 text-sm font-medium">
-            Device policy group
+            {{ t('policy.scopes.group') }}
             <select v-model="scopeId" :disabled="busy" class="field" @change="loadEditor">
-              <option value="">Select a group</option>
+              <option value="">{{ t('policy.scopes.selectGroup') }}</option>
               <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
             </select>
           </label>
           <label v-if="kind === 'device'" class="min-w-56 flex-1 grid gap-1 text-sm font-medium">
-            Device
+            {{ t('policy.scopes.device') }}
             <select v-model="scopeId" :disabled="busy" class="field" @change="loadEditor">
-              <option value="">Select a device</option>
+              <option value="">{{ t('policy.scopes.selectDevice') }}</option>
               <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ deviceLabel(device) }}</option>
             </select>
           </label>
           <div v-if="scope" class="ml-auto flex items-center gap-3 text-sm text-gray-600">
             <span v-if="selectedTemplate?.is_default" class="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-800">
-              Default template
+              {{ t('policy.scopes.defaultBadge') }}
             </span>
-            <span>Revision {{ scope.revision }}</span>
-            <button class="secondary" type="button" :disabled="busy || hasDraft" @click="loadEditor">Refresh preview</button>
+            <span>{{ t('policy.scopes.revision', { rev: scope.revision }) }}</span>
+            <button class="secondary" type="button" :disabled="busy || hasDraft" @click="loadEditor">{{ t('policy.scopes.refreshPreview') }}</button>
           </div>
         </div>
-        <p v-if="kind === 'template' && !templates.length" class="text-sm text-gray-600">Create a template under Config templates to assign settings.</p>
-        <p v-if="kind === 'group' && !groups.length" class="text-sm text-gray-600">Create a group under Devices and groups to assign its policy.</p>
-        <p v-if="kind === 'device' && !devices.length" class="text-sm text-gray-600">Add a device under Devices and groups to assign its policy.</p>
+        <p v-if="kind === 'template' && !templates.length" class="text-sm text-gray-600">{{ t('policy.scopes.emptyTemplates') }}</p>
+        <p v-if="kind === 'group' && !groups.length" class="text-sm text-gray-600">{{ t('policy.scopes.emptyGroups') }}</p>
+        <p v-if="kind === 'device' && !devices.length" class="text-sm text-gray-600">{{ t('policy.scopes.emptyDevices') }}</p>
 
         <template v-if="scope">
           <PolicyEditor v-model="rules" class="policy-editor" :entries="metadata.catalog.entries" :groups="groups"
             :templates="templates" :inherited="scope.inherited" :scope="scope.scope" :busy="busy"
             :report="hasDraft ? null : scope.effective_report" />
 
-          <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-white p-2">
+          <div class="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
             <button class="primary" type="button" :disabled="busy || conflict" @click="publish">
-              Publish settings
+              {{ t('policy.publishBar.publish') }}
             </button>
             <button class="secondary" type="button" :disabled="busy || conflict" @click="clearPolicy">
-              Clear this scope
+              {{ t('policy.publishBar.clear') }}
             </button>
             <label class="secondary cursor-pointer focus-within:ring-2 focus-within:ring-indigo-500">
-              Import JSON
+              {{ t('policy.publishBar.importJson') }}
               <input type="file" accept=".json,application/json" :disabled="busy" class="sr-only" @change="importRules" />
             </label>
-            <button class="secondary" type="button" :disabled="busy" @click="exportRules">Export JSON</button>
+            <button class="secondary" type="button" :disabled="busy" @click="exportRules">{{ t('policy.publishBar.exportJson') }}</button>
+            <label class="ml-auto flex items-center gap-2 text-sm text-gray-700">
+              <input v-model="requestRestartOnPublish" type="checkbox" :disabled="busy || conflict"
+                class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
+              <span>{{ t('policy.publishBar.restartAfterApply') }}</span>
+              <span v-if="restartRequiredCount > 0"
+                class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+                :title="t('policy.publishBar.restartHint', { count: restartRequiredCount })">
+                {{ t('policy.publishBar.restartHint', { count: restartRequiredCount }) }}
+              </span>
+            </label>
           </div>
           <details class="rounded-lg border border-gray-200 p-4">
-            <summary class="cursor-pointer font-semibold">Restore a previous publication</summary>
-            <p class="mt-2 text-sm text-gray-600">Restore the settings for this scope as a new revision.</p>
+            <summary class="cursor-pointer font-semibold">{{ t('policy.publishBar.restoreTitle') }}</summary>
+            <p class="mt-2 text-sm text-gray-600">{{ t('policy.publishBar.restoreHelp') }}</p>
             <div class="mt-3 flex flex-wrap gap-2">
-              <select v-model="restoreRevision" aria-label="Revision to restore" :disabled="busy" class="field">
-                <option value="">Select a revision</option>
+              <select v-model="restoreRevision" :aria-label="t('policy.publishBar.restoreSelectAria')" :disabled="busy" class="field">
+                <option value="">{{ t('policy.publishBar.selectRevision') }}</option>
                 <option v-for="version in scope.history" :key="version.revision" :value="version.revision">
-                  {{ version.revision === '0' ? 'No assignments' : `Revision ${version.revision} · ${version.actor} · ${time(version.at)}` }}
+                  {{ version.revision === '0'
+                    ? t('policy.publishBar.noAssignments')
+                    : t('policy.publishBar.revisionEntry', { rev: version.revision, actor: version.actor ?? '', time: time(version.at) }) }}
                 </option>
               </select>
               <button class="secondary" type="button" :disabled="busy || conflict || !restoreRevision" @click="restore">
-                Restore and publish
+                {{ t('policy.publishBar.restoreButton') }}
               </button>
             </div>
           </details>
@@ -102,46 +114,43 @@
 
       <div v-else-if="tab === 'templates'" class="grid items-start gap-5 lg:grid-cols-2">
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
-          <h2 class="text-lg font-semibold">{{ editingTemplate ? 'Edit config template' : 'Create config template' }}</h2>
-          <p class="text-sm text-gray-600">
-            Clients without a specific template assignment automatically use the server's default config template.
-            Create additional templates to assign tailored configurations to different clients.
-          </p>
+          <h2 class="text-lg font-semibold">{{ editingTemplate ? t('policy.templates.editTitle') : t('policy.templates.createTitle') }}</h2>
+          <p class="text-sm text-gray-600">{{ t('policy.templates.intro') }}</p>
           <form class="space-y-3" @submit.prevent="saveTemplate">
             <label class="grid gap-1 text-sm font-medium">
-              Template name
+              {{ t('policy.templates.name') }}
               <input v-model="templateName" type="text" required maxlength="80" class="field" :disabled="busy" />
             </label>
             <label class="grid gap-1 text-sm font-medium">
-              Description (optional)
+              {{ t('policy.templates.description') }}
               <input v-model="templateDescription" type="text" maxlength="500" class="field" :disabled="busy" />
             </label>
             <label v-if="!editingTemplate && templates.length" class="grid gap-1 text-sm font-medium">
-              Copy settings from
+              {{ t('policy.templates.copyFrom') }}
               <select v-model="cloneFromTemplateId" class="field" :disabled="busy">
-                <option value="">Start empty</option>
+                <option value="">{{ t('policy.templates.startEmpty') }}</option>
                 <option v-for="item in templates" :key="item.id" :value="item.id">
-                  {{ item.name }}{{ item.is_default ? ' (Default)' : '' }} ({{ item.rule_count }} {{ item.rule_count === 1 ? 'rule' : 'rules' }})
+                  {{ item.name }}{{ item.is_default ? t('policy.scopes.defaultSuffix') : '' }} ({{ t('policy.templates.ruleCount', { count: item.rule_count }) }})
                 </option>
               </select>
             </label>
             <label class="flex items-center gap-2 text-sm font-medium">
               <input v-model="templateIsDefault" type="checkbox" :disabled="busy || editingTemplate?.is_default" class="rounded border-gray-300 text-indigo-600" />
-              <span>Set as server default template</span>
+              <span>{{ t('policy.templates.setAsDefault') }}</span>
             </label>
             <div class="flex flex-wrap gap-2">
               <button class="primary" type="submit" :disabled="busy || conflict || !templateName.trim()">
-                {{ editingTemplate ? 'Save template' : 'Create template' }}
+                {{ editingTemplate ? t('policy.templates.saveButton') : t('policy.templates.createButton') }}
               </button>
               <button v-if="editingTemplate" class="secondary" type="button" :disabled="busy" @click="editTemplate()">
-                Cancel
+                {{ t('common.cancel') }}
               </button>
             </div>
           </form>
         </section>
 
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
-          <h2 class="text-lg font-semibold">Config templates</h2>
+          <h2 class="text-lg font-semibold">{{ t('policy.templates.listTitle') }}</h2>
           <ul v-if="templates.length" class="divide-y divide-gray-100">
             <li v-for="item in templates" :key="item.id" class="space-y-2 py-3">
               <div class="flex flex-wrap items-start justify-between gap-2">
@@ -149,179 +158,193 @@
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="break-words font-medium">{{ item.name }}</span>
                     <span v-if="item.is_default" class="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">
-                      Default
+                      {{ t('policy.scopes.defaultTag') }}
                     </span>
                   </div>
                   <p v-if="item.description" class="mt-0.5 text-xs text-gray-600">{{ item.description }}</p>
                   <div class="mt-1 text-xs text-gray-600">
-                    {{ item.rule_count }} {{ item.rule_count === 1 ? 'setting' : 'settings' }} ·
-                    {{ item.devices }} assigned {{ item.devices === 1 ? 'client' : 'clients' }}
+                    {{ t('policy.templates.settingAndClientCount', { rules: item.rule_count, devices: item.devices }) }}
                   </div>
                 </div>
                 <div class="flex flex-wrap gap-1.5">
-                  <button class="primary" type="button" :disabled="busy" @click="openTemplateEditor(item)">Edit settings</button>
+                  <button class="primary" type="button" :disabled="busy" @click="openTemplateEditor(item)">{{ t('policy.templates.editSettings') }}</button>
                   <button v-if="!item.is_default" class="secondary" type="button" :disabled="busy || conflict" @click="makeDefaultTemplate(item)">
-                    Set default
+                    {{ t('policy.templates.setDefault') }}
                   </button>
-                  <button class="secondary" type="button" :disabled="busy" @click="editTemplate(item)">Edit info</button>
+                  <button class="secondary" type="button" :disabled="busy" @click="editTemplate(item)">{{ t('policy.templates.editInfo') }}</button>
                   <button v-if="!item.is_default" class="danger" type="button" :disabled="busy || conflict" @click="deleteTemplate(item)">
-                    Delete
+                    {{ t('common.delete') }}
                   </button>
                 </div>
               </div>
             </li>
           </ul>
-          <p v-else class="text-sm text-gray-600">No config templates.</p>
+          <p v-else class="text-sm text-gray-600">{{ t('policy.templates.none') }}</p>
         </section>
       </div>
 
       <div v-else-if="tab === 'devices'" class="grid items-start gap-5 lg:grid-cols-2">
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
-          <h2 class="text-lg font-semibold">Device policy groups</h2>
-          <p class="text-sm text-gray-600">Each device can belong to one policy group. Account access is managed under Groups.</p>
+          <h2 class="text-lg font-semibold">{{ t('policy.devices.groupsTitle') }}</h2>
+          <p class="text-sm text-gray-600">{{ t('policy.devices.groupsIntro') }}</p>
           <form class="flex flex-wrap items-end gap-2" @submit.prevent="saveGroup">
             <label class="grid flex-1 gap-1 text-sm font-medium">
-              {{ editingGroup ? 'Rename group' : 'New group name' }}
+              {{ editingGroup ? t('policy.devices.renameGroup') : t('policy.devices.newGroupName') }}
               <input v-model="groupName" type="text" required maxlength="80" class="field" :disabled="busy" />
             </label>
             <button class="primary" type="submit" :disabled="busy || conflict || !groupName.trim()">
-              {{ editingGroup ? 'Save name' : 'Create group' }}
+              {{ editingGroup ? t('policy.devices.saveName') : t('policy.devices.createGroup') }}
             </button>
-            <button v-if="editingGroup" class="secondary" type="button" :disabled="busy" @click="editGroup()">Cancel</button>
+            <button v-if="editingGroup" class="secondary" type="button" :disabled="busy" @click="editGroup()">{{ t('common.cancel') }}</button>
           </form>
           <ul v-if="groups.length" class="divide-y divide-gray-100">
             <li v-for="group in groups" :key="group.id" class="flex flex-wrap items-center justify-between gap-2 py-2">
               <div class="min-w-0">
                 <div class="break-words font-medium">{{ group.name }}</div>
-                <div class="text-xs text-gray-600">{{ group.devices }} {{ group.devices === 1 ? 'device' : 'devices' }}</div>
+                <div class="text-xs text-gray-600">{{ t('policy.devices.deviceCount', { count: group.devices }) }}</div>
               </div>
               <div class="flex gap-2">
-                <button class="secondary" type="button" :disabled="busy" @click="editGroup(group)">Rename</button>
-                <button class="secondary" type="button" :disabled="busy || conflict" @click="deleteGroup(group)">Delete</button>
+                <button class="secondary" type="button" :disabled="busy" @click="editGroup(group)">{{ t('policy.devices.rename') }}</button>
+                <button class="secondary" type="button" :disabled="busy || conflict" @click="deleteGroup(group)">{{ t('common.delete') }}</button>
               </div>
             </li>
           </ul>
-          <p v-else class="text-sm text-gray-600">No device policy groups.</p>
+          <p v-else class="text-sm text-gray-600">{{ t('policy.devices.noGroups') }}</p>
         </section>
 
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
-          <h2 class="text-lg font-semibold">Device assignment and enrollment</h2>
-          <p class="text-sm text-gray-600">Ask the local administrator for the GUID, policy public key and fingerprint from <code>--policy identity</code>.</p>
+          <h2 class="text-lg font-semibold">{{ t('policy.devices.enrollmentTitle') }}</h2>
+          <p class="text-sm text-gray-600">{{ t('policy.devices.enrollmentIntro') }} <code>--policy identity</code>.</p>
           <label v-if="devices.length" class="grid gap-1 text-sm font-medium">
-            Known device
+            {{ t('policy.devices.knownDevice') }}
             <select v-model="deviceInput" class="field" :disabled="busy" @change="loadDevice">
-              <option value="">Enter a GUID</option>
+              <option value="">{{ t('policy.devices.enterGuid') }}</option>
               <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ deviceLabel(device) }}</option>
             </select>
           </label>
           <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadDevice">
             <label class="grid flex-1 gap-1 text-sm font-medium">
-              Device GUID
+              {{ t('policy.devices.deviceGuid') }}
               <input v-model.trim="deviceInput" type="text" required maxlength="344" spellcheck="false" class="field" :disabled="busy" />
             </label>
-            <button class="secondary" type="submit" :disabled="busy || !deviceInput">Load status</button>
+            <button class="secondary" type="submit" :disabled="busy || !deviceInput">{{ t('policy.devices.loadStatus') }}</button>
           </form>
 
           <template v-if="status && selectedGuid === deviceInput">
             <div class="rounded-md bg-gray-50 p-3 text-sm">
               <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
-                <dt class="text-gray-600">Device</dt><dd class="min-w-0 break-all font-mono text-xs">{{ selectedGuid }}</dd>
-                <dt class="text-gray-600">Config template</dt><dd>{{ effectiveTemplateLabel }}</dd>
-                <dt class="text-gray-600">Delivery</dt><dd class="font-medium">{{ statusLabel }}</dd>
+                <dt class="text-gray-600">{{ t('policy.devices.deviceField') }}</dt><dd class="min-w-0 break-all font-mono text-xs">{{ selectedGuid }}</dd>
+                <dt class="text-gray-600">{{ t('policy.devices.templateField') }}</dt><dd>{{ effectiveTemplateLabel }}</dd>
+                <dt class="text-gray-600">{{ t('policy.devices.deliveryField') }}</dt><dd class="font-medium">{{ statusLabel }}</dd>
                 <template v-if="status.enrollment">
-                  <dt class="text-gray-600">Authority</dt><dd class="break-all">{{ status.enrollment.authority }}</dd>
-                  <dt class="text-gray-600">Platform</dt><dd>{{ platforms[status.enrollment.platform] ?? status.enrollment.platform }}</dd>
-                  <dt class="text-gray-600">Key fingerprint</dt><dd class="break-all font-mono text-xs">{{ status.enrollment.fingerprint }}</dd>
-                  <dt class="text-gray-600">Target revision</dt><dd>{{ status.enrollment.target_revision }}</dd>
-                  <dt class="text-gray-600">Sent revision</dt><dd>{{ status.enrollment.delivered_revision ?? '—' }}</dd>
-                  <dt class="text-gray-600">Received revision</dt><dd>{{ status.enrollment.applied_revision ?? '—' }}</dd>
-                  <dt class="text-gray-600">Last sync</dt><dd>{{ time(status.enrollment.last_sync_at) }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.authorityField') }}</dt><dd class="break-all">{{ status.enrollment.authority }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.platformField') }}</dt><dd>{{ platforms[status.enrollment.platform] ?? status.enrollment.platform }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.fingerprintField') }}</dt><dd class="break-all font-mono text-xs">{{ status.enrollment.fingerprint }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.targetRevField') }}</dt><dd>{{ status.enrollment.target_revision }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.sentRevField') }}</dt><dd>{{ status.enrollment.delivered_revision ?? '—' }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.receivedRevField') }}</dt><dd>{{ status.enrollment.applied_revision ?? '—' }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.lastSyncField') }}</dt><dd>{{ time(status.enrollment.last_sync_at) }}</dd>
+                  <dt class="text-gray-600">{{ t('policy.devices.restartField') }}</dt>
+                  <dd>
+                    <span v-if="status.enrollment.pending_restart" class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                      {{ t('policy.devices.restartPending') }}
+                    </span>
+                    <span v-else class="text-gray-500">{{ t('policy.devices.restartNone') }}</span>
+                  </dd>
                   <template v-if="status.enrollment.effective_report">
-                    <dt class="text-gray-600">Last desktop report</dt>
-                    <dd>Revision {{ status.enrollment.effective_report.revision }} · {{ time(status.enrollment.effective_report.at) }}</dd>
+                    <dt class="text-gray-600">{{ t('policy.devices.lastReportField') }}</dt>
+                    <dd>{{ t('policy.scopes.revision', { rev: status.enrollment.effective_report.revision }) }} · {{ time(status.enrollment.effective_report.at) }}</dd>
                   </template>
                   <template v-if="status.enrollment.unsupported.length">
-                    <dt class="text-gray-600">Unsupported on this platform</dt><dd class="break-words">{{ status.enrollment.unsupported.join(', ') }}</dd>
+                    <dt class="text-gray-600">{{ t('policy.devices.unsupportedPlatformField') }}</dt><dd class="break-words">{{ status.enrollment.unsupported.join(', ') }}</dd>
                   </template>
                   <template v-if="buildUnsupported.length">
-                    <dt class="text-gray-600">Unsupported in this build</dt><dd class="break-words">{{ buildUnsupported.join(', ') }}</dd>
+                    <dt class="text-gray-600">{{ t('policy.devices.unsupportedBuildField') }}</dt><dd class="break-words">{{ buildUnsupported.join(', ') }}</dd>
                   </template>
                 </template>
               </dl>
             </div>
             <form class="flex flex-wrap items-end gap-2" @submit.prevent="assignTemplate">
               <label class="grid flex-1 gap-1 text-sm font-medium">
-                Assigned config template
+                {{ t('policy.devices.assignedTemplate') }}
                 <select v-model="assignedTemplate" class="field" :disabled="busy">
-                  <option value="">Use default template ({{ defaultTemplateName }})</option>
+                  <option value="">{{ t('policy.devices.useDefaultTemplate', { name: defaultTemplateName }) }}</option>
                   <option v-for="item in templates" :key="item.id" :value="item.id">
-                    {{ item.name }}{{ item.is_default ? ' (Default)' : '' }}
+                    {{ item.name }}{{ item.is_default ? t('policy.scopes.defaultSuffix') : '' }}
                   </option>
                 </select>
               </label>
-              <button class="secondary" type="submit" :disabled="busy || conflict">Save template</button>
+              <button class="secondary" type="submit" :disabled="busy || conflict">{{ t('policy.devices.saveTemplate') }}</button>
             </form>
             <form class="flex flex-wrap items-end gap-2" @submit.prevent="assign">
               <label class="grid flex-1 gap-1 text-sm font-medium">
-                Assigned policy group
+                {{ t('policy.devices.assignedGroup') }}
                 <select v-model="assignedGroup" class="field" :disabled="busy">
-                  <option value="">No group</option>
+                  <option value="">{{ t('policy.devices.noGroup') }}</option>
                   <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
                 </select>
               </label>
-              <button class="secondary" type="submit" :disabled="busy || conflict">Save assignment</button>
+              <button class="secondary" type="submit" :disabled="busy || conflict">{{ t('policy.devices.saveAssignment') }}</button>
             </form>
-            <button v-if="status.ticket_pending || status.enrollment?.disposition === 'active'" class="danger" type="button"
-              :disabled="busy || conflict" @click="revoke">
-              {{ status.enrollment?.disposition === 'active' ? 'Revoke enrollment' : 'Cancel enrollment ticket' }}
-            </button>
+            <div class="flex flex-wrap gap-2">
+              <button v-if="status.enrollment?.disposition === 'active'" class="secondary" type="button"
+                :disabled="busy || conflict" @click="requestDeviceRestart">
+                {{ t('policy.devices.requestRestart') }}
+              </button>
+              <button v-if="status.ticket_pending || status.enrollment?.disposition === 'active'" class="danger" type="button"
+                :disabled="busy || conflict" @click="revoke">
+                {{ status.enrollment?.disposition === 'active' ? t('policy.devices.revokeEnrollment') : t('policy.devices.cancelTicket') }}
+              </button>
+            </div>
             <p v-if="!metadata.delivery" class="text-sm text-gray-600">
-              Enrollment is unavailable. Configure an HTTPS policy authority on the API server.
+              {{ t('policy.devices.enrollmentUnavailable') }}
             </p>
             <form v-else-if="status.enrollment?.disposition !== 'active'" class="space-y-3 border-t border-gray-200 pt-3" @submit.prevent="issueTicket">
-              <p class="text-sm text-gray-600">Policy authority <span class="break-all font-medium">{{ metadata.delivery.authority }}</span></p>
-              <div class="text-xs text-gray-600">Authority key fingerprint <code class="break-all">{{ metadata.delivery.fingerprint }}</code></div>
+              <p class="text-sm text-gray-600">{{ t('policy.devices.policyAuthority') }} <span class="break-all font-medium">{{ metadata.delivery.authority }}</span></p>
+              <div class="text-xs text-gray-600">{{ t('policy.devices.authorityFingerprint') }} <code class="break-all">{{ metadata.delivery.fingerprint }}</code></div>
               <label class="grid gap-1 text-sm font-medium">
-                Device policy public key
+                {{ t('policy.devices.devicePolicyKey') }}
                 <input v-model.trim="policyKey" required maxlength="44" type="text" spellcheck="false" class="field" :disabled="busy" />
               </label>
               <label class="grid gap-1 text-sm font-medium">
-                Device key fingerprint from local administrator
+                {{ t('policy.devices.deviceKeyFingerprint') }}
                 <input v-model.trim="fingerprint" required maxlength="64" pattern="[a-f0-9]{64}"
                   type="text" spellcheck="false" class="field" :disabled="busy" />
               </label>
-              <button class="primary" type="submit" :disabled="busy || conflict">Issue enrollment ticket</button>
+              <button class="primary" type="submit" :disabled="busy || conflict">{{ t('policy.devices.issueTicket') }}</button>
             </form>
           </template>
 
           <div v-if="ticket && selectedGuid === deviceInput" class="space-y-2 rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm">
             <label class="grid gap-1 font-medium">
-              One-use ticket
+              {{ t('policy.devices.oneUseTicket') }}
               <input :value="ticket.ticket" type="text" readonly spellcheck="false" class="field font-mono" @focus="selectTicket" />
             </label>
-            <p>Expires {{ time(ticket.expires_at) }}. Give it to the local administrator to enter at the enrollment prompt.</p>
-            <button class="secondary" type="button" @click="ticket = null">Hide ticket</button>
+            <p>{{ t('policy.devices.ticketExpires', { time: time(ticket.expires_at) }) }}</p>
+            <button class="secondary" type="button" @click="ticket = null">{{ t('policy.devices.hideTicket') }}</button>
           </div>
         </section>
       </div>
 
-      <section v-else class="space-y-3" aria-label="Policy audit">
-        <button class="secondary" type="button" :disabled="busy" @click="refresh">Refresh audit</button>
+      <section v-else class="space-y-3" :aria-label="t('policy.audit.ariaLabel')">
+        <button class="secondary" type="button" :disabled="busy" @click="refresh">{{ t('policy.audit.refresh') }}</button>
         <div class="overflow-x-auto rounded-lg border border-gray-200">
           <table class="w-full divide-y divide-gray-200 text-sm">
             <thead class="bg-gray-50 text-left text-gray-600">
-              <tr><th v-for="heading in ['Time', 'Actor', 'Action', 'Target', 'Revision', 'Outcome']" :key="heading" class="px-4 py-2">{{ heading }}</th></tr>
+              <tr>
+                <th v-for="col in auditColumns" :key="col" class="px-4 py-2">{{ t(`policy.audit.cols.${col}`) }}</th>
+              </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
               <tr v-for="(event, index) in audit" :key="index">
                 <td class="whitespace-nowrap px-4 py-2">{{ time(event.at) }}</td>
                 <td class="px-4 py-2">{{ event.actor }}</td>
-                <td class="px-4 py-2">{{ actions[event.action] ?? event.action }}</td>
+                <td class="px-4 py-2">{{ tMap('policy.audit.actions', event.action, event.action) }}</td>
                 <td class="max-w-72 break-all px-4 py-2">{{ auditScope(event) }}</td>
                 <td class="px-4 py-2">{{ event.revision }}</td>
-                <td class="px-4 py-2 capitalize">{{ event.outcome }}</td>
+                <td class="px-4 py-2">{{ tMap('policy.audit.outcomes', event.outcome, event.outcome) }}</td>
               </tr>
-              <tr v-if="!audit.length"><td colspan="6" class="px-4 py-5 text-gray-600">No policy audit events.</td></tr>
+              <tr v-if="!audit.length"><td colspan="6" class="px-4 py-5 text-gray-600">{{ t('policy.audit.none') }}</td></tr>
             </tbody>
           </table>
         </div>
@@ -332,6 +355,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { t, tMap } from '@/i18n'
 import PolicyEditor from './PolicyEditor.vue'
 import {
   allowsValue, deviceLabel, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
@@ -340,11 +364,12 @@ import {
 } from './policy'
 
 const tabs = [
-  { id: 'editor', label: 'Settings' },
-  { id: 'templates', label: 'Config templates' },
-  { id: 'devices', label: 'Devices and groups' },
-  { id: 'audit', label: 'Audit' },
+  { id: 'editor', labelKey: 'policy.tabs.editor' },
+  { id: 'templates', labelKey: 'policy.tabs.templates' },
+  { id: 'devices', labelKey: 'policy.tabs.devices' },
+  { id: 'audit', labelKey: 'policy.tabs.audit' },
 ] as const
+const auditColumns = ['time', 'actor', 'action', 'target', 'revision', 'outcome'] as const
 type Tab = typeof tabs[number]['id']
 type Ticket = { ticket: string; expires_at: number; authority: string }
 
@@ -364,6 +389,7 @@ const kind = ref<ScopeKind>('template')
 const scopeId = ref('')
 const scope = ref<ScopeReply | null>(null)
 const rules = ref(emptyRules())
+const requestRestartOnPublish = ref(false)
 const hasDraft = computed(() => !!scope.value && rules.value !== scope.value.rules)
 const restoreRevision = ref('')
 const deviceInput = ref('')
@@ -383,34 +409,43 @@ const fingerprint = ref('')
 const ticket = ref<Ticket | null>(null)
 const audit = ref<AuditEvent[]>([])
 
+const restartRequiredKeys = computed(() => {
+  const entries = metadata.value?.catalog.entries ?? []
+  return new Set(entries.filter(e => e.effect === 'next-app-start').map(e => e.key))
+})
+const restartRequiredCount = computed(() => {
+  const keys = new Set([
+    ...Object.keys(rules.value.defaults),
+    ...Object.keys(rules.value.enforced),
+  ])
+  let count = 0
+  for (const key of keys) {
+    if (restartRequiredKeys.value.has(key)) count++
+  }
+  return count
+})
+
 const selectedTemplate = computed(() =>
   kind.value === 'template' ? templates.value.find(item => item.id === scopeId.value) ?? null : null,
 )
 const defaultTemplateName = computed(() =>
-  templates.value.find(item => item.is_default)?.name ?? 'Default',
+  templates.value.find(item => item.is_default)?.name ?? t('policy.devices.defaultName'),
 )
 const effectiveTemplateLabel = computed(() => {
   if (!status.value) return '—'
   const id = status.value.effective_template_id
-  if (!id) return 'None'
-  const item = templates.value.find(t => t.id === id)
+  if (!id) return t('policy.devices.noneLabel')
+  const item = templates.value.find(entry => entry.id === id)
   const name = item?.name ?? id
-  return status.value.template_id ? name : `${name} (default)`
+  return status.value.template_id ? name : t('policy.devices.usingDefaultSuffix', { name })
 })
 
-const statusLabels = {
-  pending: 'Pending device acknowledgement',
-  applied: 'Acknowledged',
-  revoked: 'Revocation acknowledged',
-  unsupported: 'Partially supported',
-  catalog_mismatch: 'Catalog mismatch',
-}
 const statusLabel = computed(() => {
-  if (status.value?.ticket_pending) return 'Waiting for enrollment'
+  if (status.value?.ticket_pending) return t('policy.statuses.waitingEnrollment')
   const enrollment = status.value?.enrollment
-  if (!enrollment) return 'Unenrolled'
-  if (enrollment.disposition === 'revoked' && enrollment.status === 'pending') return 'Revocation pending'
-  return statusLabels[enrollment.status]
+  if (!enrollment) return t('policy.statuses.unenrolled')
+  if (enrollment.disposition === 'revoked' && enrollment.status === 'pending') return t('policy.statuses.revocationPending')
+  return tMap('policy.statuses', enrollment.status, enrollment.status)
 })
 const buildUnsupported = computed(() => {
   const enrollment = status.value?.enrollment
@@ -418,14 +453,6 @@ const buildUnsupported = computed(() => {
   if (!report || report.revision !== enrollment?.target_revision) return []
   return Object.keys(report.sources).filter(key => report.sources[key] === 'unsupported')
 })
-const actions: Record<string, string> = {
-  catalog: 'Update catalog', publish: 'Publish settings', rollback: 'Restore settings',
-  template_create: 'Create template', template_update: 'Update template',
-  template_default: 'Set default template', template_delete: 'Delete template',
-  assign_template: 'Assign config template',
-  group_create: 'Create group', group_rename: 'Rename group', group_delete: 'Delete group',
-  assign: 'Assign device group', ticket: 'Issue ticket', revoke: 'Revoke enrollment', enroll: 'Enroll device',
-}
 
 async function run(work: () => Promise<void>): Promise<void> {
   if (busy.value) return
@@ -460,6 +487,7 @@ async function readEditor(): Promise<void> {
   const selected = scopeId.value
   scope.value = null
   restoreRevision.value = ''
+  requestRestartOnPublish.value = false
   if (!selected) return
   const next = await request<ScopeReply>('get', scopePath({ kind: kind.value, id: selected }))
   scope.value = next
@@ -526,19 +554,23 @@ async function updateScope(change: object, message: string): Promise<void> {
 }
 
 function publish(): Promise<void> {
-  return updateScope({ rules: rules.value }, 'Settings published.')
+  const restart = requestRestartOnPublish.value
+  return updateScope(
+    restart ? { rules: rules.value, request_restart: true } : { rules: rules.value },
+    restart ? t('policy.publishBar.publishedWithRestart') : t('policy.publishBar.published'),
+  )
 }
 
 function clearPolicy(): void {
-  if (window.confirm('Clear the settings at this scope and publish the inherited policy?')) {
-    void updateScope({ rules: emptyRules() }, 'Scope cleared and published.')
+  if (window.confirm(t('policy.publishBar.confirmClear'))) {
+    void updateScope({ rules: emptyRules() }, t('policy.publishBar.cleared'))
   }
 }
 
 function restore(): void {
   const revision = restoreRevision.value
-  if (window.confirm(`Restore publication ${revision} as a new revision?`)) {
-    void updateScope({ rollback_revision: revision }, 'Previous settings restored and published.')
+  if (window.confirm(t('policy.publishBar.confirmRestore', { rev: revision }))) {
+    void updateScope({ rollback_revision: revision }, t('policy.publishBar.restored'))
   }
 }
 
@@ -560,25 +592,25 @@ async function importRules(event: Event): Promise<void> {
   error.value = ''
   notice.value = ''
   try {
-    if (file.size > 65536) throw new Error('The settings file exceeds 64 KB.')
+    if (file.size > 65536) throw new Error(t('policy.importErrors.tooLarge'))
     const raw: unknown = JSON.parse(await file.text())
-    if (!plainObject(raw) || Object.keys(raw).length !== 2) throw new Error('Include defaults and enforced objects.')
+    if (!plainObject(raw) || Object.keys(raw).length !== 2) throw new Error(t('policy.importErrors.invalidShape'))
     const next = emptyRules()
     for (const mode of modes) {
       const values = raw[mode]
-      if (!plainObject(values)) throw new Error('Include defaults and enforced objects.')
+      if (!plainObject(values)) throw new Error(t('policy.importErrors.invalidShape'))
       for (const [key, value] of Object.entries(values)) {
         const entry = catalog.find(item => item.key === key)
         if (!entry?.modes.includes(mode === 'defaults' ? 'default' : mode) || !allowsValue(entry, value)) {
-          throw new Error(`Invalid setting or value for ${key}.`)
+          throw new Error(t('policy.importErrors.invalidEntry', { key }))
         }
         next[mode][key] = value
       }
     }
     rules.value = next
-    notice.value = 'Settings loaded. Review and publish to apply them.'
+    notice.value = t('policy.importErrors.loaded')
   } catch (reason) {
-    error.value = reason instanceof SyntaxError ? 'The file contains invalid JSON.' : (reason as Error).message
+    error.value = reason instanceof SyntaxError ? t('policy.importErrors.invalidJson') : (reason as Error).message
   }
 }
 
@@ -619,7 +651,7 @@ async function saveTemplate(): Promise<void> {
     editTemplate()
     await readTargets()
     await readDevice()
-    notice.value = item ? 'Config template updated.' : 'Config template created.'
+    notice.value = item ? t('policy.templates.updated') : t('policy.templates.created')
   })
 }
 
@@ -628,12 +660,12 @@ async function makeDefaultTemplate(item: Template): Promise<void> {
     await request('put', `/templates/${item.id}/default`, { base_revision: templateRevision.value })
     await readTargets()
     await readDevice()
-    notice.value = `"${item.name}" is now the default config template.`
+    notice.value = t('policy.templates.nowDefault', { name: item.name })
   })
 }
 
 function deleteTemplate(item: Template): void {
-  if (!window.confirm(`Delete template "${item.name}"? Assigned clients will fall back to the default template.`)) return
+  if (!window.confirm(t('policy.templates.confirmDelete', { name: item.name }))) return
   void run(async () => {
     await request('delete', `/templates/${item.id}`, { base_revision: templateRevision.value })
     if (editingTemplate.value?.id === item.id) editTemplate()
@@ -642,7 +674,7 @@ function deleteTemplate(item: Template): void {
     }
     await readTargets()
     await readDevice()
-    notice.value = 'Config template deleted.'
+    notice.value = t('policy.templates.deleted')
   })
 }
 
@@ -654,7 +686,7 @@ async function assignTemplate(): Promise<void> {
     })
     await readTargets()
     await readDevice()
-    notice.value = 'Device config template saved.'
+    notice.value = t('policy.devices.templateSaved')
   })
 }
 
@@ -672,18 +704,18 @@ async function saveGroup(): Promise<void> {
     editGroup()
     await readTargets()
     await readDevice()
-    notice.value = group ? 'Group name saved.' : 'Policy group created.'
+    notice.value = group ? t('policy.devices.groupSaved') : t('policy.devices.groupCreated')
   })
 }
 
 function deleteGroup(group: Group): void {
-  if (!window.confirm(`Delete ${group.name}? Its devices will inherit from the global policy and keep their device rules.`)) return
+  if (!window.confirm(t('policy.devices.confirmDeleteGroup', { name: group.name }))) return
   void run(async () => {
     await request('delete', `/groups/${group.id}`, { base_revision: groupRevision.value })
     if (editingGroup.value?.id === group.id) editGroup()
     await readTargets()
     await readDevice()
-    notice.value = 'Policy group deleted.'
+    notice.value = t('policy.devices.groupDeleted')
   })
 }
 
@@ -708,7 +740,19 @@ async function assign(): Promise<void> {
     })
     await readTargets()
     await readDevice()
-    notice.value = 'Device group assignment saved.'
+    notice.value = t('policy.devices.assignmentSaved')
+  })
+}
+
+async function requestDeviceRestart(): Promise<void> {
+  if (!status.value || !window.confirm(t('policy.devices.confirmRestart'))) return
+  await run(async () => {
+    await request('post', `${devicePath(selectedGuid.value)}/restart`, {
+      base_revision: status.value!.revision,
+    })
+    await readTargets()
+    await readDevice()
+    notice.value = t('policy.devices.restartRequested')
   })
 }
 
@@ -731,19 +775,19 @@ function selectTicket(event: FocusEvent): void {
 
 function revoke(): void {
   if (!status.value || !window.confirm(status.value.enrollment?.disposition === 'active'
-    ? 'Revoke enrollment? After the device receives the revocation, it reverts to local settings.'
-    : 'Cancel this enrollment ticket?')) return
+    ? t('policy.devices.confirmRevoke')
+    : t('policy.devices.confirmCancelTicket'))) return
   void run(async () => {
     await request('delete', `${devicePath(selectedGuid.value)}/enrollment`, { base_revision: status.value!.revision })
     ticket.value = null
     await readTargets()
     await readDevice()
-    notice.value = 'Enrollment updated.'
+    notice.value = t('policy.devices.enrollmentUpdated')
   })
 }
 
 function auditScope(event: AuditEvent): string {
-  if (event.target_kind === 'global') return 'Global'
+  if (event.target_kind === 'global') return t('policy.scopes.global')
   if (event.target_kind === 'template') return templates.value.find(item => item.id === event.target_id)?.name ?? event.target_id
   if (event.target_kind === 'group') return groups.value.find(group => group.id === event.target_id)?.name ?? event.target_id
   const device = devices.value.find(item => item.guid === event.target_id)
@@ -799,6 +843,5 @@ function auditScope(event: AuditEvent): string {
 }
 button:disabled {
   opacity: 0.5;
-  cursor: default;
 }
 </style>

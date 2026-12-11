@@ -53,6 +53,7 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             assign_template,
             ticket,
             revoke,
+            request_restart,
             device_status,
             audit,
             challenge,
@@ -373,6 +374,21 @@ async fn revoke(
         state
             .policy()
             .revoke(&admin.info, guid, change.into_inner())
+            .await,
+    )
+}
+
+#[post("/devices/<guid>/restart", format = "json", data = "<change>")]
+async fn request_restart(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    guid: &str,
+    change: Json<RevisionChange>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .request_restart(&admin.info, guid, change.into_inner())
             .await,
     )
 }

@@ -268,6 +268,8 @@ struct Snapshot<'a> {
     rules: ResolvedRules,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unsupported: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_nonce: Option<String>,
 }
 
 impl Snapshot<'_> {
@@ -524,7 +526,7 @@ impl PolicyStore<'_> {
             (id, revision)
         };
         let (snapshot, omitted) =
-            active_snapshot(&mut tx, signer, &target, &id, revision, platform).await?;
+            active_snapshot(&mut tx, signer, &target, &id, revision, platform, None).await?;
         sqlx::query("UPDATE policy_enrollment
             SET delivered_revision = ?, last_sync_at = unixepoch(), catalog_sha256 = ?, unsupported = ? WHERE id = ?")
             .bind(revision).bind(catalog_hash).bind(omitted).bind(&id).execute(&mut *tx).await?;
@@ -618,14 +620,23 @@ impl PolicyStore<'_> {
                     catalog_sha256: expected,
                     rules: ResolvedRules::default(),
                     unsupported: Vec::new(),
+                    restart_nonce: None,
                 }
                 .sign(signer)?,
                 "[]".to_owned(),
             )
         } else {
             let revision = current_revision(&mut tx).await?;
-            let (snapshot, omitted) =
-                active_snapshot(&mut tx, signer, &target, id, revision, platform).await?;
+            let (snapshot, omitted) = active_snapshot(
+                &mut tx,
+                signer,
+                &target,
+                id,
+                revision,
+                platform,
+                Some(applied),
+            )
+            .await?;
             (revision, snapshot, omitted)
         };
         sqlx::query(
@@ -665,10 +676,20 @@ async fn active_snapshot(
     id: &str,
     revision: i64,
     platform: &str,
+    applied_revision: Option<i64>,
 ) -> Result<(Signed, String), PolicyError> {
     let template = effective_device_template(conn, &scope.id).await?;
     let group = device_group(conn, &scope.id).await?;
     let mut rules = resolve(conn, scope, template.as_deref(), group.as_deref()).await?;
+    let restart_nonce = PolicyStore::pending_restart_nonce(
+        conn,
+        &scope.id,
+        template.as_deref(),
+        group.as_deref(),
+        applied_revision,
+    )
+    .await?
+    .map(|(nonce, _)| nonce);
     let catalog = catalog()?;
     Rules {
         defaults: rules
@@ -710,6 +731,7 @@ async fn active_snapshot(
             catalog_sha256: &catalog.sha256,
             rules,
             unsupported,
+            restart_nonce,
         }
         .sign(signer)?,
         omitted,

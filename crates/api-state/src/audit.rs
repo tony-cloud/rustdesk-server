@@ -81,13 +81,44 @@ impl ApiState {
         let session_id = ev.session_id.map(|s| s.to_string());
         match (ev.conn_id, session_id.as_deref()) {
             (Some(conn_id), Some(session_id)) => {
+                // RustDesk posts `action: "new"` with `session_id = 0` and `ip` on incoming TCP/UDP
+                // accept, then posts authenticated peer/type/close with the real non-zero `session_id`
+                // and without `ip`. Merge those two events onto the same row instead of leaving an
+                // orphaned `session_id = '0'` row in progress forever.
+                let effective_session_id: String = if session_id != "0" {
+                    let _ = sqlx::query(
+                        "UPDATE OR IGNORE conn_history
+                         SET session_id = ?
+                         WHERE device_id = ? AND conn_id = ? AND session_id = '0'",
+                    )
+                    .bind(session_id)
+                    .bind(device_id)
+                    .bind(conn_id)
+                    .execute(&mut *conn)
+                    .await;
+                    session_id.to_string()
+                } else {
+                    // Handle out-of-order `new` arriving after an authenticated event for the same conn_id.
+                    let existing: Option<String> = sqlx::query_scalar(
+                        "SELECT session_id FROM conn_history
+                         WHERE device_id = ? AND conn_id = ? AND session_id <> '0'
+                         ORDER BY started_at DESC LIMIT 1",
+                    )
+                    .bind(device_id)
+                    .bind(conn_id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .ok()
+                    .flatten();
+                    existing.unwrap_or_else(|| "0".to_string())
+                };
                 let _ = sqlx::query(
                     "INSERT OR IGNORE INTO conn_history (guid, device_id, conn_id, session_id) VALUES (?, ?, ?, ?)",
                 )
                 .bind(Uuid::new_v4().as_bytes().to_vec())
                 .bind(device_id)
                 .bind(conn_id)
-                .bind(session_id)
+                .bind(&effective_session_id)
                 .execute(&mut *conn)
                 .await;
                 let key = "device_id = ? AND conn_id = ? AND session_id = ?";
@@ -98,7 +129,7 @@ impl ApiState {
                     .bind(ip)
                     .bind(device_id)
                     .bind(conn_id)
-                    .bind(session_id)
+                    .bind(&effective_session_id)
                     .execute(&mut *conn)
                     .await;
                 }
@@ -111,7 +142,7 @@ impl ApiState {
                     .bind(ev.conn_type.unwrap_or(0))
                     .bind(device_id)
                     .bind(conn_id)
-                    .bind(session_id)
+                    .bind(&effective_session_id)
                     .execute(&mut *conn)
                     .await;
                 }
@@ -121,9 +152,18 @@ impl ApiState {
                     )))
                     .bind(device_id)
                     .bind(conn_id)
-                    .bind(session_id)
+                    .bind(&effective_session_id)
                     .execute(&mut *conn)
                     .await;
+                    if effective_session_id != "0" {
+                        let _ = sqlx::query(
+                            "DELETE FROM conn_history WHERE device_id = ? AND conn_id = ? AND session_id = '0'",
+                        )
+                        .bind(device_id)
+                        .bind(conn_id)
+                        .execute(&mut *conn)
+                        .await;
+                    }
                 }
             }
             (None, Some(session_id)) => {
@@ -241,7 +281,7 @@ impl ApiState {
         .await
         .unwrap_or(0);
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT a.guid, a.device_id, a.controller_id, a.controller_name, a.conn_type, a.ip, a.note,
+            r#"SELECT a.guid, a.device_id, a.session_id, a.controller_id, a.controller_name, a.conn_type, a.ip, a.note,
                       a.started_at, a.ended_at,
                       (SELECT name FROM "user" WHERE guid = a."user") AS user_name,
                       (SELECT json_extract(info, '$.hostname') FROM peer WHERE id = a.device_id LIMIT 1) AS device_name
@@ -259,18 +299,31 @@ impl ApiState {
         let records = match rows {
             Ok(rows) => rows
                 .iter()
-                .map(|row| AuditConnRecord {
-                    guid: guid_into_uuid(row.get::<Vec<u8>, _>("guid")).unwrap_or_default(),
-                    device_id: row.get("device_id"),
-                    device_name: row.get("device_name"),
-                    controller_id: row.get("controller_id"),
-                    controller_name: row.get("controller_name"),
-                    user: row.get("user_name"),
-                    conn_type: row.get::<i64, _>("conn_type") as i32,
-                    ip: row.get("ip"),
-                    note: row.get("note"),
-                    started_at: row.get("started_at"),
-                    ended_at: row.get("ended_at"),
+                .map(|row| {
+                    let session_id: String = row.get("session_id");
+                    let controller_id: Option<String> = row.get("controller_id");
+                    let raw_conn_type = row.get::<i64, _>("conn_type") as i32;
+                    // Preliminary pre-auth handshakes never received a peer or real session_id.
+                    // Report them as -1 so the console distinguishes them from Remote Desktop (0).
+                    let conn_type =
+                        if controller_id.is_none() && session_id == "0" && raw_conn_type == 0 {
+                            -1
+                        } else {
+                            raw_conn_type
+                        };
+                    AuditConnRecord {
+                        guid: guid_into_uuid(row.get::<Vec<u8>, _>("guid")).unwrap_or_default(),
+                        device_id: row.get("device_id"),
+                        device_name: row.get("device_name"),
+                        controller_id,
+                        controller_name: row.get("controller_name"),
+                        user: row.get("user_name"),
+                        conn_type,
+                        ip: row.get("ip"),
+                        note: row.get("note"),
+                        started_at: row.get("started_at"),
+                        ended_at: row.get("ended_at"),
+                    }
                 })
                 .collect(),
             Err(e) => {

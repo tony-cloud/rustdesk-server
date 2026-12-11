@@ -1,6 +1,6 @@
 //! Self-hosted TcDesk Flutter Web client serving (`/webui/`) and dynamic `/webui/network.json`.
 
-use crate::{trusted_browser_url, AuthenticatedAdmin};
+use crate::{trusted_browser_url, AuthenticatedAdmin, AuthenticatedUser};
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use flate2::read::GzDecoder;
 use rocket::{
@@ -14,20 +14,73 @@ use rocket::{
     serde::json::Json,
     Build, Response, Rocket, State,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use state::ApiState;
 use std::collections::HashMap;
 use std::env;
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use tar::Archive;
-use utils::get_host::get_host;
+use utils::{get_host::get_host, Token};
 use uuid::Uuid;
 
 const MAX_WEBCLIENT_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_WEBCLIENT_EXTRACTED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_WEBCLIENT_FILES: usize = 16384;
+const HANDOFF_TTL: Duration = Duration::from_secs(60);
+const MAX_PENDING_HANDOFFS: usize = 1024;
+
+#[derive(Clone, Debug, Serialize)]
+struct WebClientNetworkInfo {
+    issuer: Option<String>,
+    rendezvous: Option<String>,
+    relay: Option<String>,
+    key: Option<String>,
+    ws_port: Option<String>,
+}
+
+struct HandoffEntry {
+    access_token: String,
+    user: Value,
+    network: WebClientNetworkInfo,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+struct HandoffStore {
+    entries: Mutex<HashMap<String, HandoffEntry>>,
+}
+
+impl HandoffStore {
+    fn issue(&self, entry: HandoffEntry) -> String {
+        let code = Token::new_random().to_base64();
+        let now = Instant::now();
+        if let Ok(mut map) = self.entries.lock() {
+            map.retain(|_, v| v.expires_at > now);
+            if map.len() >= MAX_PENDING_HANDOFFS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.expires_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+            map.insert(code.clone(), entry);
+        }
+        code
+    }
+
+    fn redeem(&self, code: &str) -> Option<HandoffEntry> {
+        let now = Instant::now();
+        let mut map = self.entries.lock().ok()?;
+        map.retain(|_, v| v.expires_at > now);
+        map.remove(code).filter(|entry| entry.expires_at > now)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct WebClientHost {
@@ -522,6 +575,7 @@ fn cache_control_for_path(path: &Path) -> &'static str {
 pub(crate) fn mount(rocket: Rocket<Build>, host: WebClientHost) -> Rocket<Build> {
     rocket
         .manage(host)
+        .manage(HandoffStore::default())
         .mount(
             "/webui",
             routes![webui_index, webui_network_json, webui_asset,],
@@ -534,6 +588,171 @@ pub(crate) fn mount(rocket: Rocket<Build>, host: WebClientHost) -> Rocket<Build>
                 admin_webclient_delete,
             ],
         )
+        .mount(
+            "/api/webclient",
+            routes![
+                webclient_handoff_info,
+                webclient_handoff_issue,
+                webclient_handoff_redeem,
+            ],
+        )
+}
+
+fn resolve_webclient_network(
+    host: &WebClientHost,
+    headers: &HashMap<String, String>,
+) -> WebClientNetworkInfo {
+    let origin = get_host(headers.clone());
+    let parsed_origin = trusted_browser_url(&origin);
+    let issuer = env::var("WEB_CLIENT_API_SERVER")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            parsed_origin
+                .as_ref()
+                .map(|u| u.origin().ascii_serialization())
+        });
+
+    let ws_scheme = parsed_origin
+        .as_ref()
+        .map(|u| if u.scheme() == "https" { "wss" } else { "ws" })
+        .unwrap_or("wss");
+    let host_port = parsed_origin.as_ref().and_then(|u| {
+        let h = u.host_str()?;
+        Some(match u.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_string(),
+        })
+    });
+
+    let rendezvous = env::var("WEB_CLIENT_ID_SERVER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            host_port
+                .as_ref()
+                .map(|hp| format!("{ws_scheme}://{hp}/ws/id"))
+        });
+    let relay = env::var("WEB_CLIENT_RELAY_SERVER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            host_port
+                .as_ref()
+                .map(|hp| format!("{ws_scheme}://{hp}/ws/relay"))
+        });
+    let key = host.resolve_public_key();
+    let ws_port = env::var("WEB_CLIENT_WS_PORT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    WebClientNetworkInfo {
+        issuer,
+        rendezvous,
+        relay,
+        key,
+        ws_port,
+    }
+}
+
+#[get("/handoff-info")]
+async fn webclient_handoff_info(
+    _user: AuthenticatedUser,
+    host: &State<WebClientHost>,
+    headers: RequestHeaders,
+) -> Json<Value> {
+    let network = resolve_webclient_network(host, &headers.0);
+    let webclient_url = resolve_webclient_url(host, &headers.0);
+    Json(json!({
+        "issuer": network.issuer,
+        "rendezvous": network.rendezvous,
+        "relay": network.relay,
+        "key": network.key,
+        "webclient_url": webclient_url,
+    }))
+}
+
+#[post("/handoff")]
+async fn webclient_handoff_issue(
+    user: AuthenticatedUser,
+    state: &State<ApiState>,
+    host: &State<WebClientHost>,
+    handoffs: &State<HandoffStore>,
+    headers: RequestHeaders,
+) -> Result<Json<Value>, Custom<Json<Value>>> {
+    if !user.info.is_interactive() {
+        return Err(Custom(
+            Status::Forbidden,
+            Json(json!({ "error": "Interactive session required for web client handoff." })),
+        ));
+    }
+    let network = resolve_webclient_network(host, &headers.0);
+    let webclient_url = resolve_webclient_url(host, &headers.0);
+    let profile = state.user_profile(&user.info.user_id).await;
+    let user_payload = json!({
+        "name": user.info.username,
+        "email": profile.as_ref().map(|p| p.email.clone()).unwrap_or_default(),
+        "status": 1,
+        "is_admin": user.info.admin,
+    });
+    let code = handoffs.issue(HandoffEntry {
+        access_token: user.info.access_token.to_base64(),
+        user: user_payload,
+        network: network.clone(),
+        expires_at: Instant::now() + HANDOFF_TTL,
+    });
+    Ok(Json(json!({
+        "code": code,
+        "expires_in": HANDOFF_TTL.as_secs(),
+        "issuer": network.issuer,
+        "rendezvous": network.rendezvous,
+        "relay": network.relay,
+        "key": network.key,
+        "webclient_url": webclient_url,
+    })))
+}
+
+#[derive(Deserialize)]
+struct HandoffRedeemRequest {
+    code: String,
+}
+
+#[post("/handoff/redeem", format = "json", data = "<request>")]
+async fn webclient_handoff_redeem(
+    handoffs: &State<HandoffStore>,
+    request: Json<HandoffRedeemRequest>,
+) -> Result<WebAssetResponse, Custom<Json<Value>>> {
+    let code = request.code.trim();
+    if code.is_empty() || code.len() > 256 {
+        return Err(Custom(
+            Status::Unauthorized,
+            Json(json!({ "error": "Invalid or expired handoff code." })),
+        ));
+    }
+    let Some(entry) = handoffs.redeem(code) else {
+        return Err(Custom(
+            Status::Unauthorized,
+            Json(json!({ "error": "Invalid or expired handoff code." })),
+        ));
+    };
+    let payload = json!({
+        "access_token": entry.access_token,
+        "user": entry.user,
+        "issuer": entry.network.issuer,
+        "rendezvous": entry.network.rendezvous,
+        "relay": entry.network.relay,
+        "key": entry.network.key,
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
+    Ok(WebAssetResponse {
+        bytes,
+        content_type: ContentType::new("application", "json").with_params([("charset", "utf-8")]),
+        cache_control: "no-store",
+    })
 }
 
 #[get("/")]
@@ -575,69 +794,22 @@ async fn webui_network_json(
     }
 
     let mut payload = Map::new();
-    let origin = get_host(headers.0);
-    let parsed_origin = trusted_browser_url(&origin);
-    let api_server = env::var("WEB_CLIENT_API_SERVER")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            parsed_origin
-                .as_ref()
-                .map(|u| u.origin().ascii_serialization())
-        });
+    let network = resolve_webclient_network(host, &headers.0);
 
-    if let Some(api) = api_server.clone() {
+    if let Some(api) = network.issuer {
         payload.insert("api-server".to_string(), Value::String(api));
     }
 
-    if let Some(key) = host.resolve_public_key() {
-        let ws_scheme = parsed_origin
-            .as_ref()
-            .map(|u| if u.scheme() == "https" { "wss" } else { "ws" })
-            .unwrap_or("wss");
-        let host_port = parsed_origin.as_ref().and_then(|u| {
-            let h = u.host_str()?;
-            Some(match u.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_string(),
-            })
-        });
-
-        let id_server = env::var("WEB_CLIENT_ID_SERVER")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                host_port
-                    .as_ref()
-                    .map(|hp| format!("{ws_scheme}://{hp}/ws/id"))
-            });
-        let relay_server = env::var("WEB_CLIENT_RELAY_SERVER")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                host_port
-                    .as_ref()
-                    .map(|hp| format!("{ws_scheme}://{hp}/ws/relay"))
-            });
-
-        if let Some(id_ws) = id_server {
+    if let Some(key) = network.key {
+        if let Some(id_ws) = network.rendezvous {
             payload.insert("custom-rendezvous-server".to_string(), Value::String(id_ws));
         }
-        if let Some(relay_ws) = relay_server {
+        if let Some(relay_ws) = network.relay {
             payload.insert("relay-server".to_string(), Value::String(relay_ws));
         }
         payload.insert("key".to_string(), Value::String(key));
-        if let Ok(port) = env::var("WEB_CLIENT_WS_PORT") {
-            let trimmed = port.trim();
-            if !trimmed.is_empty() {
-                payload.insert(
-                    "websocket-port".to_string(),
-                    Value::String(trimmed.to_string()),
-                );
-            }
+        if let Some(port) = network.ws_port {
+            payload.insert("websocket-port".to_string(), Value::String(port));
         }
     }
 
@@ -731,7 +903,10 @@ mod tests {
 
         let host = WebClientHost::from_dir(webui.clone(), Some(dir.0.clone()));
         assert!(host.has_index());
-        let client = Client::tracked(mount(rocket::build(), host)).await.unwrap();
+        let api_state = ApiState::new_with_db(dir.0.join("db.sqlite3")).await;
+        let client = Client::tracked(mount(rocket::build().manage(api_state), host))
+            .await
+            .unwrap();
 
         // /webui serves index.html (both /webui and /webui/ work cleanly)
         let res = client.get("/webui/").dispatch().await;
@@ -850,5 +1025,35 @@ mod tests {
         // Removal clears the bundle immediately.
         assert_eq!(host.remove_installed(), Ok(()));
         assert!(!host.has_index());
+    }
+
+    #[test]
+    fn handoff_store_codes_are_single_use_and_expire() {
+        let store = HandoffStore::default();
+        let network = WebClientNetworkInfo {
+            issuer: Some("https://rd.example.com:21111".into()),
+            rendezvous: Some("wss://rd.example.com:21111/ws/id".into()),
+            relay: Some("wss://rd.example.com:21111/ws/relay".into()),
+            key: Some("fake-key".into()),
+            ws_port: None,
+        };
+        let code = store.issue(HandoffEntry {
+            access_token: "tok-123".into(),
+            user: json!({ "name": "tony", "is_admin": true }),
+            network: network.clone(),
+            expires_at: Instant::now() + HANDOFF_TTL,
+        });
+        let redeemed = store.redeem(&code).expect("first redeem succeeds");
+        assert_eq!(redeemed.access_token, "tok-123");
+        assert_eq!(redeemed.user["name"], "tony");
+        assert!(store.redeem(&code).is_none(), "second redeem must fail");
+
+        let expired = store.issue(HandoffEntry {
+            access_token: "tok-old".into(),
+            user: json!({ "name": "tony" }),
+            network,
+            expires_at: Instant::now() - Duration::from_secs(1),
+        });
+        assert!(store.redeem(&expired).is_none(), "expired code must fail");
     }
 }

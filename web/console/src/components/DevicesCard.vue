@@ -149,7 +149,7 @@
                   v-if="policyDeviceFor(peer)"
                   :value="policyDeviceFor(peer)?.template_id ?? ''"
                   :disabled="loading || deleting || savingTemplateGuid === policyDeviceFor(peer)?.guid"
-                  :aria-label="`${t('devices.template')} for ${peer.info?.hostname || peer.id}`"
+                  :aria-label="t('devices.templateFor', { name: peer.info?.hostname || peer.id })"
                   class="rounded-lg border-slate-200 bg-white py-1 text-xs text-slate-900 focus:border-indigo-500 focus:ring-indigo-500"
                   @change="changePeerTemplate(peer, $event)"
                 >

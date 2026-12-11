@@ -977,10 +977,25 @@ mod session_tests {
         let state = state_with_user(&path).await;
         let token = login(&state, "pw-alice").await;
         assert!(state.find_session(&token).await.is_some());
-        sqlx::query("UPDATE api_session SET created_at = datetime('now', '-91 days')")
-            .execute(&state.db.pool)
-            .await
-            .unwrap();
+        // Active session with old created_at but recent last_active_at stays valid.
+        sqlx::query(
+            "UPDATE api_session
+             SET created_at = datetime('now', '-91 days'),
+                 last_active_at = datetime('now', '-10 minutes')",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        assert!(state.find_session(&token).await.is_some());
+        // Idle session past lifetime expires.
+        sqlx::query(
+            "UPDATE api_session
+             SET created_at = datetime('now', '-91 days'),
+                 last_active_at = datetime('now', '-91 days')",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
         assert!(state.find_session(&token).await.is_none());
     }
 
@@ -1271,19 +1286,97 @@ mod session_tests {
         };
         let token = state.get_access_token(&alice, false, None).await.unwrap();
 
-        // Backdate session by 3 hours; still valid under 90-day default, expires under 2-hour setting.
+        // Backdate idle time by 3 hours; accessing while valid under 90-day default refreshes
+        // last_active_at, so the active session survives lowering the idle timeout to 2 hours.
         sqlx::query(
-            "UPDATE api_session SET created_at = datetime('now', '-3 hours') WHERE user = ?",
+            "UPDATE api_session
+             SET created_at = datetime('now', '-3 hours'),
+                 last_active_at = datetime('now', '-3 hours')
+             WHERE user = ?",
         )
         .bind(&alice)
         .execute(&state.db.pool)
         .await
         .unwrap();
         assert!(state.db.find_session_user(&token).await.is_some());
-
         assert_eq!(state.set_session_lifetime_hours(2).await.unwrap(), 2);
         assert_eq!(state.session_lifetime_hours().await, 2);
+        assert!(state.db.find_session_user(&token).await.is_some());
+
+        // Once genuinely idle for 3 hours under the 2-hour timeout, the session expires.
+        sqlx::query(
+            "UPDATE api_session SET last_active_at = datetime('now', '-3 hours') WHERE user = ?",
+        )
+        .bind(&alice)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
         assert!(state.db.find_session_user(&token).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn audit_conn_merges_preliminary_handshake_into_authenticated_session() {
+        let path = temp_db("audit-merge");
+        let state = state_with_user(&path).await;
+        sqlx::query("INSERT INTO peer (guid, id, uuid, pk, info, status) VALUES (X'0102030405060708090a0b0c0d0e0f10', '123456789', X'11', X'22', '{\"hostname\":\"dev-box\"}', 1)")
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+
+        // 1. Incoming `new` with session_id=0 and client IP.
+        state
+            .audit_conn_event(&utils::AuditConnEvent {
+                id: Some("123456789".into()),
+                conn_id: Some(42),
+                session_id: Some(0),
+                action: Some("new".into()),
+                ip: Some("203.0.113.9".into()),
+                nonce: Some("n1".into()),
+                ..Default::default()
+            })
+            .await;
+
+        // Before authentication, the handshake is reported with conn_type = -1.
+        let (total, rows) = state.audit_conn_list(None, None, None, None, 0, 20).await;
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].conn_type, -1);
+        assert_eq!(rows[0].ip.as_deref(), Some("203.0.113.9"));
+
+        // 2. Post-auth event arrives with real session_id, peer, and conn_type=1 (File Transfer), no IP.
+        state
+            .audit_conn_event(&utils::AuditConnEvent {
+                id: Some("123456789".into()),
+                conn_id: Some(42),
+                session_id: Some(987654321),
+                peer: Some(vec!["555666777".into(), "alice-laptop".into()]),
+                conn_type: Some(1),
+                nonce: Some("n2".into()),
+                ..Default::default()
+            })
+            .await;
+
+        // 3. Close event arrives with real session_id.
+        state
+            .audit_conn_event(&utils::AuditConnEvent {
+                id: Some("123456789".into()),
+                conn_id: Some(42),
+                session_id: Some(987654321),
+                action: Some("close".into()),
+                nonce: Some("n3".into()),
+                ..Default::default()
+            })
+            .await;
+
+        let (total, rows) = state.audit_conn_list(None, None, None, None, 0, 20).await;
+        assert_eq!(
+            total, 1,
+            "must merge preliminary and authenticated rows into one"
+        );
+        assert_eq!(rows[0].ip.as_deref(), Some("203.0.113.9"));
+        assert_eq!(rows[0].controller_id.as_deref(), Some("555666777"));
+        assert_eq!(rows[0].controller_name.as_deref(), Some("alice-laptop"));
+        assert_eq!(rows[0].conn_type, 1);
+        assert!(rows[0].ended_at.is_some());
     }
 
     #[tokio::test]

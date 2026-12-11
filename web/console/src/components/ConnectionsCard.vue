@@ -24,6 +24,14 @@ Administrators can also purge it (a selection, or everything). A click on a devi
           <input id="conn-to" v-model="to" type="date"
             class="mt-1 block rounded-lg border-slate-200 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
+        <div>
+          <label for="conn-type-filter" class="block text-xs font-medium text-slate-600">{{ t('connections.type') }}</label>
+          <select id="conn-type-filter" v-model="typeFilter"
+            class="mt-1 block rounded-lg border-slate-200 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500">
+            <option value="">{{ t('connections.allTypes') }}</option>
+            <option v-for="opt in TYPE_OPTIONS" :key="opt.value" :value="String(opt.value)">{{ typeName(opt.value) }}</option>
+          </select>
+        </div>
         <button type="submit"
           class="rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow-2xs hover:bg-indigo-500">{{ t('connections.search') }}</button>
         <button type="button" @click="exportCsv()"
@@ -60,10 +68,10 @@ Administrators can also purge it (a selection, or everything). A click on a devi
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
-            <tr v-if="records.length === 0">
+            <tr v-if="visibleRecords.length === 0">
               <td :colspan="isAdmin ? 9 : 8" class="px-5 py-8 text-center text-sm text-slate-400">{{ t('connections.none') }}</td>
             </tr>
-            <tr v-for="r in records" :key="r.guid" class="hover:bg-slate-50/70 transition-colors">
+            <tr v-for="r in visibleRecords" :key="r.guid" class="hover:bg-slate-50/70 transition-colors">
               <td v-if="isAdmin" class="px-4 py-3">
                 <input type="checkbox" :checked="selected.has(r.guid)" @change="toggle(r.guid)"
                   :aria-label="t('connections.select', { id: r.device_id })" class="rounded border-slate-300 text-indigo-600" />
@@ -93,7 +101,7 @@ Administrators can also purge it (a selection, or everything). A click on a devi
               </td>
               <td class="px-4 py-3 text-slate-600">{{ r.user || '—' }}</td>
               <td class="px-4 py-3">
-                <span class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{{ typeName(r.conn_type) }}</span>
+                <span :class="typeBadgeClass(r.conn_type)" class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium">{{ typeName(r.conn_type) }}</span>
               </td>
               <td class="px-4 py-3 font-mono text-xs text-slate-500">{{ r.ip || '—' }}</td>
               <td class="px-4 py-3">
@@ -159,6 +167,7 @@ const page = ref(1);
 const q = ref('');
 const from = ref('');
 const to = ref('');
+const typeFilter = ref('');
 const saved = ref('');
 const failed = ref('');
 const isAdmin = computed(() => !!(userStore.user as any)?.admin);
@@ -168,7 +177,12 @@ const selected = ref(new Set<string>());
 const purgeMode = ref<'selected' | 'all' | null>(null);
 const purgeMessage = ref('');
 const purgeFailed = ref(false);
-const allSelected = computed(() => records.value.length > 0 && records.value.every((r) => selected.value.has(r.guid)));
+const visibleRecords = computed(() =>
+  typeFilter.value === ''
+    ? records.value
+    : records.value.filter((r) => String(r.conn_type) === typeFilter.value),
+);
+const allSelected = computed(() => visibleRecords.value.length > 0 && visibleRecords.value.every((r) => selected.value.has(r.guid)));
 const pages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 
 /** The connection to the API: the base path and the token of the session of the console. */
@@ -219,7 +233,7 @@ function toggle(guid: string) {
 /** Ticks (or unticks) the rows of the current page only. */
 function toggleAll(checked: boolean) {
   const next = new Set(selected.value);
-  for (const r of records.value) {
+  for (const r of visibleRecords.value) {
     checked ? next.add(r.guid) : next.delete(r.guid);
   }
   selected.value = next;
@@ -264,9 +278,40 @@ async function saveNote(record: Connection) {
 }
 
 /** Translation keys of the connection types, indexed by the type number the server stores. */
-const TYPES = ['remote', 'file', 'port', 'camera', 'terminal'];
+const TYPE_KEYS: Record<number, string> = {
+  [-1]: 'handshake',
+  0: 'remote',
+  1: 'file',
+  2: 'port',
+  3: 'camera',
+  4: 'terminal',
+  5: 'kvm',
+};
+const TYPE_OPTIONS = [
+  { value: 0 },
+  { value: 1 },
+  { value: 2 },
+  { value: 3 },
+  { value: 4 },
+  { value: 5 },
+  { value: -1 },
+];
 function typeName(type: number): string {
-  return TYPES[type] ? t(`connections.types.${TYPES[type]}`) : String(type);
+  const key = TYPE_KEYS[type];
+  return key ? t(`connections.types.${key}`) : String(type);
+}
+
+function typeBadgeClass(type: number): string {
+  switch (type) {
+    case 0: return 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200';
+    case 1: return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200';
+    case 2: return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200';
+    case 3: return 'bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200';
+    case 4: return 'bg-slate-900 text-slate-100';
+    case 5: return 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200';
+    case -1: return 'bg-slate-100 text-slate-500 ring-1 ring-inset ring-slate-200';
+    default: return 'bg-slate-100 text-slate-700';
+  }
 }
 
 /** The server gives UTC times as `YYYY-MM-DD HH:MM:SS`. */
@@ -282,7 +327,11 @@ function duration(record: Connection): string {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
-  return h > 0 ? `${h} h ${m} min` : m > 0 ? `${m} min ${s} s` : `${s} s`;
+  return h > 0
+    ? t('connections.durationHours', { h, m })
+    : m > 0
+      ? t('connections.durationMinutes', { m, s })
+      : t('connections.durationSeconds', { s });
 }
 
 /** The matching connections (up to 1000) as a CSV file, for a report or an invoice. */

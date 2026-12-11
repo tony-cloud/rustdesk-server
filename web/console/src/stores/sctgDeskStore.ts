@@ -81,6 +81,9 @@ export const useUserStore = defineStore('user', {
     clearSession(): void {
       try {
         localStorage.removeItem(SESSION_STORAGE_KEY);
+        localStorage.removeItem('web-account-credential');
+        localStorage.removeItem('option:local:access_token');
+        localStorage.removeItem('option:local:user_info');
         sessionStorage.removeItem('sctgdesk.currentPage');
       } catch {
         // Ignore storage error.
