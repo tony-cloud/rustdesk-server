@@ -31,6 +31,6 @@ import { t } from '@/i18n';
 import { REPO_URL } from '@/utilities/updateCheck';
 const versions = useVersionsStore();
 // computed, not a one-time copy: the versions are fetched asynchronously and may arrive after the first render
-const serverVersion = computed(() => versions.serverVersion);
+const serverVersion = computed(() => (versions.serverVersion || '').replace(/^v/i, ''));
 const clientVersion = computed(() => versions.clientVersion);
 </script>
