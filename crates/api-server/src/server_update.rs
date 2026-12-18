@@ -118,14 +118,16 @@ async fn get_status(
     updater: &State<UpdaterState>,
 ) -> Result<Json<UpdateStatus>, Custom<Json<Value>>> {
     // Unsupported platforms fail during updater initialization.
-    let service = updater.require().map_err(|Custom(status, Json(mut body))| {
-        body["server_os"] = json!(std::env::consts::OS);
-        body["server_arch"] = json!(std::env::consts::ARCH);
-        let target = current_target().ok();
-        body["update_target"] = json!(target);
-        body["update_package"] = json!(target.map(bundle_asset_name));
-        Custom(status, Json(body))
-    })?;
+    let service = updater
+        .require()
+        .map_err(|Custom(status, Json(mut body))| {
+            body["server_os"] = json!(std::env::consts::OS);
+            body["server_arch"] = json!(std::env::consts::ARCH);
+            let target = current_target().ok();
+            body["update_target"] = json!(target);
+            body["update_package"] = json!(target.map(bundle_asset_name));
+            Custom(status, Json(body))
+        })?;
     Ok(Json(service.status()))
 }
 

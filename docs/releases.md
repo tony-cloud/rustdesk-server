@@ -4,6 +4,9 @@ The fork version in the root `Cargo.toml` matches the GitHub release tag with a 
 `1.1.16-tony.1` incorporates upstream SCTGDesk Server `sctg-v1.1.16-sctg.11`. The companion client has its
 own [release history](https://github.com/tony-cloud/rustdesk/releases).
 
+Version `1.1.16-tony.2` adds per-device passwords with signed enrollment consent and audited
+administrator access. The update panel shows the server architecture and matching ZIP.
+
 ## Build and publish
 
 Dispatch **Server release** from the reviewed branch in `tony-cloud/rustdesk-server` with **publish** disabled
@@ -17,4 +20,6 @@ archives. Each release build compiles the web console and API documentation from
 and embeds them in the server binary. Each platform bundle includes the server, relay and command-line
 utilities. When the `UPDATE_SIGNING_KEY` secret is configured, the publish job also produces signed
 self-update ZIP bundles (`rustdesk-server-update-<target>.zip`, `.manifest.json`, `.sig`, and `VERSION`).
+Otherwise, sign the six release archives offline with `scripts/build_update_zip.py --from-release-dir`
+and attach the resulting bundles and metadata to the draft before publishing.
 See [deployment](deployment.md) and [self-updates](self-update.md) for the install and in-place upgrade behavior.

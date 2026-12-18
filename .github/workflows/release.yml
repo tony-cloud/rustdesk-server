@@ -81,6 +81,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.validate.outputs.tag }}
+      HAS_UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,12 +100,9 @@ jobs:
           merge-multiple: true
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ env.HAS_UPDATE_SIGNING_KEY == 'true' }}
-        env:
-          HAS_UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
       - name: Build signed self-update bundles
         if: ${{ env.HAS_UPDATE_SIGNING_KEY == 'true' }}
         env:
-          HAS_UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           SCTGDESK_SKIP_WEB_BUILD: "1"
         run: |
@@ -112,11 +110,19 @@ jobs:
           trap 'rm -f "$key_file"' EXIT
           install -m 600 /dev/null "$key_file"
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key_file"
+          unset UPDATE_SIGNING_KEY
           python3 scripts/build_update_zip.py \
             --from-release-dir dist \
             --out dist \
             --version "$TAG" \
             --key "$key_file"
+          test "$(cat dist/VERSION)" = "$TAG"
+          for target in linux-amd64 linux-arm64 windows-x86_64 windows-aarch64 macos-x86_64 macos-aarch64; do
+            bundle="dist/rustdesk-server-update-$target.zip"
+            test -s "$bundle"
+            test -s "$bundle.manifest.json"
+            test -s "$bundle.sig"
+          done
       - name: Upload checked artifacts
         working-directory: dist
         run: |
