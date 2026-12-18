@@ -58,7 +58,9 @@ const HOST_QUEUE: usize = 8;
 const RELAY_QUIC: u64 = 1;
 const KNOWN_WIRES: u32 = 0b11;
 const WIRE_UDP: u32 = 2;
-const SERVICE_FEATURES: u64 = 0b111;
+const SERVICE_PURPOSE_SCOPED_RECOVERY: u64 = 0x08;
+const SERVICE_FEATURES: u64 = 0x07 | SERVICE_PURPOSE_SCOPED_RECOVERY;
+const HOST_QUIC_FILES_RECOVERY: u64 = PEER_QUIC | 0x20;
 type Id = [u8; 16];
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
 type Failure = (TransportStatus, &'static str);
@@ -390,11 +392,7 @@ impl Control {
                 host.enrollment_generation == self.enrollment_generation && !host.writer.is_closed()
             })
             .ok_or(UNREACHABLE)?;
-        let mut caps =
-            TransportCapabilities::parse_from_bytes(&host.capability_bytes).map_err(|_| REFUSED)?;
-        if !allows(&caps, purpose) {
-            return Err(UNSUPPORTED);
-        }
+        let mut caps = effective_host_capabilities(&host.capability_bytes, purpose)?;
         let negotiated = viewer_features & caps.peer_features;
         if required_peer_features & !negotiated != 0 {
             return Err(UNSUPPORTED);
@@ -551,9 +549,7 @@ impl Control {
                     && !entry.writer.is_closed()
             })
             .ok_or(UNREACHABLE)?;
-        if !TransportCapabilities::parse_from_bytes(&registration.capability_bytes)
-            .is_ok_and(|caps| allows(&caps, purpose))
-        {
+        if effective_host_capabilities(&registration.capability_bytes, purpose).is_err() {
             return Err(UNSUPPORTED);
         }
         // Queue insertion commits the invitation. Host replacement invalidates pending grants.
@@ -651,7 +647,10 @@ async fn serve_host(
         "Enrolled host key mismatch"
     );
     let caps = TransportCapabilities::parse_from_bytes(&register.transport_capabilities)?;
-    ensure!(valid_capabilities(&caps), "Unsupported host capabilities");
+    ensure!(
+        valid_host_capabilities(&caps),
+        "Unsupported host capabilities"
+    );
     let challenge_id = random_id();
     let expires = unix_time()?
         .checked_add(AUTH_TIMEOUT.as_secs())
@@ -929,8 +928,37 @@ fn skip(wire: &mut CodedInputStream<'_>, tag: u32) -> ResultType<()> {
 }
 
 fn valid_capabilities(caps: &TransportCapabilities) -> bool {
+    matches!(caps.peer_features, PEER_QUIC | PEER_QUIC_RECOVERY) && valid_capability_fields(caps)
+}
+
+fn valid_host_capabilities(caps: &TransportCapabilities) -> bool {
+    if caps.peer_features != HOST_QUIC_FILES_RECOVERY {
+        return valid_capabilities(caps);
+    }
+    valid_capability_fields(caps)
+        && matches!(caps.purposes.as_slice(), [first, second] if first != second)
+}
+
+fn effective_host_capabilities(
+    bytes: &[u8],
+    purpose: ConnType,
+) -> Result<TransportCapabilities, Failure> {
+    let mut caps = TransportCapabilities::parse_from_bytes(bytes).map_err(|_| REFUSED)?;
+    if caps.peer_features == HOST_QUIC_FILES_RECOVERY {
+        if !valid_host_capabilities(&caps) {
+            return Err(UNSUPPORTED);
+        }
+        caps.peer_features = if purpose == ConnType::FILE_TRANSFER {
+            PEER_QUIC_RECOVERY
+        } else {
+            PEER_QUIC
+        };
+    }
+    allows(&caps, purpose).then_some(caps).ok_or(UNSUPPORTED)
+}
+
+fn valid_capability_fields(caps: &TransportCapabilities) -> bool {
     caps.special_fields.unknown_fields().iter().next().is_none()
-        && matches!(caps.peer_features, PEER_QUIC | PEER_QUIC_RECOVERY)
         && caps.preference <= 3
         && caps.allowed_wires & !KNOWN_WIRES == 0
         && caps.allowed_wires & WIRE_UDP != 0
@@ -1110,7 +1138,7 @@ mod tests {
             let Some(Payload::Offer(mut offer)) = offer.payload else {
                 panic!("expected offer");
             };
-            assert_eq!(offer.service_features, SERVICE_FEATURES);
+            assert_eq!(offer.service_features, 0x0f);
             assert_eq!(offer.endpoints.len(), 1);
             (client, source, offer.endpoints.remove(0))
         }
@@ -1260,7 +1288,16 @@ mod tests {
     async fn protected_registration_uses_enrolled_key_and_commits_only_once_on_current_writer() {
         let server = TestServer::start().await;
         let (mut original_host, _, endpoint) = server.discover().await;
-        let proof = server.register(&mut original_host, &server.host_key).await;
+        let proof = server
+            .register_with(
+                &mut original_host,
+                &server.host_key,
+                TransportCapabilities {
+                    peer_features: HOST_QUIC_FILES_RECOVERY,
+                    ..capabilities()
+                },
+            )
+            .await;
         assert_eq!(recv_result(&mut original_host, proof).await, ACCEPTED.0);
         let (mut old_viewer, _, _) = server.discover().await;
         let old_attempt = random_id();
@@ -1339,30 +1376,56 @@ mod tests {
 
     #[tokio::test]
     async fn proven_host_selects_one_profile_for_each_purpose_and_keeps_old_viewer_grants() {
+        check_host_profiles(
+            PEER_QUIC_RECOVERY,
+            &[
+                (ConnType::DEFAULT_CONN, PEER_QUIC, None),
+                (
+                    ConnType::DEFAULT_CONN,
+                    PEER_QUIC_RECOVERY,
+                    Some(PEER_QUIC_RECOVERY),
+                ),
+                (
+                    ConnType::FILE_TRANSFER,
+                    PEER_QUIC_RECOVERY,
+                    Some(PEER_QUIC_RECOVERY),
+                ),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mixed_host_selects_recovery_only_for_files_with_a_recovery_viewer() {
+        check_host_profiles(
+            HOST_QUIC_FILES_RECOVERY,
+            &[
+                (ConnType::DEFAULT_CONN, PEER_QUIC_RECOVERY, None),
+                (
+                    ConnType::FILE_TRANSFER,
+                    PEER_QUIC_RECOVERY,
+                    Some(PEER_QUIC_RECOVERY),
+                ),
+                (ConnType::FILE_TRANSFER, PEER_QUIC, None),
+            ],
+        )
+        .await;
+    }
+
+    async fn check_host_profiles(host_features: u64, profiles: &[(ConnType, u64, Option<u64>)]) {
         let server = TestServer::start().await;
         let (mut host, _, _) = server.discover().await;
-        let host_caps = TransportCapabilities {
-            peer_features: PEER_QUIC_RECOVERY,
+        let mut host_caps = TransportCapabilities {
+            peer_features: host_features,
             preference: 3,
             ..capabilities()
         };
+        host_caps.purposes.reverse();
         let proof = server
             .register_with(&mut host, &server.host_key, host_caps.clone())
             .await;
         assert_eq!(recv_result(&mut host, proof).await, ACCEPTED.0);
-        for (purpose, viewer_features, selected) in [
-            (ConnType::DEFAULT_CONN, PEER_QUIC, None),
-            (
-                ConnType::DEFAULT_CONN,
-                PEER_QUIC_RECOVERY,
-                Some(PEER_QUIC_RECOVERY),
-            ),
-            (
-                ConnType::FILE_TRANSFER,
-                PEER_QUIC_RECOVERY,
-                Some(PEER_QUIC_RECOVERY),
-            ),
-        ] {
+        for &(purpose, viewer_features, selected) in profiles {
             let attempt = random_id();
             let (mut viewer, _, _) = server.discover().await;
             let viewer_caps = TransportCapabilities {
@@ -1377,7 +1440,7 @@ mod tests {
                     purpose,
                     LICENCE,
                     viewer_caps,
-                    PEER_QUIC,
+                    selected.unwrap_or(PEER_QUIC),
                     RELAY_QUIC,
                 ),
             )
@@ -1388,7 +1451,7 @@ mod tests {
                 .grant()
                 .clone();
             let mut projected = host_caps.clone();
-            projected.peer_features = viewer_features;
+            projected.peer_features = selected.unwrap_or(PEER_QUIC);
             assert_eq!(grant.host.as_ref(), Some(&projected));
             send(&mut viewer, commit(attempt, &grant)).await;
             assert_eq!(recv_result(&mut viewer, attempt).await, ACCEPTED.0);
@@ -1430,7 +1493,14 @@ mod tests {
             (PEER_QUIC, PEER_QUIC, PEER_QUIC_RECOVERY),
             (0, PEER_QUIC, RELAY_QUIC),
             (0x19, PEER_QUIC, RELAY_QUIC),
-        ] {
+            (HOST_QUIC_FILES_RECOVERY, PEER_QUIC, RELAY_QUIC),
+        ]
+        .into_iter()
+        .chain((host_features == HOST_QUIC_FILES_RECOVERY).then_some((
+            PEER_QUIC_RECOVERY,
+            PEER_QUIC_RECOVERY,
+            RELAY_QUIC,
+        ))) {
             let (mut viewer, _, _) = server.discover().await;
             let attempt = random_id();
             send(
@@ -1449,6 +1519,39 @@ mod tests {
             )
             .await;
             assert_eq!(recv_result(&mut viewer, attempt).await, UNSUPPORTED.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn files_recovery_registration_requires_one_desktop_and_one_files_purpose() {
+        let server = TestServer::start().await;
+        let desktop = ConnType::DEFAULT_CONN.into();
+        let files = ConnType::FILE_TRANSFER.into();
+        for purposes in [
+            vec![desktop],
+            vec![files],
+            vec![desktop, desktop],
+            vec![desktop, ConnType::TERMINAL.into()],
+            vec![desktop, hbb_common::protobuf::EnumOrUnknown::from_i32(99)],
+        ] {
+            let (mut host, _, _) = server.discover().await;
+            let caps = TransportCapabilities {
+                peer_features: HOST_QUIC_FILES_RECOVERY,
+                purposes,
+                ..capabilities()
+            };
+            let mut register = RendezvousMessage::new();
+            register.set_register_pk(RegisterPk {
+                id: HOST.into(),
+                pk: server.host.0.to_vec().into(),
+                transport_capabilities: caps.write_to_bytes().unwrap().into(),
+                ..Default::default()
+            });
+            send(&mut host, register).await;
+            assert!(matches!(
+                timeout(TEST_TIMEOUT, host.next()).await.unwrap(),
+                None | Some(Err(_))
+            ));
         }
     }
 

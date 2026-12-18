@@ -6,6 +6,10 @@ For a receiver using UDP registration or an older receiver, hbbs sends the ordin
 
 hbbs creates a random 16-byte ticket for each approved offer. The receiver copies it into its answer and return ICE messages, including answers sent with a relay response. hbbs checks the original return address and the ticket before choosing the controller's stream. Controller ICE must come from that stream and match the offered fingerprint and target ID. Tickets expire after 30 seconds and are invalidated when the controller or registered receiver disconnects. The server admits up to 1,024 offers and forwards up to 128 candidates of 4 KiB in each direction per offer.
 
+## Transport V1 Files recovery
+
+An HBBS Transport V1 offer advertises Files-only recovery support with `service_features` bit `0x08`. A host can then sign a registration with peer features `0x21` and exactly one entry each for Desktop and Files. HBBS verifies the original registration bytes and uses `0x11` for Files and `0x01` for Desktop before selecting a profile with the viewer. Viewers continue to advertise `0x01` for base QUIC or `0x11` for QUIC with recovery. The signed admission tickets carry `0x11` only when both peers select recovery. Base QUIC tickets omit the selection field.
+
 ## WSS behind a TLS proxy
 
 Set `HBBS_TRUSTED_WSS_PROXY` to the exact IP address of the TLS proxy that connects to hbbs. Bind or firewall the WebSocket backend so only that proxy can reach it. Have the proxy overwrite the following headers on every upgrade using values from the connection it accepted.
