@@ -1,7 +1,9 @@
 mod protocol;
 mod store;
 
-pub use protocol::{ChallengeRequest, DeviceRequest, EnrollmentRequest, Signed, Signer};
+pub use protocol::{
+    ChallengeRequest, DeviceRequest, EnrollmentRequest, PasswordReveal, Signed, Signer,
+};
 pub use store::{
     Assignment, GroupChange, RevisionChange, ScopeChange, TemplateAssignment, TemplateChange,
     TicketRequest,

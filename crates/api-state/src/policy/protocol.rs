@@ -10,7 +10,7 @@ use base64::prelude::{Engine as _, BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sodiumoxide::crypto::sign;
+use sodiumoxide::crypto::{auth::hmacsha256, sign};
 use sqlx::{FromRow, SqliteConnection};
 use std::{
     collections::BTreeMap,
@@ -22,6 +22,9 @@ use std::{
 use url::Url;
 use utils::Token;
 use uuid::Uuid;
+
+mod password;
+pub use password::PasswordReveal;
 
 const PREDECESSOR_CATALOG_SHA256: &str =
     "712b950634b3f917956a40e606255de739e0d81f1de60dbe3c04d556986db2ee";
@@ -44,6 +47,7 @@ pub struct Signer {
     pub(super) fingerprint: String,
     public: sign::PublicKey,
     secret: sign::SecretKey,
+    password_key: Option<hmacsha256::Key>,
 }
 
 impl Signer {
@@ -76,6 +80,7 @@ impl Signer {
             authority,
             public,
             secret,
+            password_key: None,
         })
     }
 
@@ -168,13 +173,14 @@ pub(super) fn ticket_hash(ticket: &str) -> Vec<u8> {
 enum Operation {
     Enroll,
     Sync,
+    Password,
 }
 
 impl Operation {
     fn valid_id(self, enrollment_id: Option<&str>) -> bool {
         match self {
             Self::Enroll => enrollment_id.is_none(),
-            Self::Sync => enrollment_id
+            Self::Sync | Self::Password => enrollment_id
                 .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)),
         }
     }
@@ -216,6 +222,8 @@ struct Challenge {
     enrollment_id: Option<String>,
     nonce: String,
     expires_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password_epoch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +242,7 @@ struct Proof {
     ticket_sha256: Option<String>,
     platform: String,
     effective_sources: Option<BTreeMap<String, EffectiveSource>>,
+    device_password: Option<password::Consent>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -374,7 +383,16 @@ impl Challenge {
 
 impl Signer {
     pub fn challenge(&self, request: ChallengeRequest) -> Result<Value, PolicyError> {
-        if request.authority != self.authority
+        self.sign_challenge(request, None)
+    }
+
+    fn sign_challenge(
+        &self,
+        request: ChallengeRequest,
+        password_epoch: Option<String>,
+    ) -> Result<Value, PolicyError> {
+        if (request.operation == Operation::Password) != password_epoch.is_some()
+            || request.authority != self.authority
             || !valid_device_guid(&request.device_guid)
             || !request.operation.valid_id(request.enrollment_id.as_deref())
         {
@@ -388,6 +406,7 @@ impl Signer {
             enrollment_id: request.enrollment_id,
             nonce: Token::new_random().to_base64(),
             expires_at: now()? + CHALLENGE_TTL,
+            password_epoch,
         };
         let envelope = Signed::sign(self, CHALLENGE_PREFIX, &challenge)?;
         Ok(json!({ "nonce": challenge.nonce, "challenge": envelope }))
@@ -398,6 +417,7 @@ impl Proof {
     fn validate(&self, signer: &Signer, operation: Operation) -> Result<&str, PolicyError> {
         if self.schema_version != SCHEMA
             || self.operation != operation
+            || (operation == Operation::Password) != self.device_password.is_some()
             || self.authority != signer.authority
             || !valid_device_guid(&self.device_guid)
             || !self.operation.valid_id(self.enrollment_id.as_deref())

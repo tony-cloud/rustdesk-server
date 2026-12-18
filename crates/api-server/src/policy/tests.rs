@@ -546,3 +546,51 @@ async fn policy_templates_default_assignment_cloning_and_precedence() {
     .await;
     assert_ne!(deleted["revision"], rev);
 }
+
+#[rocket::async_test]
+async fn policy_password_reveal_rejects_regular_users_and_programmatic_keys() {
+    let temp = Sandbox::new();
+    let state = ApiState::new_with_db(temp.0.join("db.sqlite3")).await;
+    let admin = account(&state, "interactive-admin", true).await;
+    let regular = account(&state, "regular-peer", false).await;
+    let key = state
+        .create_api_key(
+            &state.find_session(&admin).await.unwrap(),
+            &serde_json::from_value(json!({"name":"test","scopes":["peers:read"]})).unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
+    let client = Client::tracked(mount(rocket::build().manage(state), None))
+        .await
+        .unwrap();
+    let path = "/device-password/reveal";
+    let body = json!({"peer_guid":Uuid::new_v4().to_string()});
+    call(
+        &client,
+        &regular,
+        Method::Post,
+        path,
+        body.clone(),
+        Status::Unauthorized,
+    )
+    .await;
+    let denied = client
+        .post(format!("{ROOT}{path}"))
+        .header(Header::new("X-API-Key", key.secret))
+        .header(ContentType::JSON)
+        .body(body.to_string())
+        .dispatch()
+        .await;
+    assert_eq!(denied.status(), Status::Forbidden);
+    assert_eq!(denied.headers().get_one("Cache-Control"), Some("no-store"));
+    call(
+        &client,
+        &admin,
+        Method::Post,
+        path,
+        body,
+        Status::ServiceUnavailable,
+    )
+    .await;
+}

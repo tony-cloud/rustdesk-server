@@ -1,4 +1,4 @@
-use crate::AuthenticatedAdmin;
+use crate::{AuthenticatedAdmin, AuthenticatedTenantAdmin};
 use rocket::{
     delete,
     fairing::{Fairing, Info, Kind},
@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use state::{
     policy::{
         self, Assignment, ChallengeRequest, DeviceRequest, EnrollmentRequest, GroupChange,
-        PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer, TemplateAssignment,
-        TemplateChange, TicketRequest,
+        PasswordReveal, PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer,
+        TemplateAssignment, TemplateChange, TicketRequest,
     },
     ApiState,
 };
@@ -59,6 +59,8 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             challenge,
             enroll,
             sync,
+            device_password,
+            reveal_device_password,
         ],
     )
 }
@@ -81,7 +83,17 @@ pub(crate) async fn configure(state: &ApiState, database: &Path) -> Option<Signe
     let path = database.with_file_name("policy_ed25519");
     match rocket::tokio::task::spawn_blocking(move || Signer::open(&authority, &path, create)).await
     {
-        Ok(Ok(signer)) => Some(signer),
+        Ok(Ok(mut signer)) => {
+            let path = database.with_file_name("policy_device_password_key");
+            if let Err(error) = state
+                .policy()
+                .configure_password_key(&mut signer, &path)
+                .await
+            {
+                log::error!("Managed device passwords unavailable: {error:?}");
+            }
+            Some(signer)
+        }
         Ok(Err(error)) => {
             log::error!("Managed settings delivery unavailable: {error}");
             None
@@ -404,9 +416,13 @@ async fn audit(_admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
 }
 
 #[post("/challenge", format = "json", data = "<request>")]
-fn challenge(delivery: &State<Delivery>, request: Json<ChallengeRequest>) -> Reply {
+async fn challenge(
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<ChallengeRequest>,
+) -> Reply {
     let signer = delivery.signer().map_err(error_response)?;
-    reply(signer.challenge(request.into_inner()))
+    reply(state.policy().challenge(signer, request.into_inner()).await)
 }
 
 #[post("/enroll", format = "json", data = "<request>")]
@@ -427,6 +443,43 @@ async fn sync(
 ) -> Reply<Signed> {
     let signer = delivery.signer().map_err(error_response)?;
     reply(state.policy().sync(signer, request.into_inner()).await)
+}
+
+#[post("/device-password", format = "json", data = "<request>")]
+async fn device_password(
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<DeviceRequest>,
+) -> Reply<Signed> {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .device_password(signer, request.into_inner())
+            .await,
+    )
+}
+
+#[post("/device-password/reveal", format = "json", data = "<request>")]
+async fn reveal_device_password(
+    admin: AuthenticatedTenantAdmin,
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<PasswordReveal>,
+) -> Reply {
+    if !admin.info.is_interactive() {
+        return Err(Custom(
+            Status::Forbidden,
+            Json(json!({"error": "Interactive session required"})),
+        ));
+    }
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .reveal_device_password(signer, &admin.info, request.into_inner())
+            .await,
+    )
 }
 
 #[cfg(test)]

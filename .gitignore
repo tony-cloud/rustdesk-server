@@ -21,6 +21,7 @@ data
 secret_key.txt
 
 policy_ed25519
+policy_device_password_key
 .policy-key-*
 signing/
 server-update.json

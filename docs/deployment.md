@@ -219,13 +219,34 @@ to a policy group, add or load its GUID under **Devices and groups**.
    A revoked device can still retrieve and acknowledge its signed revocation while the original HTTPS
    origin and signing key remain available.
 
-On Unix the API generates `policy_ed25519` next to its SQLite database, with mode `0600`. Store both files
-on the API's persistent, service-protected volume. Back up the signing key with the database through the
-host or volume backup, and restore it with its permissions. The console's backup download omits this key.
-On a non-Unix API host, provision a 32-byte random seed in that file and restrict access to the API account.
+On Unix the API generates the signing key `policy_ed25519` and a separate `policy_device_password_key`
+next to its SQLite database, each with mode `0600`. Keep both keys and the database on the API's persistent,
+service-protected volume. Back them up together through the host or volume backup and restore their original
+permissions. The console's backup download omits both keys. On a non-Unix API host, provision a different
+32-byte random seed in each file and restrict access to the API account.
 The API keeps existing enrollment authority pinned to its original signing key and origin. A change to either
 requires local administrator re-enrollment. A missing key on a server with enrollment history disables delivery
 until the original key is restored or a new key is provisioned by the server operator.
+
+The database pins the SHA-256 fingerprint of the device password key. A missing or mismatched key
+prevents password issuance, renewal and reveal until the original key is restored. Other policy delivery
+continues with the signing key.
+
+### Managed device passwords
+
+Serve the API and console over HTTPS. After enrollment, start the installed desktop host and run
+`--policy enable-device-password` as a local administrator. This gives system administrators access
+to the password. To include administrators of the device's current tenant, supply its UUID as
+`--policy enable-device-password <tenant-guid>`. Signing in or assigning a device alone grants no access.
+An interactive administrator can reveal the password in the console's device list. The API audits each
+successful reveal. API keys cannot reveal passwords.
+
+Each enable rotates the password. The enrolled desktop renews it during policy sync and can use the
+last signed password offline for seven days minus five minutes. The five-minute margin allows for
+clock differences within the client's seven-day limit. Run `--policy disable-device-password` on the host
+to remove it locally and request removal at the API. Revoking enrollment or changing the registered
+device ID, key, machine identity or tenant stops server renewal and reveal. An offline host may accept
+the prior password until it syncs or the signed lease expires.
 
 ## Login with OpenID Connect and OAuth2
 
