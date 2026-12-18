@@ -53,6 +53,12 @@ All endpoints require an authenticated administrator Bearer token and return `Ca
 
 ## Building a signed update ZIP locally
 
+Release builds and local builds by this script include the `transport-v1` feature. The listeners
+are opt-in through `HBBS_TRANSPORT_V1_CONFIG` and `HBBR_TRANSPORT_V1_CONFIG` on the respective services.
+Before upgrading from a build without the feature, unset unused variables and verify that any
+configured profile is valid and readable by its service. An invalid configured profile prevents
+that service from starting. The `--bin-dir` option packages the supplied binaries as-is.
+
 ```sh
 # Build and sign a dev ZIP for a target (from repository root):
 python3 scripts/build_update_zip.py --out ../temp/rustdesk-update --target linux-amd64

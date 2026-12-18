@@ -55,6 +55,10 @@ class BuildUpdateZipTests(unittest.TestCase):
                         run.assert_called_once()
                     else:
                         self.assertEqual(run.call_count, 2)
+                        build_command = run.call_args_list[0].args[0]
+                        self.assertIn("--features", build_command)
+                        features = build_command[build_command.index("--features") + 1].split(",")
+                        self.assertIn("transport-v1", features)
                         build_env = run.call_args_list[0].kwargs["env"]
                         self.assertEqual(build_env["SERVER_UPDATE_BUILD_VERSION"], version[1:])
 

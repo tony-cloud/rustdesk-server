@@ -414,6 +414,8 @@ def main() -> None:
                     "--release",
                     "--locked",
                     "--bins",
+                    "--features",
+                    "transport-v1",
                     "--target",
                     rust_target,
                 ],

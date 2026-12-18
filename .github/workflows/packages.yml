@@ -93,7 +93,7 @@ jobs:
       - name: Build
         env:
           SERVER_UPDATE_BUILD_VERSION: ${{ inputs.is_dev && env.VERSION || '' }}
-        run: cargo build --release --locked --bins --target ${{ matrix.target }}
+        run: cargo build --release --locked --bins --features transport-v1 --target ${{ matrix.target }}
 
       - name: The binaries are static and run
         run: |

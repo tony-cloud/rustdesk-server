@@ -89,7 +89,7 @@ jobs:
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.os_name == 'windows' && '-C target-feature=+crt-static' || '' }}
-        run: cargo build --release --locked --bins --target ${{ matrix.target }}
+        run: cargo build --release --locked --bins --features transport-v1 --target ${{ matrix.target }}
 
       - name: The binaries run and report the version
         run: |
