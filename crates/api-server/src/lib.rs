@@ -3080,7 +3080,7 @@ async fn software_download_client(key: &str) -> Result<Redirect, status::NotFoun
     Ok(Redirect::temporary(client_download_url(key).await?))
 }
 
-const CLIENT_RELEASE_VERSION: &str = "1.5.3";
+const CLIENT_RELEASE_VERSION: &str = "1.5.5";
 const CLIENT_RELEASES: &str = "https://github.com/tony-cloud/rustdesk/releases";
 const CLIENT_DOWNLOAD_PAGE: &str = "https://github.com/tony-cloud/rustdesk/releases/latest";
 
@@ -3673,6 +3673,17 @@ async fn readyz(state: &State<ApiState>) -> status::Custom<&'static str> {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+
+    #[rocket::async_test]
+    async fn software_updates_advertise_the_companion_release() {
+        let version = software_version().await;
+        assert_eq!(version.client.as_deref(), Some("1.5.5"));
+        let latest = software_version_latest(Json(serde_json::json!({}))).await;
+        assert_eq!(
+            latest.url,
+            "https://github.com/tony-cloud/rustdesk/releases/tag/v1.5.5"
+        );
+    }
 
     #[test]
     fn web_client_url_validation() {

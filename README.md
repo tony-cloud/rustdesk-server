@@ -155,7 +155,7 @@ user at the first login. See the [deployment guide](docs/deployment.md#login-wit
 ### Updates of the client
 
 The server provides the native client update response at `POST /api/software/version/latest` and the legacy redirect
-at `GET /api/software/releases/latest`. This server release advertises the companion client version 1.5.3.
+at `GET /api/software/releases/latest`. This server release advertises the companion client version 1.5.5.
 Downloads open the [client releases](https://github.com/tony-cloud/rustdesk/releases). An operator can configure
 `S3CONFIG_FILE` to serve their own signed platform downloads.
 
