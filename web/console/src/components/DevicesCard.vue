@@ -163,6 +163,16 @@
                 <div class="inline-flex items-center gap-2">
                   <ConnectButtons :device-id="peer.id" :device-name="peer.info?.hostname" :show-labels="true" />
                   <button
+                    v-if="profileStore.loaded && profileStore.isAdminOrTenantAdmin"
+                    type="button"
+                    aria-haspopup="dialog"
+                    :aria-label="t('devices.revealPasswordFor', { id: peer.id })"
+                    @click="passwordPeer = peer"
+                    class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {{ t('devices.revealPassword') }}
+                  </button>
+                  <button
                     v-if="profileStore.isAdminOrTenantAdmin"
                     type="button"
                     @click="openGrantsModal(peer)"
@@ -186,6 +196,13 @@
         </table>
       </div>
     </div>
+
+    <DevicePasswordDialog
+      v-if="passwordPeer"
+      :key="passwordPeer.guid"
+      :peer="passwordPeer"
+      @close="passwordPeer = null"
+    />
 
     <!-- Device Grants Modal (for External users & Shared ABs) -->
     <Modal
@@ -261,6 +278,7 @@ import { t } from '@/i18n'
 import { useProfileStore } from '@/stores/profileStore'
 import ClipboardButton from '@/components/ClipboardButton.vue'
 import IpAddressCell from '@/components/IpAddressCell.vue'
+import DevicePasswordDialog from '@/components/DevicePasswordDialog.vue'
 import Modal from '@/components/Modal.vue'
 import ConnectButtons from '@/components/ConnectButtons.vue'
 import { apiRequest } from '@/utilities/http'
@@ -333,6 +351,7 @@ const deleting = ref(false)
 const statusMessage = ref('')
 const statusFailed = ref(false)
 
+const passwordPeer = ref<PeerRow | null>(null)
 const grantPeer = ref<PeerRow | null>(null)
 const grants = ref<PeerGrant[]>([])
 const grantableUsers = ref<UserOption[]>([])
