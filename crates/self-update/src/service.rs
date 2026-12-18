@@ -3,7 +3,7 @@
 use crate::{
     github::{ReleaseSource, ZipUploadSource},
     install::FileInstaller,
-    manifest::Release,
+    manifest::{bundle_asset_name, current_target, Release},
     settings::{load_settings, save_settings, Settings},
     supervisor::is_supervised,
     version::{is_strictly_newer, normalize_version, ServerVersion},
@@ -23,6 +23,10 @@ pub struct Status {
     #[serde(flatten)]
     pub settings: Settings,
     pub current_version: String,
+    pub server_os: &'static str,
+    pub server_arch: &'static str,
+    pub update_target: Option<&'static str>,
+    pub update_package: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_version: Option<String>,
     pub state: String,
@@ -137,9 +141,14 @@ impl UpdateService {
     ) -> Result<Arc<Self>, &'static str> {
         let settings = load_settings(&config_path)?;
         let current_version = normalize_version(&current_version.into());
+        let update_target = current_target().ok();
         let mut status = Status {
             settings,
             current_version,
+            server_os: std::env::consts::OS,
+            server_arch: std::env::consts::ARCH,
+            update_target,
+            update_package: update_target.map(bundle_asset_name),
             available_version: None,
             state: "idle".to_string(),
             last_check: None,
@@ -569,9 +578,7 @@ mod tests {
     use super::*;
     use crate::{
         github::BoxFuture,
-        manifest::{
-            binary_filename, build_signed_test_bundle, current_target, parse_and_verify_zip,
-        },
+        manifest::{binary_filename, build_signed_test_bundle, parse_and_verify_zip},
     };
     use sodiumoxide::crypto::sign::Seed;
     use std::fs;

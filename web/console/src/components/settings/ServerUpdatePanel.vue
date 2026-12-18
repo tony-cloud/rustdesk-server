@@ -5,7 +5,7 @@ Talks to `/api/admin/server/update` (hbbs + co-located hbbr / rustdesk-utils).
 -->
 <template>
   <div class="space-y-6">
-    <p v-if="loadError" class="rounded-md bg-red-50 p-3 text-sm text-red-700" role="alert">
+    <p v-if="loadError" class="break-words rounded-md bg-red-50 p-3 text-sm text-red-700" role="alert">
       {{ loadError }}
     </p>
     <template v-else-if="status">
@@ -43,6 +43,20 @@ Talks to `/api/admin/server/update` (hbbs + co-located hbbr / rustdesk-utils).
         <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.status') }}</dt>
           <dd class="mt-0.5 font-medium text-gray-900">{{ stateLabel(status.state) }}</dd>
+        </div>
+        <div class="min-w-0">
+          <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.serverPlatform') }}</dt>
+          <dd class="mt-0.5 font-mono text-xs text-gray-900">{{ serverPlatform(status) }}</dd>
+        </div>
+        <div class="min-w-0">
+          <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.updateTarget') }}</dt>
+          <dd class="mt-0.5 text-xs text-gray-900">
+            {{ status.update_target === null ? t('settings.serverUpdate.unsupported') : status.update_target || t('common.unknown') }}
+          </dd>
+        </div>
+        <div class="min-w-0">
+          <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.updatePackage') }}</dt>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-900">{{ status.update_package || '—' }}</dd>
         </div>
         <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.managedBinaries') }}</dt>
@@ -217,6 +231,10 @@ interface UpdateStatus {
   auto_update: boolean
   check_interval_seconds: number
   current_version: string
+  server_os?: string
+  server_arch?: string
+  update_target?: string | null
+  update_package?: string | null
   available_version?: string
   state: string
   last_check?: string
@@ -256,6 +274,10 @@ const isBusy = computed(() => {
   if (reconnecting.value) return true
   return status.value ? BUSY_STATES.has(status.value.state) : false
 })
+
+function serverPlatform(data: UpdateStatus): string {
+  return [data.server_os, data.server_arch].filter(Boolean).join(' / ') || t('common.unknown')
+}
 
 function stateLabel(state: string): string {
   const key = `settings.serverUpdate.states.${state}`
@@ -318,7 +340,13 @@ async function loadStatus(): Promise<void> {
   try {
     const resp = await apiRequest<UpdateStatus>('get', API, { accept: [401, 403, 503] })
     if (resp.status === 503) {
-      loadError.value = t('settings.serverUpdate.unavailable')
+      loadError.value = resp.data?.update_target === null
+        ? t('settings.serverUpdate.unsupported')
+        : t('settings.serverUpdate.unavailable')
+      if (resp.data?.server_arch) {
+        const platform = [serverPlatform(resp.data), resp.data.update_target, resp.data.update_package]
+        loadError.value += ` (${platform.filter(Boolean).join(' · ')})`
+      }
       return
     }
     if (resp.status !== 200) {

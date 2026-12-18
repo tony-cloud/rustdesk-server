@@ -14,7 +14,7 @@ use rocket::{
     Build, Response, Rocket, State,
 };
 use self_update::{
-    manifest::MAX_ZIP_BYTES,
+    manifest::{bundle_asset_name, current_target, MAX_ZIP_BYTES},
     service::{Status as UpdateStatus, UpdateService},
 };
 use serde::Deserialize;
@@ -117,7 +117,15 @@ async fn get_status(
     _admin: AuthenticatedAdmin,
     updater: &State<UpdaterState>,
 ) -> Result<Json<UpdateStatus>, Custom<Json<Value>>> {
-    let service = updater.require()?;
+    // Unsupported platforms fail during updater initialization.
+    let service = updater.require().map_err(|Custom(status, Json(mut body))| {
+        body["server_os"] = json!(std::env::consts::OS);
+        body["server_arch"] = json!(std::env::consts::ARCH);
+        let target = current_target().ok();
+        body["update_target"] = json!(target);
+        body["update_package"] = json!(target.map(bundle_asset_name));
+        Custom(status, Json(body))
+    })?;
     Ok(Json(service.status()))
 }
 
@@ -393,6 +401,39 @@ mod tests {
             .1
     }
 
+    fn assert_server_platform(status: &Value) {
+        assert_eq!(status["server_os"], std::env::consts::OS);
+        assert_eq!(status["server_arch"], std::env::consts::ARCH);
+        let target = current_target().ok();
+        assert_eq!(status["update_target"], json!(target));
+        assert_eq!(
+            status["update_package"],
+            json!(target.map(|t| format!("rustdesk-server-update-{t}.zip")))
+        );
+    }
+
+    #[rocket::async_test]
+    async fn unavailable_updater_still_reports_server_platform() {
+        let dir = TestDir::new();
+        let state = ApiState::new_with_db(&dir.0.join("db.sqlite3")).await;
+        let token = create_account(&state, "alice", true).await;
+        let client = Client::untracked(mount(rocket::build().manage(state), None))
+            .await
+            .unwrap();
+        let response = client
+            .get("/api/admin/server/update")
+            .header(Header::new(
+                "Authorization",
+                format!("Bearer {}", token.to_base64()),
+            ))
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::ServiceUnavailable);
+        let body = response.into_json::<Value>().await.unwrap();
+        assert_eq!(body["code"], "update_unavailable");
+        assert_server_platform(&body);
+    }
+
     #[rocket::async_test]
     async fn admin_update_routes_enforce_auth_settings_upload_and_rollback() {
         let dir = TestDir::new();
@@ -486,6 +527,7 @@ mod tests {
         assert_eq!(resp.headers().get_one("Cache-Control"), Some("no-store"));
         let status: Value = serde_json::from_str(&resp.into_string().await.unwrap()).unwrap();
         assert_eq!(status["current_version"], "v1.1.16-tony.2");
+        assert_server_platform(&status);
         assert_eq!(status["rollback_version"], "v1.1.16-tony.1");
         assert_eq!(status["channel"], "stable");
 
