@@ -472,8 +472,9 @@ async fn make_pair_(stream: impl StreamTrait, addr: SocketAddr, key: &str, limit
                     return;
                 }
                 if !rf.uuid.is_empty() {
-                    let mut peer = PEERS.lock().await.remove(&rf.uuid);
-                    if let Some(peer) = peer.as_mut() {
+                    let mut peers = PEERS.lock().await;
+                    if let Some(mut peer) = peers.remove(&rf.uuid) {
+                        drop(peers);
                         log::info!("Relayrequest {} from {} got paired", rf.uuid, addr);
                         let id = format!("{}:{}", addr.ip(), addr.port());
                         USAGE.write().await.insert(id.clone(), Default::default());
@@ -482,7 +483,8 @@ async fn make_pair_(stream: impl StreamTrait, addr: SocketAddr, key: &str, limit
                             stream.set_raw();
                             log::info!("Both are raw");
                         }
-                        if let Err(err) = relay(addr, &mut stream, peer, limiter, id.clone()).await
+                        if let Err(err) =
+                            relay(addr, &mut stream, &mut peer, limiter, id.clone()).await
                         {
                             log::info!("Relay of {} closed: {}", addr, err);
                         } else {
@@ -490,8 +492,9 @@ async fn make_pair_(stream: impl StreamTrait, addr: SocketAddr, key: &str, limit
                         }
                         USAGE.write().await.remove(&id);
                     } else {
+                        peers.insert(rf.uuid.clone(), Box::new(stream));
+                        drop(peers);
                         log::info!("New relay request {} from {}", rf.uuid, addr);
-                        PEERS.lock().await.insert(rf.uuid.clone(), Box::new(stream));
                         sleep(30.).await;
                         PEERS.lock().await.remove(&rf.uuid);
                     }
@@ -684,4 +687,51 @@ impl StreamTrait for tokio_tungstenite::WebSocketStream<TcpStream> {
     }
 
     fn set_raw(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn simultaneous_relay_requests_forward_data() -> ResultType<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let mut request = RendezvousMessage::new();
+        request.set_request_relay(RequestRelay {
+            uuid: addr.to_string(),
+            ..Default::default()
+        });
+        let limiter = Limiter::new(1_000_000.);
+        let connect = || async {
+            let mut client = FramedStream::from(TcpStream::connect(addr).await?, addr);
+            let (server, remote) = listener.accept().await?;
+            client.send(&request).await?;
+            client.set_raw();
+            server.readable().await?;
+            let pair = make_pair_(
+                FramedStream::from(server, remote),
+                remote,
+                "",
+                limiter.clone(),
+            );
+            Ok::<_, hbb_common::anyhow::Error>((client, pair))
+        };
+        let (mut a, first) = connect().await?;
+        let (mut b, second) = connect().await?;
+
+        // Queue both requests on the FIFO mutex before either can register.
+        let peers = PEERS.lock().await;
+        tokio::select! {
+            biased;
+            _ = first => panic!("first request closed"),
+            _ = second => panic!("second request closed"),
+            result = async {
+                drop(peers);
+                a.send_raw(vec![42]).await?;
+                assert_eq!(&b.next_timeout(2000).await.unwrap()?[..], &[42]);
+                Ok(())
+            } => result,
+        }
+    }
 }
