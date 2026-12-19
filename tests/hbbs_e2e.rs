@@ -397,6 +397,32 @@ async fn key_exchange_works_with_the_official_client_logic() {
 }
 
 #[test]
+fn udp_nat_probe_returns_only_the_source_port() {
+    let _lock = ONE_SERVER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _server = Server::start(&[], &[]);
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    socket.connect(("127.0.0.1", RENDEZVOUS_PORT)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut request = RendezvousMessage::new();
+    request.set_test_nat_request(TestNatRequest::default());
+    socket.send(&request.write_to_bytes().unwrap()).unwrap();
+
+    let mut buf = [0; 1024];
+    let len = socket.recv(&mut buf).unwrap();
+    let mut expected = RendezvousMessage::new();
+    expected.set_test_nat_response(TestNatResponse {
+        port: socket.local_addr().unwrap().port() as _,
+        ..Default::default()
+    });
+    let response = RendezvousMessage::parse_from_bytes(&buf[..len]).unwrap();
+    assert_eq!(response, expected);
+}
+
+#[test]
 fn a_malformed_bearer_token_does_not_stop_the_server() {
     let _lock = ONE_SERVER_AT_A_TIME
         .lock()
