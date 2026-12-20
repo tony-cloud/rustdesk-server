@@ -20,7 +20,7 @@ use serde::Serialize;
 use sqlx::{
     pool::PoolConnection,
     sqlite::{Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePool},
-    QueryBuilder,
+    Connection, QueryBuilder,
 };
 use std::env;
 use std::path::Path;
@@ -200,6 +200,9 @@ impl Database {
         .execute(&mut *conn)
         .await
         .unwrap();
+        if let Err(err) = Self::init_policy_bootstrap(&mut conn).await {
+            panic!("cannot initialize policy bootstrap schema: {err}");
+        }
         // 24-hour IP geolocation cache (populated via IPLocate.io API).
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS ip_geo_cache (
@@ -278,6 +281,14 @@ impl Database {
         Self::provision_admin(pool, bootstrap_password().as_deref())
             .await
             .expect("cannot provision the administrator");
+    }
+
+    // v1.1.16-tony.2 rejects unknown SQLx migration versions on rollback.
+    async fn init_policy_bootstrap(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+        let schema = include_str!("../../api-server/db_v2/create/policy_bootstrap.sql");
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(schema).execute(&mut *tx).await?;
+        tx.commit().await
     }
 
     async fn provision_admin(pool: &SqlitePool, password: Option<&str>) -> Result<(), sqlx::Error> {
@@ -3236,6 +3247,20 @@ mod database_tests {
         .await
         .unwrap();
         assert!(peer_index);
+        sqlx::query("SELECT request_id FROM policy_bootstrap")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+
+        // Run the same strict migration check as v1.1.16-tony.2.
+        let previous = sqlx::migrate::Migrator::with_migrations(
+            sqlx::migrate!("../api-server/db_v2/migrations/")
+                .iter()
+                .filter(|m| m.version <= 20261211090000)
+                .cloned()
+                .collect(),
+        );
+        previous.run(&db.pool).await.unwrap();
         db.pool.close().await;
 
         let db = Database::open(&path).await;

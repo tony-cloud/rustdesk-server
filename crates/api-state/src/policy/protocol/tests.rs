@@ -1691,6 +1691,26 @@ async fn policy_bootstrap_requires_approval_and_recovers_only_until_first_sync()
         store.status(GUID).await.unwrap()["bootstrap_requests"],
         json!([])
     );
+
+    // v1.1.16-tony.2 can renew a manual ticket without checking bootstrap approvals.
+    sqlx::query("UPDATE policy_ticket SET expires_at = unixepoch()")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    approve("6", "linux", &request_id().await).await.unwrap();
+    sqlx::query(
+        "INSERT INTO policy_ticket (token_hash, device_guid, public_key, authority, signer_sha256, expires_at)
+         VALUES (randomblob(32), ?, randomblob(32), ?, ?, unixepoch() + 600)
+         ON CONFLICT (device_guid) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at",
+    )
+    .bind(GUID)
+    .bind(ORIGIN)
+    .bind(&signer.fingerprint)
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
 }
 
 #[tokio::test]
@@ -1713,6 +1733,20 @@ async fn policy_bootstrap_bounds_requests_and_invalidates_stale_peer_bindings() 
         .execute(&state.db.pool)
         .await
         .unwrap();
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"],
+        json!([])
+    );
+    assert_eq!(poll().await.unwrap(), json!({"state":"pending"}));
+    sqlx::raw_sql(
+        "PRAGMA foreign_keys=OFF;
+         CREATE TEMP TABLE saved_peer AS SELECT * FROM peer;
+         DELETE FROM peer;
+         INSERT INTO peer SELECT * FROM saved_peer;",
+    )
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
     assert_eq!(
         store.status(GUID).await.unwrap()["bootstrap_requests"],
         json!([])
