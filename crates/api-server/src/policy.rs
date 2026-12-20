@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use state::{
     policy::{
         self, Assignment, BootstrapApproval, ChallengeRequest, DeviceRequest, EnrollmentRequest,
-        GroupChange, PasswordReveal, PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer,
-        TemplateAssignment, TemplateChange, TicketRequest,
+        GroupChange, PasswordReveal, PolicyError, RevisionChange, Scope, ScopeChange, Signed,
+        Signer, TemplateAssignment, TemplateChange, TicketRequest,
     },
     ApiState,
 };
