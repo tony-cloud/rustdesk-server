@@ -275,6 +275,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ArrowPathIcon, GlobeAltIcon, MagnifyingGlassIcon } from '@heroicons/vue/24/outline'
 import { t } from '@/i18n'
+import { formatLastSeen } from '@/utilities/dateTime'
 import { useProfileStore } from '@/stores/profileStore'
 import ClipboardButton from '@/components/ClipboardButton.vue'
 import IpAddressCell from '@/components/IpAddressCell.vue'
@@ -380,13 +381,6 @@ const visiblePeers = computed(() => {
 
 function peerGeoLabel(raw?: string | null): string {
   return formatIpGeoLabel(getIpGeo(raw), t('ipgeo.lan'))
-}
-
-function formatLastSeen(raw: string): string {
-  if (!raw || raw.startsWith('2011-11-16') || raw.startsWith('1901-')) {
-    return t('devices.neverSeen')
-  }
-  return raw
 }
 
 function policyDeviceFor(peer: PeerRow): PolicyDevice | undefined {

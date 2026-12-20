@@ -31,6 +31,21 @@ export const ROLE_SYSTEM_ADMIN = 1
 export const ROLE_TENANT_ADMIN = 2
 export const ROLE_EXTERNAL = 3
 
+function validTimeZone(zone: string): boolean {
+  if (!zone || /^[+-]/.test(zone)) return false
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: zone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function timeZoneKey(): string | undefined {
+  const name = useUserStore().user?.name
+  return name ? 'sctgdesk.timeZone.' + name : undefined
+}
+
 export const useProfileStore = defineStore('profile', {
   state: () => ({
     avatar: null as string | null,
@@ -41,6 +56,8 @@ export const useProfileStore = defineStore('profile', {
     groupName: 'Default' as string,
     capabilities: [] as string[],
     loaded: false,
+    dateLocale: undefined as string | undefined,
+    timeZone: '',
   }),
   getters: {
     avatarUrl(state): string {
@@ -110,6 +127,7 @@ export const useProfileStore = defineStore('profile', {
           }
           userStore.persistSession()
         }
+        this.dateLocale = isLocale(profile.language) ? profile.language : undefined
         if (isLocale(profile.language)) {
           setLocale(profile.language)
         }
@@ -121,6 +139,13 @@ export const useProfileStore = defineStore('profile', {
         }
         this.avatar = null
         this.loaded = true
+      }
+      try {
+        const key = timeZoneKey()
+        const zone = key && localStorage.getItem(key)
+        this.timeZone = zone && validTimeZone(zone) ? zone : ''
+      } catch {
+        this.timeZone = ''
       }
       try {
         const reply = (await apiRequest<{ url: string | null }>('get', '/api/webclient')).data
@@ -136,9 +161,25 @@ export const useProfileStore = defineStore('profile', {
     },
     async saveLanguage(language: string): Promise<void> {
       setLocale(language)
+      if (isLocale(language)) this.dateLocale = language
       await apiRequest('put', '/api/user/profile', { data: { language } })
     },
+    saveTimeZone(zone: string): boolean {
+      if (zone && !validTimeZone(zone)) return false
+      this.timeZone = zone
+      const key = timeZoneKey()
+      if (!key) return true
+      try {
+        if (zone) localStorage.setItem(key, zone)
+        else localStorage.removeItem(key)
+      } catch {
+        // The selection still applies to this session if storage is blocked.
+      }
+      return true
+    },
     reset(): void {
+      this.dateLocale = undefined
+      this.timeZone = ''
       this.avatar = null
       this.webClientUrl = null
       this.role = ROLE_MEMBER

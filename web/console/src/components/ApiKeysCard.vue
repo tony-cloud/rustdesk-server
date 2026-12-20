@@ -201,6 +201,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { PlusIcon } from '@heroicons/vue/24/outline'
 import { t } from '@/i18n'
+import { formatTimestamp } from '@/utilities/dateTime'
 import { apiRequest } from '@/utilities/http'
 import { useProfileStore } from '@/stores/profileStore'
 import Modal from '@/components/Modal.vue'
@@ -239,7 +240,7 @@ function endpointBase(): string {
 
 function formatEpoch(sec: number): string {
   if (!sec) return '—'
-  return new Date(sec * 1000).toLocaleDateString()
+  return formatTimestamp(sec, 'date')
 }
 
 function statusLabel(item: ApiKeyItem): string {

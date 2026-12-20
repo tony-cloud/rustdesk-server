@@ -15,12 +15,12 @@ Administrators can also purge it (a selection, or everything). A click on a devi
             class="mt-1 block w-64 rounded-lg border-slate-200 bg-slate-50/70 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:ring-indigo-500" />
         </div>
         <div>
-          <label for="conn-from" class="block text-xs font-medium text-slate-600">{{ t('connections.from') }}</label>
+          <label for="conn-from" class="block text-xs font-medium text-slate-600">{{ t('connections.from') }} (UTC)</label>
           <input id="conn-from" v-model="from" type="date"
             class="mt-1 block rounded-lg border-slate-200 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
         <div>
-          <label for="conn-to" class="block text-xs font-medium text-slate-600">{{ t('connections.to') }}</label>
+          <label for="conn-to" class="block text-xs font-medium text-slate-600">{{ t('connections.to') }} (UTC)</label>
           <input id="conn-to" v-model="to" type="date"
             class="mt-1 block rounded-lg border-slate-200 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-indigo-500" />
         </div>
@@ -76,7 +76,7 @@ Administrators can also purge it (a selection, or everything). A click on a devi
                 <input type="checkbox" :checked="selected.has(r.guid)" @change="toggle(r.guid)"
                   :aria-label="t('connections.select', { id: r.device_id })" class="rounded border-slate-300 text-indigo-600" />
               </td>
-              <td class="px-4 py-3 text-xs tabular-nums text-slate-600">{{ r.started_at }} UTC</td>
+              <td class="px-4 py-3 text-xs tabular-nums text-slate-600">{{ formatTimestamp(r.started_at) }}</td>
               <td class="px-4 py-3 text-xs tabular-nums text-slate-700">{{ duration(r) }}</td>
               <td class="px-4 py-3">
                 <div class="inline-flex items-center gap-2">
@@ -146,6 +146,7 @@ import { useUserStore } from '@/stores/sctgDeskStore';
 import Modal from '@/components/Modal.vue';
 import IpAddressCell from '@/components/IpAddressCell.vue';
 import { t } from '@/i18n';
+import { formatTimestamp, timestampMs } from '@/utilities/dateTime';
 import {
   lookupIpGeo,
   normalizeIp,
@@ -322,16 +323,13 @@ function typeBadgeClass(type: number): string {
   }
 }
 
-/** The server gives UTC times as `YYYY-MM-DD HH:MM:SS`. */
-function parse(time: string): number {
-  return Date.parse(time.replace(' ', 'T') + 'Z');
-}
-
 function duration(record: Connection): string {
   if (!record.ended_at) {
     return t('connections.inProgress');
   }
-  const seconds = Math.max(0, Math.round((parse(record.ended_at) - parse(record.started_at)) / 1000));
+  const elapsed = timestampMs(record.ended_at) - timestampMs(record.started_at);
+  if (!Number.isFinite(elapsed)) return '—';
+  const seconds = Math.max(0, Math.round(elapsed / 1000));
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;

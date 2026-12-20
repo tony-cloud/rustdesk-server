@@ -1,4 +1,5 @@
 import { t, tMap } from '@/i18n'
+import { formatTimestamp } from '@/utilities/dateTime'
 import { apiRequest } from '@/utilities/http'
 
 export type PolicyValue = boolean | string | number
@@ -223,5 +224,5 @@ export function allowsValue(entry: CatalogEntry, value: unknown): value is Polic
 }
 
 export function time(value: number | null | undefined): string {
-  return value ? new Date(value * 1000).toLocaleString() : '—'
+  return value ? formatTimestamp(value) : '—'
 }

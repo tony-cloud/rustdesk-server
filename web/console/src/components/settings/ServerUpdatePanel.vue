@@ -64,7 +64,7 @@ Talks to `/api/admin/server/update` (hbbs + co-located hbbr / rustdesk-utils).
         </div>
         <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.lastNextCheck') }}</dt>
-          <dd class="mt-0.5 text-gray-700">{{ formatDate(status.last_check) }} / {{ formatDate(status.next_check) }}</dd>
+          <dd class="mt-0.5 text-gray-700">{{ formatTimestamp(status.last_check) }} / {{ formatTimestamp(status.next_check) }}</dd>
         </div>
         <div class="min-w-0">
           <dt class="text-xs font-medium text-gray-500">{{ t('settings.serverUpdate.rollbackVersion') }}</dt>
@@ -221,6 +221,7 @@ Talks to `/api/admin/server/update` (hbbs + co-located hbbr / rustdesk-utils).
 import axios from 'axios'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { t } from '@/i18n'
+import { formatTimestamp } from '@/utilities/dateTime'
 import { useUserStore } from '@/stores/sctgDeskStore'
 import { basePath } from '@/utilities/api'
 import { apiRequest } from '@/utilities/http'
@@ -283,12 +284,6 @@ function stateLabel(state: string): string {
   const key = `settings.serverUpdate.states.${state}`
   const translated = t(key)
   return translated === key ? state : translated
-}
-
-function formatDate(iso?: string): string {
-  if (!iso) return '—'
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString()
 }
 
 function syncForm(data: UpdateStatus): void {

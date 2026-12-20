@@ -2,8 +2,7 @@
 =========================================================
 * © 2024-2026 Ronan LE MEILLAT for SCTG Development
 =========================================================
-Settings of the signed-in user: avatar, password and language. They are stored on the server with the account,
-so they follow the user from one browser to another.
+The time zone stays in this browser. The server stores the avatar, password and language with the account.
 -->
 <template>
   <div class="space-y-6 max-w-4xl">
@@ -138,6 +137,20 @@ so they follow the user from one browser to another.
       </select>
       <p v-if="languageMessage" role="status" class="mt-2 text-sm" :class="languageFailed ? 'text-red-700' : 'text-green-700'">{{ languageMessage }}</p>
     </section>
+
+    <section class="rounded-xl border border-slate-200/80 bg-white p-6 shadow-2xs">
+      <label for="user-time-zone" class="block text-base font-semibold text-slate-900">{{ t('userSettings.timeZoneTitle') }}</label>
+      <p id="time-zone-help" class="mt-2 text-sm text-gray-600">{{ t('userSettings.timeZoneHelp') }}</p>
+      <input id="user-time-zone" list="time-zones" v-model.trim="timeZone" autocomplete="off" spellcheck="false"
+        :placeholder="t('userSettings.browserTimeZone', { zone: browserTimeZone })"
+        aria-describedby="time-zone-help" :aria-invalid="invalidZone"
+        @change="invalidZone = !profile.saveTimeZone(timeZone)"
+        class="mt-3 block w-full max-w-sm rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 sm:text-sm" />
+      <datalist id="time-zones">
+        <option v-for="zone in timeZones" :key="zone" :value="zone" />
+      </datalist>
+      <p v-if="invalidZone" role="alert" class="mt-2 text-sm text-red-700">{{ t('userSettings.invalidTimeZone') }}</p>
+    </section>
   </div>
 </template>
 
@@ -185,6 +198,10 @@ const passwordMessage = ref('')
 
 const languageMessage = ref('')
 const languageFailed = ref(false)
+const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const timeZones = ['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]
+const timeZone = ref(profile.timeZone)
+const invalidZone = ref(false)
 
 /**
  * Turns a picture file into a small square data URL: centered crop, then scaled to AVATAR_SIZE.

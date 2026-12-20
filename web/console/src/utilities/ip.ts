@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { useProfileStore } from '@/stores/profileStore'
 import { apiRequest } from '@/utilities/http'
 
 export interface IpGeoRecord {
@@ -169,11 +170,10 @@ export function formatIpFullLocation(geo: IpGeoRecord | undefined, lanLabel: str
 export function formatLocalTimeInZone(timeZone?: string): string {
   if (!timeZone) return ''
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(useProfileStore().dateLocale, {
       timeZone,
       hour: '2-digit',
       minute: '2-digit',
-      hour12: false,
     }).format(new Date())
   } catch {
     return ''

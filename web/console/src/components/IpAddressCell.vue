@@ -230,6 +230,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { t } from '@/i18n'
+import { formatTimestamp } from '@/utilities/dateTime'
 import {
   classifyIpRisk,
   countryFlag,
@@ -396,18 +397,7 @@ const hasAbuseContact = computed(() =>
 
 const fetchedTimeLabel = computed(() => {
   const ts = geo.value?.fetched_at
-  if (!ts) return ''
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(ts * 1000))
-  } catch {
-    return ''
-  }
+  return ts ? formatTimestamp(ts, 'compact') : ''
 })
 
 function updatePosition() {

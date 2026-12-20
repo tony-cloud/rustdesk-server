@@ -247,6 +247,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import { Chart, registerables } from 'chart.js'
 import { t } from '@/i18n'
+import { formatLastSeen, timestampMs } from '@/utilities/dateTime'
 import { apiRequest } from '@/utilities/http'
 import { useProfileStore } from '@/stores/profileStore'
 import ConnectButtons from '@/components/ConnectButtons.vue'
@@ -316,13 +317,6 @@ function versionBarWidth(count: number): string {
   const total = summary.value?.devices.total ?? 0
   if (!total) return '0%'
   return `${Math.max(6, Math.round((count / total) * 100))}%`
-}
-
-function formatLastSeen(raw: string): string {
-  if (!raw || raw.startsWith('2011-11-16') || raw.startsWith('1901-')) {
-    return t('devices.neverSeen')
-  }
-  return raw
 }
 
 function renderCharts(): void {
@@ -401,8 +395,7 @@ async function loadDashboard(): Promise<void> {
     ])
     summary.value = sumRes.data
     const list = Array.isArray(peersRes.data?.data) ? peersRes.data.data : []
-    const time = (p: PeerRow) =>
-      Date.parse(p.last_online.replace(' ', 'T') + (/[zZ+]/.test(p.last_online) ? '' : 'Z')) || 0
+    const time = (p: PeerRow) => timestampMs(p.last_online) || 0
     recentPeers.value = [...list]
       .sort((a, b) => Number(!!b.online) - Number(!!a.online) || time(b) - time(a))
       .slice(0, 8)
