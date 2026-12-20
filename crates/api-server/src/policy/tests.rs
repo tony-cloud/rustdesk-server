@@ -99,6 +99,16 @@ async fn policy_console_authorization_and_precedence() {
         Status::Unauthorized,
     )
     .await;
+    call(
+        &client,
+        &regular,
+        Method::Post,
+        "/devices/YQ%3D%3D/bootstrap",
+        json!({"base_revision":"0", "request_id":Uuid::new_v4().to_string(),
+               "platform":"linux", "fingerprint":"00".repeat(32)}),
+        Status::Unauthorized,
+    )
+    .await;
     let route = "/scopes/global/all";
     call(
         &client,

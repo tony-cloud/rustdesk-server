@@ -196,14 +196,42 @@ comma-separated list of additional trusted origins when needed. The built-in con
 ## Managed settings
 
 Set `POLICY_AUTHORITY=https://api.example.com` on `hbbs` and forward `/api/policy/v1/` through the HTTPS
-reverse proxy. Use the same origin in the installed device's enrollment prompt. The value accepts an
-origin with an optional port. Serve the console over HTTPS when issuing tickets, and keep the internal
+reverse proxy. Use an HTTPS origin with an optional port. Serve the console over HTTPS and keep the internal
 API port reachable only by the reverse proxy and internal services.
 
 In **Managed settings**, choose Global, Device policy group or Device. Select **Inherit** to remove a
 setting at the selected scope. **Publish settings** saves the policy revision and makes it available
 to enrolled devices. The preview shows the source for each default and enforced value. To assign a device
 to a policy group, add or load its GUID under **Devices and groups**.
+
+### Approve automatic enrollment
+
+The installed Windows, macOS or Linux service in a managed build requests enrollment from its built-in
+HTTPS authority (`TCDESK_POLICY_AUTHORITY`). This must match `POLICY_AUTHORITY`. Let the service start
+before running `--policy identity`. A pre-existing local identity can require manual enrollment.
+
+1. Sign in to the console as a system administrator. Check that the desktop is registered and enabled
+   on this server. In **Managed settings > Devices and groups**, select it under **Known device**.
+   Use **Load status** to refresh the requests.
+2. On the desktop, open **Settings > General > Managed settings**. Read the device policy key's SHA-256
+   fingerprint there or obtain it from the local administrator over a trusted channel. A hostname or
+   device ID alone cannot establish which key belongs to that machine.
+3. Under **Automatic enrollment**, choose **Approve enrollment** only for the matching platform and
+   fingerprint. Check all 64 characters in the confirmation prompt. If none match, leave the requests
+   unapproved.
+4. The service enrolls on its next successful poll without a command, URL or ticket on the desktop.
+   Use **Load status** to check the received revision and last sync. Approval grants no tenant access
+   and leaves managed device passwords disabled.
+
+The server accepts up to four requests per device GUID. A pending request expires 24 hours after
+the last proof from that key. An approval is valid for 24 hours. Use **Cancel approval** before
+enrollment or **Revoke enrollment** afterwards. If the enrollment reply is lost, the same key can recover
+it until the first successful sync or revocation.
+
+### Enroll manually with a ticket
+
+Use this procedure for a build without a built-in authority or an existing manual identity. Cancel any
+outstanding approval first. Issuing a ticket removes all unapproved requests for this device.
 
 1. On the installed device, the local administrator runs the elevated `--policy identity` command and
    checks the GUID, policy public key and fingerprint. Obtain these values directly from that administrator.
@@ -212,12 +240,15 @@ to a policy group, add or load its GUID under **Devices and groups**.
    after ten minutes.
 3. The local administrator runs the elevated `--policy enroll https://api.example.com` command and
    supplies the ticket at the prompt. Reload the device status in the console to see its received revision.
-   The device policy preview shows sources reported for that revision, including settings the device build
-   cannot apply. The delivery status shows partial support when the device acknowledges such a revision.
-   The desktop sends one source label per observed setting. An acknowledgement without source
-   observations clears the displayed report.
-   A revoked device can still retrieve and acknowledge its signed revocation while the original HTTPS
-   origin and signing key remain available.
+
+### Check delivery and protect signing keys
+
+The device policy preview shows sources reported for that revision, including settings the device build
+cannot apply. The delivery status shows partial support when the device acknowledges such a revision.
+The desktop sends one source label per observed setting. An acknowledgement without source
+observations clears the displayed report.
+A revoked device can still retrieve and acknowledge its signed revocation while the original HTTPS
+origin and signing key remain available.
 
 On Unix the API generates the signing key `policy_ed25519` and a separate `policy_device_password_key`
 next to its SQLite database, each with mode `0600`. Keep both keys and the database on the API's persistent,

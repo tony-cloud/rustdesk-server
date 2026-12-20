@@ -23,7 +23,9 @@ use url::Url;
 use utils::Token;
 use uuid::Uuid;
 
+mod bootstrap;
 mod password;
+pub use bootstrap::BootstrapApproval;
 pub use password::PasswordReveal;
 
 const PREDECESSOR_CATALOG_SHA256: &str =
@@ -171,6 +173,7 @@ pub(super) fn ticket_hash(ticket: &str) -> Vec<u8> {
 #[derive(Copy, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Operation {
+    Bootstrap,
     Enroll,
     Sync,
     Password,
@@ -179,7 +182,7 @@ enum Operation {
 impl Operation {
     fn valid_id(self, enrollment_id: Option<&str>) -> bool {
         match self {
-            Self::Enroll => enrollment_id.is_none(),
+            Self::Bootstrap | Self::Enroll => enrollment_id.is_none(),
             Self::Sync | Self::Password => enrollment_id
                 .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)),
         }

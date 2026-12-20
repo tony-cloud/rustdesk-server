@@ -57,12 +57,20 @@ export type Device = {
   hostname?: string | null
   enrolled?: boolean
 }
+export type BootstrapRequest = {
+  request_id: string
+  fingerprint: string
+  platform: 'windows' | 'macos' | 'linux'
+  approved: boolean
+  expires_at: number
+}
 export type DeviceStatus = {
   revision: string
   group_id: string | null
   template_id: string | null
   effective_template_id: string | null
   ticket_pending: boolean
+  bootstrap_requests?: BootstrapRequest[]
   enrollment: {
     fingerprint: string
     authority: string

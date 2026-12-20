@@ -463,7 +463,7 @@ fn device_proof(
 ) -> Value {
     let revision = applied.as_ref().map(|(revision, _)| *revision);
     let mut proof = json!({
-        "schema_version": SCHEMA, "operation": if id.is_some() { "sync" } else { "enroll" },
+        "schema_version": SCHEMA, "operation": if id.is_some() { "sync" } else if ticket.is_some() { "enroll" } else { "bootstrap" },
         "authority": ORIGIN, "device_guid": GUID, "enrollment_id": id, "nonce": challenge["nonce"],
         "public_key": BASE64_STANDARD.encode(public.as_ref()), "platform": "linux",
         "catalog_sha256": &catalog().unwrap().sha256, "applied_revision": revision, "status": status,
@@ -1503,4 +1503,239 @@ async fn policy_password_key_is_pinned_independently_of_policy_signing() {
         .is_err());
     assert!(signer.password_key.is_none());
     assert!(challenge(&signer, "enroll", None)["nonce"].is_string());
+}
+
+fn bootstrap_proof(signer: &Signer, key: &(sign::PublicKey, sign::SecretKey)) -> DeviceRequest {
+    serde_json::from_value(device_proof(
+        &key.0,
+        &key.1,
+        &challenge(signer, "bootstrap", None),
+        None,
+        None,
+        None,
+        "enrolling",
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn policy_bootstrap_requires_approval_and_recovers_only_until_first_sync() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let key = sign::gen_keypair();
+    let other = sign::gen_keypair();
+    let fingerprint = sha256_hex(key.0.as_ref());
+    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    state
+        .add_user(AddUserRequest {
+            name: "approver".into(),
+            password: "test-password".into(),
+            confirm_password: "test-password".into(),
+            email: "admin@example.invalid".into(),
+            is_admin: true,
+            group_name: "Default".into(),
+            role: None,
+            team_guid: None,
+        })
+        .await
+        .unwrap();
+    let (_, token) = state
+        .user_login(
+            &"approver".into(),
+            UserPasswordInfo::from_password("test-password"),
+            true,
+        )
+        .await
+        .unwrap();
+    let admin = state.find_session(&token).await.unwrap();
+    let approve = |base: &str, platform: &str, id: &Value| {
+        let request = serde_json::from_value(json!({
+            "base_revision":base, "fingerprint":fingerprint, "platform":platform, "request_id":id
+        }))
+        .unwrap();
+        store.approve_bootstrap(&admin, &signer, GUID, request)
+    };
+    let revoke = |base: &str| {
+        store.revoke(
+            &admin,
+            GUID,
+            serde_json::from_value(json!({"base_revision":base})).unwrap(),
+        )
+    };
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    sqlx::query("INSERT INTO peer(guid, id, uuid, pk) VALUES (randomblob(16), 'registered', ?, randomblob(32))")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let pending = json!({"state":"pending"});
+    let initial = bootstrap_proof(&signer, &key);
+    let replay = serde_json::to_value(&initial).unwrap();
+    assert_eq!(store.bootstrap(&signer, initial).await.unwrap(), pending);
+    assert!(matches!(
+        store
+            .bootstrap(&signer, serde_json::from_value(replay).unwrap())
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    let request_id = || async {
+        store.status(GUID).await.unwrap()["bootstrap_requests"][0]["request_id"].clone()
+    };
+    let first_id = request_id().await;
+    assert_eq!(poll().await.unwrap(), pending);
+    let requests = &store.status(GUID).await.unwrap()["bootstrap_requests"];
+    assert_eq!(requests[0]["request_id"], first_id);
+    assert_eq!(requests.as_array().unwrap().len(), 1);
+    assert_eq!(requests[0]["fingerprint"], fingerprint);
+    assert_eq!(requests[0]["approved"], false);
+    assert!(matches!(
+        approve("1", "linux", &first_id).await,
+        Err(PolicyError::Conflict(0))
+    ));
+    assert!(matches!(
+        approve("0", "macos", &first_id).await,
+        Err(PolicyError::NotFound)
+    ));
+    assert_eq!(
+        approve("0", "linux", &first_id).await.unwrap()["revision"],
+        "1"
+    );
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"][0]["approved"],
+        true
+    );
+    assert!(matches!(
+        store
+            .bootstrap(&signer, bootstrap_proof(&signer, &other))
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    assert!(store
+        .ticket(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(json!({
+                "base_revision":"1", "public_key":BASE64_STANDARD.encode(other.0.as_ref()),
+                "fingerprint":sha256_hex(other.0.as_ref())
+            }))
+            .unwrap()
+        )
+        .await
+        .is_err());
+    revoke("1").await.unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    approve("2", "linux", &request_id().await).await.unwrap();
+    let (first, retry) = tokio::join!(poll(), poll());
+    let enrolled = first.unwrap();
+    assert_eq!(enrolled, retry.unwrap());
+    let id = enrolled["enrollment_id"].as_str().unwrap();
+    let snapshot = check_snapshot(&enrolled["snapshot"], &signer.public).unwrap();
+    assert_eq!(snapshot["enrollment_id"], id);
+    assert_eq!(snapshot["revision"], "4");
+    assert_eq!(snapshot["disposition"], "active");
+    let sync = device_proof(
+        &key.0,
+        &key.1,
+        &challenge(&signer, "sync", Some(id)),
+        None,
+        Some(id),
+        Some(("4", None)),
+        "applied",
+    );
+    store
+        .sync(&signer, serde_json::from_value(sync).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    revoke("4").await.unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    assert_eq!(
+        store.status(GUID).await.unwrap()["enrollment"]["disposition"],
+        "revoked"
+    );
+    let old_id = request_id().await;
+    approve("5", "linux", &old_id).await.unwrap();
+    sqlx::query("UPDATE peer SET team_guid = ?")
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE peer SET team_guid = NULL")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    assert_ne!(old_id, request_id().await);
+    assert!(matches!(
+        approve("6", "linux", &old_id).await,
+        Err(PolicyError::NotFound)
+    ));
+    store
+        .ticket(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(json!({
+                "base_revision":"6", "public_key":BASE64_STANDARD.encode(other.0.as_ref()),
+                "fingerprint":sha256_hex(other.0.as_ref())
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn policy_bootstrap_bounds_requests_and_invalidates_stale_peer_bindings() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &sign::gen_keypair()));
+    sqlx::query("INSERT INTO peer(guid, id, uuid, pk) VALUES (randomblob(16), 'registered', ?, randomblob(32))")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        assert_eq!(poll().await.unwrap(), json!({"state":"pending"}));
+    }
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    sqlx::query("UPDATE policy_bootstrap SET expires_at = unixepoch()")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"],
+        json!([])
+    );
+    assert_eq!(poll().await.unwrap(), json!({"state":"pending"}));
+    sqlx::query("UPDATE peer SET status = 0")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"],
+        json!([])
+    );
+    sqlx::query("UPDATE peer SET status = 1")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO policy_device(guid,team_guid) VALUES (?, ?)")
+        .bind(GUID)
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
 }

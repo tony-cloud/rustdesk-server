@@ -214,7 +214,7 @@
 
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
           <h2 class="text-lg font-semibold">{{ t('policy.devices.enrollmentTitle') }}</h2>
-          <p class="text-sm text-gray-600">{{ t('policy.devices.enrollmentIntro') }} <code>--policy identity</code>.</p>
+          <p class="text-sm text-gray-600">{{ t('policy.devices.selectForEnrollment') }}</p>
           <label v-if="devices.length" class="grid gap-1 text-sm font-medium">
             {{ t('policy.devices.knownDevice') }}
             <select v-model="deviceInput" class="field" :disabled="busy" @change="loadDevice">
@@ -264,6 +264,20 @@
                 </template>
               </dl>
             </div>
+            <section v-if="bootstrapRequests.length" class="space-y-2 rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm">
+              <h3 class="font-semibold">{{ t('policy.devices.enrollmentRequests') }}</h3>
+              <p v-if="!approval">{{ t('policy.devices.verifyFingerprint') }}</p>
+              <div v-for="item in bootstrapRequests" :key="item.request_id" class="space-y-2 rounded-md bg-white p-3">
+                <p>{{ platforms[item.platform] }} · {{ t('policy.devices.requestExpires', { time: time(item.expires_at) }) }}</p>
+                <code class="block break-all text-xs">{{ item.fingerprint }}</code>
+                <button v-if="item.approved" class="danger" type="button" :disabled="busy || conflict" @click="revoke">
+                  {{ t('policy.devices.cancelApproval') }}
+                </button>
+                <button v-else-if="metadata.delivery && item.request_id" class="primary" type="button" :disabled="busy || conflict" @click="approve(item)">
+                  {{ t('policy.devices.approveEnrollment') }}
+                </button>
+              </div>
+            </section>
             <form class="flex flex-wrap items-end gap-2" @submit.prevent="assignTemplate">
               <label class="grid flex-1 gap-1 text-sm font-medium">
                 {{ t('policy.devices.assignedTemplate') }}
@@ -299,7 +313,8 @@
             <p v-if="!metadata.delivery" class="text-sm text-gray-600">
               {{ t('policy.devices.enrollmentUnavailable') }}
             </p>
-            <form v-else-if="status.enrollment?.disposition !== 'active'" class="space-y-3 border-t border-gray-200 pt-3" @submit.prevent="issueTicket">
+            <form v-else-if="status.enrollment?.disposition !== 'active' && !approval" class="space-y-3 border-t border-gray-200 pt-3" @submit.prevent="issueTicket">
+              <p class="text-sm text-gray-600">{{ t('policy.devices.enrollmentIntro') }} <code>--policy identity</code>.</p>
               <p class="text-sm text-gray-600">{{ t('policy.devices.policyAuthority') }} <span class="break-all font-medium">{{ metadata.delivery.authority }}</span></p>
               <div class="text-xs text-gray-600">{{ t('policy.devices.authorityFingerprint') }} <code class="break-all">{{ metadata.delivery.fingerprint }}</code></div>
               <label class="grid gap-1 text-sm font-medium">
@@ -359,7 +374,7 @@ import { t, tMap } from '@/i18n'
 import PolicyEditor from './PolicyEditor.vue'
 import {
   allowsValue, deviceLabel, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
-  type AuditEvent, type CatalogReply, type Device, type DeviceStatus, type Group,
+  type AuditEvent, type BootstrapRequest, type CatalogReply, type Device, type DeviceStatus, type Group,
   type ScopeKind, type ScopeReply, type Template,
 } from './policy'
 
@@ -440,8 +455,13 @@ const effectiveTemplateLabel = computed(() => {
   return status.value.template_id ? name : t('policy.devices.usingDefaultSuffix', { name })
 })
 
+const approval = computed(() => status.value?.bootstrap_requests?.find(item => item.approved))
+const bootstrapRequests = computed(() => {
+  if (status.value?.ticket_pending || status.value?.enrollment?.disposition === 'active') return []
+  return approval.value ? [approval.value] : status.value?.bootstrap_requests ?? []
+})
 const statusLabel = computed(() => {
-  if (status.value?.ticket_pending) return t('policy.statuses.waitingEnrollment')
+  if (status.value?.ticket_pending || approval.value) return t('policy.statuses.waitingEnrollment')
   const enrollment = status.value?.enrollment
   if (!enrollment) return t('policy.statuses.unenrolled')
   if (enrollment.disposition === 'revoked' && enrollment.status === 'pending') return t('policy.statuses.revocationPending')
@@ -756,8 +776,24 @@ async function requestDeviceRestart(): Promise<void> {
   })
 }
 
+async function approve(item: BootstrapRequest): Promise<void> {
+  if (!item.request_id || !status.value || !window.confirm(t('policy.devices.confirmApproval', {
+    platform: platforms[item.platform], fingerprint: item.fingerprint,
+  }))) return
+  await run(async () => {
+    await request('post', `${devicePath(selectedGuid.value)}/bootstrap`, {
+      base_revision: status.value!.revision, request_id: item.request_id,
+      fingerprint: item.fingerprint, platform: item.platform,
+    })
+    ticket.value = null
+    await readDevice()
+    notice.value = t('policy.devices.approved')
+  })
+}
+
 async function issueTicket(): Promise<void> {
   if (!status.value) return
+  if (bootstrapRequests.value.length && !window.confirm(t('policy.devices.confirmReplaceRequests'))) return
   await run(async () => {
     ticket.value = await request<Ticket>('post', `${devicePath(selectedGuid.value)}/enrollment`, {
       base_revision: status.value!.revision, public_key: policyKey.value, fingerprint: fingerprint.value,
@@ -776,7 +812,7 @@ function selectTicket(event: FocusEvent): void {
 function revoke(): void {
   if (!status.value || !window.confirm(status.value.enrollment?.disposition === 'active'
     ? t('policy.devices.confirmRevoke')
-    : t('policy.devices.confirmCancelTicket'))) return
+    : approval.value ? t('policy.devices.confirmCancelApproval') : t('policy.devices.confirmCancelTicket'))) return
   void run(async () => {
     await request('delete', `${devicePath(selectedGuid.value)}/enrollment`, { base_revision: status.value!.revision })
     ticket.value = null

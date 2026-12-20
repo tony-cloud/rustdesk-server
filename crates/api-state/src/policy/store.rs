@@ -295,7 +295,7 @@ impl PolicyStore<'_> {
         Ok(())
     }
 
-    async fn edit(
+    pub(super) async fn edit(
         &self,
         admin: &AuthenticatedUserInfo,
         base: &str,
@@ -1037,6 +1037,20 @@ impl PolicyStore<'_> {
                 "Revoke the active enrollment before issuing another ticket",
             ));
         }
+        let approved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM policy_bootstrap WHERE device_guid = ?
+             AND approved = 1 AND expires_at > unixepoch())",
+        )
+        .bind(guid)
+        .fetch_one(&mut *tx)
+        .await?;
+        if approved {
+            return Err(bad("Cancel bootstrap approval before issuing a ticket"));
+        }
+        sqlx::query("DELETE FROM policy_bootstrap WHERE device_guid = ?")
+            .bind(guid)
+            .execute(&mut *tx)
+            .await?;
         let ticket = Token::new_random().to_base64();
         remember_device(&mut tx, guid).await?;
         let expires: i64 = sqlx::query_scalar(
@@ -1085,7 +1099,12 @@ impl PolicyStore<'_> {
             .bind(guid)
             .execute(&mut *tx)
             .await?;
-        if enrollment.rows_affected() + ticket.rows_affected() == 0 {
+        let approval =
+            sqlx::query("DELETE FROM policy_bootstrap WHERE device_guid = ? AND approved = 1")
+                .bind(guid)
+                .execute(&mut *tx)
+                .await?;
+        if enrollment.rows_affected() + ticket.rows_affected() + approval.rows_affected() == 0 {
             return Err(PolicyError::NotFound);
         }
         audit(
@@ -1210,6 +1229,25 @@ impl PolicyStore<'_> {
             Some(id) => Some(id.clone()),
             None => default_template_id(&mut tx).await?,
         };
+        let bootstrap_requests = sqlx::query(
+            "SELECT request_id, fingerprint, platform, approved, expires_at FROM policy_bootstrap
+             WHERE device_guid = ? AND enrollment_id IS NULL AND expires_at > unixepoch()
+             ORDER BY fingerprint, platform",
+        )
+        .bind(guid)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|row| {
+            json!({
+                "request_id": row.get::<String, _>("request_id"),
+                "fingerprint": row.get::<String, _>("fingerprint"),
+                "platform": row.get::<String, _>("platform"),
+                "approved": row.get::<bool, _>("approved"),
+                "expires_at": row.get::<i64, _>("expires_at"),
+            })
+        })
+        .collect::<Vec<_>>();
         let ticket_pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM policy_ticket WHERE device_guid = ? AND
                 enrollment_id IS NULL AND expires_at > unixepoch())",
@@ -1296,6 +1334,7 @@ impl PolicyStore<'_> {
         Ok(
             json!({ "revision": revision.to_string(), "group_id": group_id,
             "template_id": template_id, "effective_template_id": effective_template_id,
+            "bootstrap_requests": bootstrap_requests,
             "ticket_pending": ticket_pending, "enrollment": enrollment }),
         )
     }
@@ -1315,7 +1354,10 @@ impl PolicyStore<'_> {
     }
 }
 
-async fn remember_device(conn: &mut SqliteConnection, guid: &str) -> Result<(), PolicyError> {
+pub(super) async fn remember_device(
+    conn: &mut SqliteConnection,
+    guid: &str,
+) -> Result<(), PolicyError> {
     sqlx::query("INSERT OR IGNORE INTO policy_device (guid) VALUES (?)")
         .bind(guid)
         .execute(conn)

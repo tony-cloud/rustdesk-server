@@ -14,8 +14,8 @@ use rocket::{
 use serde_json::{json, Value};
 use state::{
     policy::{
-        self, Assignment, ChallengeRequest, DeviceRequest, EnrollmentRequest, GroupChange,
-        PasswordReveal, PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer,
+        self, Assignment, BootstrapApproval, ChallengeRequest, DeviceRequest, EnrollmentRequest,
+        GroupChange, PasswordReveal, PolicyError, RevisionChange, Scope, ScopeChange, Signed, Signer,
         TemplateAssignment, TemplateChange, TicketRequest,
     },
     ApiState,
@@ -51,12 +51,14 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             devices,
             assign,
             assign_template,
+            approve_bootstrap,
             ticket,
             revoke,
             request_restart,
             device_status,
             audit,
             challenge,
+            bootstrap,
             enroll,
             sync,
             device_password,
@@ -358,6 +360,23 @@ async fn assign_template(
     )
 }
 
+#[post("/devices/<guid>/bootstrap", format = "json", data = "<request>")]
+async fn approve_bootstrap(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    guid: &str,
+    request: Json<BootstrapApproval>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .approve_bootstrap(&admin.info, signer, guid, request.into_inner())
+            .await,
+    )
+}
+
 #[post("/devices/<guid>/enrollment", format = "json", data = "<request>")]
 async fn ticket(
     admin: AuthenticatedAdmin,
@@ -423,6 +442,16 @@ async fn challenge(
 ) -> Reply {
     let signer = delivery.signer().map_err(error_response)?;
     reply(state.policy().challenge(signer, request.into_inner()).await)
+}
+
+#[post("/bootstrap", format = "json", data = "<request>")]
+async fn bootstrap(
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<DeviceRequest>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(state.policy().bootstrap(signer, request.into_inner()).await)
 }
 
 #[post("/enroll", format = "json", data = "<request>")]
