@@ -1518,16 +1518,7 @@ fn bootstrap_proof(signer: &Signer, key: &(sign::PublicKey, sign::SecretKey)) ->
     .unwrap()
 }
 
-#[tokio::test]
-async fn policy_bootstrap_requires_approval_and_recovers_only_until_first_sync() {
-    let temp = Sandbox::new();
-    let state = temp.state().await;
-    let store = state.policy();
-    let signer = fixture_signer();
-    let key = sign::gen_keypair();
-    let other = sign::gen_keypair();
-    let fingerprint = sha256_hex(key.0.as_ref());
-    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+async fn bootstrap_admin(state: &ApiState) -> crate::AuthenticatedUserInfo {
     state
         .add_user(AddUserRequest {
             name: "approver".into(),
@@ -1549,7 +1540,20 @@ async fn policy_bootstrap_requires_approval_and_recovers_only_until_first_sync()
         )
         .await
         .unwrap();
-    let admin = state.find_session(&token).await.unwrap();
+    state.find_session(&token).await.unwrap()
+}
+
+#[tokio::test]
+async fn policy_bootstrap_requires_approval_and_recovers_only_until_first_sync() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let key = sign::gen_keypair();
+    let other = sign::gen_keypair();
+    let fingerprint = sha256_hex(key.0.as_ref());
+    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    let admin = bootstrap_admin(&state).await;
     let approve = |base: &str, platform: &str, id: &Value| {
         let request = serde_json::from_value(json!({
             "base_revision":base, "fingerprint":fingerprint, "platform":platform, "request_id":id
@@ -1772,4 +1776,226 @@ async fn policy_bootstrap_bounds_requests_and_invalidates_stale_peer_bindings() 
         .await
         .unwrap();
     assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+}
+
+#[tokio::test]
+async fn policy_bootstrap_duplicates_require_independent_host_and_policy_keys() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let fingerprint = sha256_hex(key.0.as_ref());
+    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    let pending = json!({"state":"pending"});
+    let uuid = BASE64_STANDARD.decode(GUID).unwrap();
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk) VALUES(randomblob(16),'old',?,zeroblob(32))")
+        .bind(&uuid)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    let status = store.status(GUID).await.unwrap();
+    assert_eq!(status["registrations"]["reason"], "unique");
+    let singleton = json!({
+        "base_revision":"0", "request_id":status["bootstrap_requests"][0]["request_id"],
+        "fingerprint":fingerprint, "platform":"linux"
+    });
+    let approve = |request| {
+        store.approve_bootstrap(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(request).unwrap(),
+        )
+    };
+    approve(singleton).await.unwrap();
+    // Simulate a second registration on a server predating peer-set invalidation.
+    sqlx::query("DROP TRIGGER invalidate_bootstrap_set_insert")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk) VALUES(randomblob(16),'new',?,?)")
+        .bind(&uuid)
+        .bind([0xabu8; 32].as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    drop(temp.state().await);
+    let initial = bootstrap_proof(&signer, &key);
+    let replay = serde_json::to_value(&initial).unwrap();
+    assert_eq!(store.bootstrap(&signer, initial).await.unwrap(), pending);
+    assert!(matches!(
+        store
+            .bootstrap(&signer, serde_json::from_value(replay).unwrap())
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    let status = store.status(GUID).await.unwrap();
+    assert_eq!(
+        status["registrations"],
+        json!({
+            "peers":[{"id":"new","enabled":true},{"id":"old","enabled":true}],
+            "same_team":true,"reason":"duplicate"
+        })
+    );
+    let devices = store.devices().await.unwrap();
+    let device = &devices["devices"][0];
+    assert!(device["peer_id"].is_null() && device["peer_guid"].is_null());
+    assert_eq!(device["aliases"].as_array().unwrap().len(), 2);
+    let request = &status["bootstrap_requests"][0];
+    assert_eq!(request["requires_peer"], true);
+    assert_eq!(request["approved"], false);
+    let choice = json!({
+        "base_revision":"1", "request_id":request["request_id"], "platform":"linux",
+        "fingerprint":fingerprint, "peer_id":"new", "peer_fingerprint":"aBab ".repeat(16)
+    });
+    for (field, value) in [
+        ("peer_id", Value::Null),
+        ("peer_fingerprint", Value::Null),
+        ("peer_id", json!("old")),
+        ("peer_fingerprint", json!("00".repeat(32))),
+        ("fingerprint", json!("ab".repeat(32))),
+        ("platform", json!("macos")),
+    ] {
+        let mut invalid = choice.clone();
+        invalid[field] = value;
+        assert!(matches!(approve(invalid).await, Err(PolicyError::NotFound)));
+    }
+    let api_key = state
+        .create_api_key(
+            &admin,
+            &serde_json::from_value(json!({"name":"test","scopes":["policy:write"]})).unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
+    let principal = state.authenticate_api_key(&api_key.secret).await.unwrap();
+    assert!(principal.is_system_admin() && principal.has_scope("policy:write"));
+    assert!(matches!(
+        store
+            .approve_bootstrap(
+                &principal,
+                &signer,
+                GUID,
+                serde_json::from_value(choice.clone()).unwrap(),
+            )
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    assert_eq!(approve(choice).await.unwrap()["revision"], "2");
+    drop(temp.state().await);
+    assert!(matches!(
+        store
+            .bootstrap(&signer, bootstrap_proof(&signer, &sign::gen_keypair()))
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    let enrolled = poll().await.unwrap();
+    assert_eq!(poll().await.unwrap(), enrolled);
+    let id = enrolled["enrollment_id"].as_str().unwrap();
+    let sync = device_proof(
+        &key.0,
+        &key.1,
+        &challenge(&signer, "sync", Some(id)),
+        None,
+        Some(id),
+        Some(("3", None)),
+        "applied",
+    );
+    store
+        .sync(&signer, serde_json::from_value(sync).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn policy_bootstrap_duplicate_changes_invalidate_pending_and_approved_requests() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    let pending = json!({"state":"pending"});
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk) VALUES(randomblob(16),'a',?1,zeroblob(32)),(randomblob(16),'b',?1,randomblob(32))")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    let request_id = || async {
+        store.status(GUID).await.unwrap()["bootstrap_requests"][0]["request_id"].clone()
+    };
+    let stale = request_id().await;
+    let approve = |id: Value| {
+        let request = json!({
+            "base_revision":"0", "request_id":id, "platform":"linux",
+            "fingerprint":sha256_hex(key.0.as_ref()), "peer_id":"a", "peer_fingerprint":"00".repeat(32)
+        });
+        store.approve_bootstrap(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(request).unwrap(),
+        )
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            store
+                .bootstrap(&signer, bootstrap_proof(&signer, &sign::gen_keypair()))
+                .await
+                .unwrap(),
+            pending
+        );
+    }
+    assert!(matches!(
+        store
+            .bootstrap(&signer, bootstrap_proof(&signer, &sign::gen_keypair()))
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    assert_eq!(poll().await.unwrap(), pending);
+    sqlx::query("UPDATE peer SET status = 0 WHERE id = 'b'")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    assert_eq!(
+        store.status(GUID).await.unwrap()["registrations"]["reason"],
+        "disabled"
+    );
+    sqlx::query("UPDATE peer SET status = 1, team_guid = ? WHERE id = 'b'")
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    let status = store.status(GUID).await.unwrap();
+    assert_eq!(status["registrations"]["reason"], "team_mismatch");
+    assert_eq!(status["registrations"]["same_team"], false);
+    sqlx::query("UPDATE peer SET team_guid = NULL")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    assert!(matches!(approve(stale).await, Err(PolicyError::NotFound)));
+    approve(request_id().await).await.unwrap();
+    sqlx::raw_sql("PRAGMA foreign_keys=OFF; UPDATE peer SET pk = randomblob(32) WHERE id = 'b';")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"][0]["approved"],
+        false
+    );
 }

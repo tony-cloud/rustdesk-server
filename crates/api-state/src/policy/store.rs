@@ -1150,6 +1150,7 @@ impl PolicyStore<'_> {
             peer_id: Option<String>,
             peer_guid: Option<String>,
             hostname: Option<String>,
+            aliases: Vec<Value>,
             enrolled: bool,
         }
 
@@ -1163,6 +1164,7 @@ impl PolicyStore<'_> {
                     peer_id: None,
                     peer_guid: None,
                     hostname: None,
+                    aliases: Vec::new(),
                     enrolled,
                 },
             );
@@ -1183,8 +1185,21 @@ impl PolicyStore<'_> {
                 peer_id: None,
                 peer_guid: None,
                 hostname: None,
+                aliases: Vec::new(),
                 enrolled: false,
             });
+            if let Some(id) = entry.peer_id.take() {
+                entry
+                    .aliases
+                    .push(json!({"id":id, "hostname":entry.hostname.take()}));
+                entry.peer_guid = None;
+            }
+            if !entry.aliases.is_empty() {
+                entry
+                    .aliases
+                    .push(json!({"id":peer_id, "hostname":hostname}));
+                continue;
+            }
             entry.peer_id = Some(peer_id);
             entry.peer_guid = peer_guid;
             entry.hostname = hostname;
@@ -1205,6 +1220,7 @@ impl PolicyStore<'_> {
                     "peer_id": record.peer_id,
                     "peer_guid": record.peer_guid,
                     "hostname": record.hostname,
+                    "aliases": record.aliases,
                     "enrolled": record.enrolled,
                 })
             })
@@ -1229,9 +1245,17 @@ impl PolicyStore<'_> {
             Some(id) => Some(id.clone()),
             None => default_template_id(&mut tx).await?,
         };
+        let registrations = Self::registration_status(&mut tx, guid).await?;
         let bootstrap_requests = sqlx::query(
-            "SELECT request_id, fingerprint, platform, approved, expires_at FROM policy_bootstrap
-             WHERE device_guid = ? AND enrollment_id IS NULL AND expires_at > unixepoch()
+            "SELECT b.request_id, b.fingerprint, b.platform, b.approved, b.expires_at,
+                    EXISTS(SELECT 1 FROM policy_bootstrap_candidate c WHERE c.request_id = b.request_id) AS requires_peer
+             FROM policy_bootstrap b
+             WHERE b.device_guid = ?1 AND b.enrollment_id IS NULL AND b.expires_at > unixepoch()
+             UNION ALL
+             SELECT c.request_id, c.fingerprint, c.platform, 0, c.expires_at, 1
+             FROM policy_bootstrap_candidate c
+             WHERE c.device_guid = ?1 AND c.expires_at > unixepoch()
+               AND NOT EXISTS(SELECT 1 FROM policy_bootstrap b WHERE b.request_id = c.request_id)
              ORDER BY fingerprint, platform",
         )
         .bind(guid)
@@ -1244,6 +1268,7 @@ impl PolicyStore<'_> {
                 "fingerprint": row.get::<String, _>("fingerprint"),
                 "platform": row.get::<String, _>("platform"),
                 "approved": row.get::<bool, _>("approved"),
+                "requires_peer": row.get::<bool, _>("requires_peer"),
                 "expires_at": row.get::<i64, _>("expires_at"),
             })
         })
@@ -1334,6 +1359,7 @@ impl PolicyStore<'_> {
         Ok(
             json!({ "revision": revision.to_string(), "group_id": group_id,
             "template_id": template_id, "effective_template_id": effective_template_id,
+            "registrations": registrations,
             "bootstrap_requests": bootstrap_requests,
             "ticket_pending": ticket_pending, "enrollment": enrollment }),
         )

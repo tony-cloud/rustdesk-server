@@ -11,24 +11,90 @@ pub struct BootstrapApproval {
     request_id: String,
     fingerprint: String,
     platform: String,
+    peer_id: Option<String>,
+    peer_fingerprint: Option<String>,
 }
 
-// Registration identifies the target, not the policy key. Duplicate machine IDs
-// cannot safely identify a single peer, even if one of the peers is disabled.
-async fn live_peer(conn: &mut SqliteConnection, guid: &str) -> Result<Vec<u8>, PolicyError> {
-    let uuid = BASE64_STANDARD
-        .decode(guid)
-        .map_err(|_| PolicyError::Forbidden)?;
-    sqlx::query_scalar(
-        "SELECT p.guid FROM peer p LEFT JOIN policy_device d ON d.guid = ?
-         WHERE p.uuid = ? AND p.status = 1 AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)
-           AND NOT EXISTS (SELECT 1 FROM peer other WHERE other.uuid = p.uuid AND other.guid != p.guid)",
+#[derive(FromRow, Serialize)]
+struct Registration {
+    id: String,
+    enabled: bool,
+    #[serde(skip)]
+    guid: Vec<u8>,
+    #[serde(skip)]
+    team_guid: Option<Vec<u8>>,
+    #[serde(skip)]
+    compatible: bool,
+}
+
+#[derive(Serialize)]
+struct Registrations {
+    peers: Vec<Registration>,
+    same_team: bool,
+    reason: &'static str,
+    #[serde(skip)]
+    uuid: Vec<u8>,
+}
+
+impl Registrations {
+    async fn load(conn: &mut SqliteConnection, guid: &str) -> Result<Self, PolicyError> {
+        let uuid = BASE64_STANDARD
+            .decode(guid)
+            .map_err(|_| PolicyError::Forbidden)?;
+        let peers: Vec<Registration> = sqlx::query_as(
+            "SELECT p.id, p.guid, p.status = 1 AS enabled, p.team_guid,
+                    d.team_guid IS NULL OR d.team_guid IS p.team_guid AS compatible
+             FROM peer p LEFT JOIN policy_device d ON d.guid = ?
+             WHERE p.uuid = ? ORDER BY p.id",
+        )
+        .bind(guid)
+        .bind(&uuid)
+        .fetch_all(conn)
+        .await?;
+        let same_team = peers
+            .windows(2)
+            .all(|pair| pair[0].team_guid == pair[1].team_guid);
+        let reason = if peers.is_empty() {
+            "missing"
+        } else if !same_team || peers.iter().any(|p| !p.compatible) {
+            "team_mismatch"
+        } else if peers.iter().any(|p| !p.enabled) {
+            "disabled"
+        } else if peers.len() == 1 {
+            "unique"
+        } else {
+            "duplicate"
+        };
+        Ok(Self {
+            peers,
+            same_team,
+            reason,
+            uuid,
+        })
+    }
+
+    fn unique_peer(&self) -> Result<Option<&[u8]>, PolicyError> {
+        match self.reason {
+            "unique" => Ok(Some(&self.peers[0].guid)),
+            "duplicate" => Ok(None),
+            _ => Err(PolicyError::Forbidden),
+        }
+    }
+}
+
+async fn expire_requests(conn: &mut SqliteConnection) -> Result<(), PolicyError> {
+    sqlx::query(
+        "DELETE FROM policy_bootstrap WHERE enrollment_id IS NULL AND expires_at <= unixepoch()",
     )
-    .bind(guid)
-    .bind(uuid)
-    .fetch_optional(conn)
-    .await?
-    .ok_or(PolicyError::Forbidden)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "DELETE FROM policy_bootstrap_candidate WHERE expires_at <= unixepoch()
+         AND NOT EXISTS (SELECT 1 FROM policy_bootstrap b WHERE b.request_id = policy_bootstrap_candidate.request_id)",
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn available(conn: &mut SqliteConnection, guid: &str) -> Result<bool, PolicyError> {
@@ -46,6 +112,13 @@ async fn available(conn: &mut SqliteConnection, guid: &str) -> Result<bool, Poli
 }
 
 impl PolicyStore<'_> {
+    pub(in crate::policy) async fn registration_status(
+        conn: &mut SqliteConnection,
+        guid: &str,
+    ) -> Result<Value, PolicyError> {
+        Ok(json!(Registrations::load(conn, guid).await?))
+    }
+
     pub async fn approve_bootstrap(
         &self,
         admin: &AuthenticatedUserInfo,
@@ -60,33 +133,78 @@ impl PolicyStore<'_> {
         let (mut tx, _) = self
             .edit(admin, &request.base_revision, "bootstrap", &target)
             .await?;
-        let peer = live_peer(&mut tx, guid).await?;
+        let registrations = Registrations::load(&mut tx, guid).await?;
+        let peer = registrations.unique_peer()?;
         if !available(&mut tx, guid).await? {
             return Err(PolicyError::Invalid(
                 "Revoke the existing enrollment, ticket or approval first".into(),
             ));
         }
-        sqlx::query(
-            "DELETE FROM policy_bootstrap WHERE device_guid = ? AND expires_at <= unixepoch()",
-        )
-        .bind(guid)
-        .execute(&mut *tx)
-        .await?;
-        let approved = sqlx::query(
-            "UPDATE policy_bootstrap SET approved = 1, expires_at = unixepoch() + ?
-             WHERE device_guid = ? AND peer_guid = ? AND request_id = ? AND fingerprint = ? AND platform = ?
-               AND authority = ? AND signer_sha256 = ? AND approved = 0 AND expires_at > unixepoch()",
-        )
-        .bind(REQUEST_TTL)
-        .bind(guid)
-        .bind(peer)
-        .bind(&request.request_id)
-        .bind(&request.fingerprint)
-        .bind(&request.platform)
-        .bind(&signer.authority)
-        .bind(&signer.fingerprint)
-        .execute(&mut *tx)
-        .await?;
+        expire_requests(&mut tx).await?;
+        let approved = if let Some(peer) = peer {
+            if request.peer_id.is_some() || request.peer_fingerprint.is_some() {
+                return Err(PolicyError::NotFound);
+            }
+            sqlx::query(
+                "UPDATE policy_bootstrap SET approved = 1, expires_at = unixepoch() + ?
+                 WHERE device_guid = ? AND peer_guid = ? AND request_id = ? AND fingerprint = ? AND platform = ?
+                   AND authority = ? AND signer_sha256 = ? AND approved = 0 AND expires_at > unixepoch()",
+            )
+            .bind(REQUEST_TTL)
+            .bind(guid)
+            .bind(peer)
+            .bind(&request.request_id)
+            .bind(&request.fingerprint)
+            .bind(&request.platform)
+            .bind(&signer.authority)
+            .bind(&signer.fingerprint)
+            .execute(&mut *tx)
+            .await?
+        } else {
+            if !admin.is_interactive()
+                || !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM user WHERE guid = ? AND role = 1 AND status = 1)",
+                )
+                .bind(&admin.user_id)
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                return Err(PolicyError::Forbidden);
+            }
+            let (Some(id), Some(host_key)) = (&request.peer_id, &request.peer_fingerprint) else {
+                return Err(PolicyError::NotFound);
+            };
+            // About displays the raw host public key in space-separated hex groups.
+            let host_key = host_key.replace(' ', "");
+            if id.is_empty()
+                || host_key.len() != 64
+                || !host_key.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(PolicyError::NotFound);
+            }
+            sqlx::query(
+                "INSERT INTO policy_bootstrap (request_id, device_guid, peer_guid, fingerprint, platform,
+                    public_key, authority, signer_sha256, approved, expires_at)
+                 SELECT c.request_id, c.device_guid, p.guid, c.fingerprint, c.platform,
+                    c.public_key, c.authority, c.signer_sha256, 1, unixepoch() + ?
+                 FROM policy_bootstrap_candidate c JOIN peer p ON p.uuid = c.uuid
+                 WHERE c.device_guid = ? AND c.uuid = ? AND c.request_id = ? AND c.fingerprint = ?
+                   AND c.platform = ? AND c.authority = ? AND c.signer_sha256 = ? AND c.expires_at > unixepoch()
+                   AND p.id = ? COLLATE BINARY AND length(p.pk) = 32 AND hex(p.pk) = ?",
+            )
+            .bind(REQUEST_TTL)
+            .bind(guid)
+            .bind(&registrations.uuid)
+            .bind(&request.request_id)
+            .bind(&request.fingerprint)
+            .bind(&request.platform)
+            .bind(&signer.authority)
+            .bind(&signer.fingerprint)
+            .bind(id)
+            .bind(host_key.to_ascii_uppercase())
+            .execute(&mut *tx)
+            .await?
+        };
         if approved.rows_affected() != 1 {
             return Err(PolicyError::NotFound);
         }
@@ -94,6 +212,13 @@ impl PolicyStore<'_> {
             .bind(guid)
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "DELETE FROM policy_bootstrap_candidate WHERE device_guid = ? AND request_id != ?",
+        )
+        .bind(guid)
+        .bind(&request.request_id)
+        .execute(&mut *tx)
+        .await?;
         remember_device(&mut tx, guid).await?;
         let revision = bump(&mut tx).await?;
         audit(
@@ -132,26 +257,32 @@ impl PolicyStore<'_> {
         let guid = &target.id;
         let catalog_hash = &catalog()?.sha256;
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let peer = live_peer(&mut tx, guid).await?;
+        let registrations = Registrations::load(&mut tx, guid).await?;
+        let peer = registrations.unique_peer()?;
         challenge.consume(&mut tx).await?;
         if &proof.catalog_sha256 != catalog_hash {
             tx.commit().await?;
             return Err(PolicyError::CatalogMismatch);
         }
-        sqlx::query("DELETE FROM policy_bootstrap WHERE enrollment_id IS NULL AND expires_at <= unixepoch()")
-            .execute(&mut *tx)
-            .await?;
+        expire_requests(&mut tx).await?;
+        // A singleton approval cannot authorize a duplicate, even on an upgraded database.
         let approval: Option<(Option<String>,)> = sqlx::query_as(
-            "SELECT enrollment_id FROM policy_bootstrap WHERE device_guid = ? AND peer_guid = ?
-             AND public_key = ? AND platform = ? AND authority = ? AND signer_sha256 = ?
-             AND approved = 1 AND (enrollment_id IS NOT NULL OR expires_at > unixepoch())",
+            "SELECT b.enrollment_id FROM policy_bootstrap b JOIN peer p ON p.guid = b.peer_guid
+             LEFT JOIN policy_bootstrap_candidate c ON c.request_id = b.request_id
+             WHERE b.device_guid = ? AND p.uuid = ? AND b.public_key = ? AND b.platform = ?
+               AND b.authority = ? AND b.signer_sha256 = ? AND b.approved = 1
+               AND (b.enrollment_id IS NOT NULL OR b.expires_at > unixepoch())
+               AND ((?7 AND c.uuid = p.uuid AND c.device_guid = b.device_guid AND c.public_key = b.public_key
+                     AND c.platform = b.platform AND c.authority = b.authority AND c.signer_sha256 = b.signer_sha256)
+                    OR (NOT ?7 AND c.request_id IS NULL))",
         )
         .bind(guid)
-        .bind(&peer)
+        .bind(&registrations.uuid)
         .bind(key.as_ref())
         .bind(platform)
         .bind(&signer.authority)
         .bind(&signer.fingerprint)
+        .bind(peer.is_none())
         .fetch_optional(&mut *tx)
         .await?;
         let Some((enrollment_id,)) = approval else {
@@ -159,27 +290,46 @@ impl PolicyStore<'_> {
                 return Err(PolicyError::Forbidden);
             }
             let fingerprint = sha256_hex(key.as_ref());
-            let changed = sqlx::query(
-                "INSERT INTO policy_bootstrap (device_guid, peer_guid, fingerprint, public_key, platform,
-                    authority, signer_sha256, expires_at, request_id)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch() + ?8, ?9
-                 WHERE (SELECT count(*) FROM policy_bootstrap WHERE device_guid = ?1) < ?10
-                    OR EXISTS(SELECT 1 FROM policy_bootstrap WHERE device_guid = ?1 AND fingerprint = ?3 AND platform = ?5)
-                 ON CONFLICT(device_guid, fingerprint, platform) DO UPDATE SET expires_at = excluded.expires_at
-                 WHERE approved = 0 AND peer_guid = ?2 AND public_key = ?4 AND authority = ?6 AND signer_sha256 = ?7",
+            let others: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM (
+                    SELECT request_id FROM policy_bootstrap WHERE device_guid = ?1 AND (fingerprint != ?2 OR platform != ?3)
+                    UNION
+                    SELECT request_id FROM policy_bootstrap_candidate WHERE device_guid = ?1 AND (fingerprint != ?2 OR platform != ?3)
+                 )",
             )
             .bind(guid)
-            .bind(peer)
-            .bind(fingerprint)
-            .bind(key.as_ref())
+            .bind(&fingerprint)
             .bind(platform)
-            .bind(&signer.authority)
-            .bind(&signer.fingerprint)
-            .bind(REQUEST_TTL)
-            .bind(Uuid::new_v4().to_string())
-            .bind(MAX_REQUESTS_PER_DEVICE)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
+            if others >= MAX_REQUESTS_PER_DEVICE {
+                return Err(PolicyError::Forbidden);
+            }
+            let insert = if peer.is_some() {
+                "INSERT INTO policy_bootstrap (device_guid, peer_guid, fingerprint, public_key, platform,
+                    authority, signer_sha256, expires_at, request_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch() + ?8, ?9)
+                 ON CONFLICT(device_guid, fingerprint, platform) DO UPDATE SET expires_at = excluded.expires_at
+                 WHERE approved = 0 AND peer_guid = ?2 AND public_key = ?4 AND authority = ?6 AND signer_sha256 = ?7"
+            } else {
+                "INSERT INTO policy_bootstrap_candidate (device_guid, uuid, fingerprint, public_key, platform,
+                    authority, signer_sha256, expires_at, request_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch() + ?8, ?9)
+                 ON CONFLICT(device_guid, fingerprint, platform) DO UPDATE SET expires_at = excluded.expires_at
+                 WHERE uuid = ?2 AND public_key = ?4 AND authority = ?6 AND signer_sha256 = ?7"
+            };
+            let changed = sqlx::query(insert)
+                .bind(guid)
+                .bind(peer.unwrap_or(&registrations.uuid))
+                .bind(fingerprint)
+                .bind(key.as_ref())
+                .bind(platform)
+                .bind(&signer.authority)
+                .bind(&signer.fingerprint)
+                .bind(REQUEST_TTL)
+                .bind(Uuid::new_v4().to_string())
+                .execute(&mut *tx)
+                .await?;
             if changed.rows_affected() != 1 {
                 return Err(PolicyError::Forbidden);
             }

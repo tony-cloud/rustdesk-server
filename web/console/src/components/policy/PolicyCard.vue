@@ -49,7 +49,7 @@
             {{ t('policy.scopes.device') }}
             <select v-model="scopeId" :disabled="busy" class="field" @change="loadEditor">
               <option value="">{{ t('policy.scopes.selectDevice') }}</option>
-              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ deviceLabel(device) }}</option>
+              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ registrationLabel(device) }}</option>
             </select>
           </label>
           <div v-if="scope" class="ml-auto flex items-center gap-3 text-sm text-gray-600">
@@ -215,11 +215,15 @@
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
           <h2 class="text-lg font-semibold">{{ t('policy.devices.enrollmentTitle') }}</h2>
           <p class="text-sm text-gray-600">{{ t('policy.devices.selectForEnrollment') }}</p>
+          <label v-if="hasAliases" class="grid gap-1 text-sm font-medium">
+            {{ t('policy.devices.findRegistration') }}
+            <input v-model.trim="deviceSearch" @input="deviceInput = ''" type="search" class="field" :disabled="busy" />
+          </label>
           <label v-if="devices.length" class="grid gap-1 text-sm font-medium">
             {{ t('policy.devices.knownDevice') }}
             <select v-model="deviceInput" class="field" :disabled="busy" @change="loadDevice">
               <option value="">{{ t('policy.devices.enterGuid') }}</option>
-              <option v-for="device in devices" :key="device.guid" :value="device.guid">{{ deviceLabel(device) }}</option>
+              <option v-for="device in matchingDevices" :key="device.guid" :value="device.guid">{{ registrationLabel(device) }}</option>
             </select>
           </label>
           <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadDevice">
@@ -264,16 +268,38 @@
                 </template>
               </dl>
             </div>
+            <section v-if="registrations && registrations.peers.length > 1" class="space-y-1 rounded-md bg-amber-50 p-3 text-sm">
+              <h3 class="font-semibold">{{ t('policy.devices.sharedGuid', { count: registrations.peers.length }) }}</h3>
+              <ul>
+                <li v-for="peer in registrations.peers" :key="peer.id" class="break-all">
+                  {{ peer.id }} · {{ t(peer.enabled ? 'policy.devices.peerEnabled' : 'policy.devices.peerDisabled') }}
+                </li>
+              </ul>
+              <p>{{ t(registrations.same_team ? 'policy.devices.sameTeam' : 'policy.devices.mixedTeams') }}</p>
+              <p v-if="registrations.reason !== 'duplicate'">{{ t('policy.devices.ineligiblePeers') }}</p>
+            </section>
             <section v-if="bootstrapRequests.length" class="space-y-2 rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm">
               <h3 class="font-semibold">{{ t('policy.devices.enrollmentRequests') }}</h3>
               <p v-if="!approval">{{ t('policy.devices.verifyFingerprint') }}</p>
+              <fieldset v-if="needsPeer" class="grid gap-2" :disabled="busy || conflict">
+                <p>{{ t('policy.devices.verifyPeer') }}</p>
+                <label class="grid gap-1">{{ t('policy.devices.currentId') }}
+                  <input v-model.trim="peerId" class="field" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="grid gap-1">{{ t('policy.devices.aboutFingerprint') }}
+                  <input v-model="peerFingerprint" class="field font-mono" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="grid gap-1">{{ t('policy.devices.managedFingerprint') }}
+                  <input v-model="policyFingerprint" class="field font-mono" autocomplete="off" spellcheck="false" />
+                </label>
+              </fieldset>
               <div v-for="item in bootstrapRequests" :key="item.request_id" class="space-y-2 rounded-md bg-white p-3">
                 <p>{{ platforms[item.platform] }} · {{ t('policy.devices.requestExpires', { time: time(item.expires_at) }) }}</p>
                 <code class="block break-all text-xs">{{ item.fingerprint }}</code>
                 <button v-if="item.approved" class="danger" type="button" :disabled="busy || conflict" @click="revoke">
                   {{ t('policy.devices.cancelApproval') }}
                 </button>
-                <button v-else-if="metadata.delivery && item.request_id" class="primary" type="button" :disabled="busy || conflict" @click="approve(item)">
+                <button v-else-if="metadata.delivery && item.request_id" class="primary" type="button" :disabled="busy || conflict || !canApprove(item)" @click="approve(item)">
                   {{ t('policy.devices.approveEnrollment') }}
                 </button>
               </div>
@@ -369,7 +395,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useProfileStore } from '@/stores/profileStore'
 import { t, tMap } from '@/i18n'
 import PolicyEditor from './PolicyEditor.vue'
 import {
@@ -388,6 +415,7 @@ const auditColumns = ['time', 'actor', 'action', 'target', 'revision', 'outcome'
 type Tab = typeof tabs[number]['id']
 type Ticket = { ticket: string; expires_at: number; authority: string }
 
+const profileStore = useProfileStore()
 const tab = ref<Tab>('editor')
 const metadata = ref<CatalogReply | null>(null)
 const busy = ref(false)
@@ -407,6 +435,17 @@ const rules = ref(emptyRules())
 const requestRestartOnPublish = ref(false)
 const hasDraft = computed(() => !!scope.value && rules.value !== scope.value.rules)
 const restoreRevision = ref('')
+const deviceSearch = ref('')
+const hasAliases = computed(() => profileStore.isSystemAdmin && devices.value.some(device => device.aliases?.length))
+function registrationLabel(device: Device): string {
+  if (!profileStore.isSystemAdmin || !device.aliases?.length) return deviceLabel(device)
+  return device.aliases.map(peer => peer.hostname ? `${peer.hostname} (${peer.id})` : peer.id).join(', ')
+}
+const matchingDevices = computed(() => {
+  const query = deviceSearch.value.toLowerCase()
+  if (!query || !hasAliases.value) return devices.value
+  return devices.value.filter(device => registrationLabel(device).toLowerCase().includes(query) || device.guid.toLowerCase().includes(query))
+})
 const deviceInput = ref('')
 const selectedGuid = ref('')
 const status = ref<DeviceStatus | null>(null)
@@ -460,6 +499,28 @@ const bootstrapRequests = computed(() => {
   if (status.value?.ticket_pending || status.value?.enrollment?.disposition === 'active') return []
   return approval.value ? [approval.value] : status.value?.bootstrap_requests ?? []
 })
+const registrations = computed(() => profileStore.isSystemAdmin ? status.value?.registrations : undefined)
+const needsPeer = computed(() => registrations.value?.reason === 'duplicate'
+  && bootstrapRequests.value.some(item => item.requires_peer && !item.approved))
+const peerId = ref('')
+const peerFingerprint = ref('')
+const policyFingerprint = ref('')
+watch([deviceInput, status], () => {
+  peerId.value = ''
+  peerFingerprint.value = ''
+  policyFingerprint.value = ''
+})
+function normalizedHex(value: string): string {
+  return value.replace(/ /g, '').toLowerCase()
+}
+function canApprove(item: BootstrapRequest): boolean {
+  if (!item.requires_peer) return true
+  return needsPeer.value
+    && !!registrations.value?.peers.some(peer => peer.enabled && peer.id === peerId.value)
+    && /^[0-9a-f]{64}$/.test(normalizedHex(peerFingerprint.value))
+    && /^[0-9a-f]{64}$/.test(normalizedHex(policyFingerprint.value))
+    && normalizedHex(policyFingerprint.value) === item.fingerprint
+}
 const statusLabel = computed(() => {
   if (status.value?.ticket_pending || approval.value) return t('policy.statuses.waitingEnrollment')
   const enrollment = status.value?.enrollment
@@ -777,13 +838,17 @@ async function requestDeviceRestart(): Promise<void> {
 }
 
 async function approve(item: BootstrapRequest): Promise<void> {
-  if (!item.request_id || !status.value || !window.confirm(t('policy.devices.confirmApproval', {
+  if (!item.request_id || !status.value || !canApprove(item) || !window.confirm(t('policy.devices.confirmApproval', {
     platform: platforms[item.platform], fingerprint: item.fingerprint,
   }))) return
   await run(async () => {
     await request('post', `${devicePath(selectedGuid.value)}/bootstrap`, {
       base_revision: status.value!.revision, request_id: item.request_id,
-      fingerprint: item.fingerprint, platform: item.platform,
+      fingerprint: item.requires_peer ? normalizedHex(policyFingerprint.value) : item.fingerprint,
+      platform: item.platform,
+      ...(item.requires_peer && {
+        peer_id: peerId.value, peer_fingerprint: normalizedHex(peerFingerprint.value),
+      }),
     })
     ticket.value = null
     await readDevice()
@@ -827,7 +892,7 @@ function auditScope(event: AuditEvent): string {
   if (event.target_kind === 'template') return templates.value.find(item => item.id === event.target_id)?.name ?? event.target_id
   if (event.target_kind === 'group') return groups.value.find(group => group.id === event.target_id)?.name ?? event.target_id
   const device = devices.value.find(item => item.guid === event.target_id)
-  return device ? deviceLabel(device) : event.target_id
+  return device ? registrationLabel(device) : event.target_id
 }
 </script>
 

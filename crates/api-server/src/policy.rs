@@ -326,8 +326,16 @@ async fn put_default_template(
 }
 
 #[get("/devices")]
-async fn devices(_admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
-    reply(state.policy().devices().await)
+async fn devices(admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
+    let mut result = state.policy().devices().await.map_err(error_response)?;
+    if !admin.info.is_interactive() {
+        if let Some(devices) = result["devices"].as_array_mut() {
+            for device in devices.iter_mut().filter_map(Value::as_object_mut) {
+                device.remove("aliases");
+            }
+        }
+    }
+    Ok(Json(result))
 }
 
 #[put("/devices/<guid>/group", format = "json", data = "<change>")]
@@ -425,8 +433,21 @@ async fn request_restart(
 }
 
 #[get("/devices/<guid>/status")]
-async fn device_status(_admin: AuthenticatedAdmin, state: &State<ApiState>, guid: &str) -> Reply {
-    reply(state.policy().status(guid).await)
+async fn device_status(admin: AuthenticatedAdmin, state: &State<ApiState>, guid: &str) -> Reply {
+    let mut result = state.policy().status(guid).await.map_err(error_response)?;
+    if !admin.info.is_interactive() {
+        if let Some(status) = result.as_object_mut() {
+            status.remove("registrations");
+        }
+        if let Some(requests) = result["bootstrap_requests"].as_array_mut() {
+            requests
+                .retain(|request| request["requires_peer"] != true || request["approved"] == true);
+            for request in requests.iter_mut().filter_map(Value::as_object_mut) {
+                request.remove("requires_peer");
+            }
+        }
+    }
+    Ok(Json(result))
 }
 
 #[get("/audit")]

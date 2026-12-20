@@ -52,6 +52,7 @@ export type Device = {
   group_id: string | null
   template_id: string | null
   effective_template_id: string | null
+  aliases?: { id: string; hostname: string | null }[]
   peer_id?: string | null
   peer_guid?: string | null
   hostname?: string | null
@@ -61,6 +62,7 @@ export type BootstrapRequest = {
   request_id: string
   fingerprint: string
   platform: 'windows' | 'macos' | 'linux'
+  requires_peer?: boolean
   approved: boolean
   expires_at: number
 }
@@ -71,6 +73,11 @@ export type DeviceStatus = {
   effective_template_id: string | null
   ticket_pending: boolean
   bootstrap_requests?: BootstrapRequest[]
+  registrations?: {
+    peers: { id: string; enabled: boolean }[]
+    same_team: boolean
+    reason: 'unique' | 'duplicate' | 'disabled' | 'team_mismatch' | 'missing'
+  }
   enrollment: {
     fingerprint: string
     authority: string
