@@ -1837,7 +1837,7 @@ async fn policy_bootstrap_duplicates_require_independent_host_and_policy_keys() 
     assert_eq!(
         status["registrations"],
         json!({
-            "peers":[{"id":"new","enabled":true},{"id":"old","enabled":true}],
+            "peers":[{"id":"new","enabled":true,"selectable":true},{"id":"old","enabled":true,"selectable":true}],
             "same_team":true,"reason":"duplicate"
         })
     );
@@ -1973,8 +1973,15 @@ async fn policy_bootstrap_duplicate_changes_invalidate_pending_and_approved_requ
         store.status(GUID).await.unwrap()["registrations"]["reason"],
         "disabled"
     );
-    sqlx::query("UPDATE peer SET status = 1, team_guid = ? WHERE id = 'b'")
+    let foreign = Uuid::new_v4();
+    sqlx::query("INSERT INTO team(guid,name,email,info) VALUES (?, 'Other', 'other', '{}')")
+        .bind(foreign.as_bytes().as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE peer SET status = 1, team_guid = CASE id WHEN 'b' THEN ? ELSE ? END")
         .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .bind(foreign.as_bytes().as_slice())
         .execute(&state.db.pool)
         .await
         .unwrap();
@@ -1982,7 +1989,23 @@ async fn policy_bootstrap_duplicate_changes_invalidate_pending_and_approved_requ
     let status = store.status(GUID).await.unwrap();
     assert_eq!(status["registrations"]["reason"], "team_mismatch");
     assert_eq!(status["registrations"]["same_team"], false);
+    sqlx::query("INSERT INTO policy_device(guid,team_guid) VALUES (?, ?)")
+        .bind(GUID)
+        .bind(foreign.as_bytes().as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE peer SET team_guid = NULL WHERE id = 'a'")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
     sqlx::query("UPDATE peer SET team_guid = NULL")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    sqlx::query("UPDATE policy_device SET team_guid = NULL")
         .execute(&state.db.pool)
         .await
         .unwrap();
@@ -1998,4 +2021,69 @@ async fn policy_bootstrap_duplicate_changes_invalidate_pending_and_approved_requ
         store.status(GUID).await.unwrap()["bootstrap_requests"][0]["approved"],
         false
     );
+}
+
+#[tokio::test]
+async fn policy_bootstrap_legacy_alias_cannot_be_selected_over_assigned_peers() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let poll = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    let team = crate::DEFAULT_TEAM_GUID_BYTES;
+    sqlx::query(
+        "INSERT INTO peer(guid,id,uuid,pk,team_guid) VALUES
+         (randomblob(16),'a',?1,zeroblob(32),NULL),
+         (randomblob(16),'b',?1,?2,?3),
+         (randomblob(16),'c',?1,randomblob(32),?3)",
+    )
+    .bind(BASE64_STANDARD.decode(GUID).unwrap())
+    .bind([0xabu8; 32].as_slice())
+    .bind(team.as_slice())
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(poll().await.unwrap(), json!({"state":"pending"}));
+    sqlx::query("INSERT INTO policy_device(guid,team_guid) VALUES (?, ?)")
+        .bind(GUID)
+        .bind(team.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), json!({"state":"pending"}));
+    let status = store.status(GUID).await.unwrap();
+    assert_eq!(
+        status["registrations"],
+        json!({
+            "reason":"duplicate","same_team":false,
+            "peers":[
+                {"id":"a","enabled":true,"selectable":false},
+                {"id":"b","enabled":true,"selectable":true},
+                {"id":"c","enabled":true,"selectable":true}
+            ]
+        })
+    );
+    let approve = |id: &str, host: &str| {
+        let request = json!({
+            "base_revision":"0","request_id":status["bootstrap_requests"][0]["request_id"],
+            "fingerprint":sha256_hex(key.0.as_ref()),"platform":"linux",
+            "peer_id":id,"peer_fingerprint":host
+        });
+        store.approve_bootstrap(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(request).unwrap(),
+        )
+    };
+    assert!(matches!(
+        approve("a", &"00".repeat(32)).await,
+        Err(PolicyError::NotFound)
+    ));
+    approve("b", &"ab".repeat(32)).await.unwrap();
+    let enrolled = poll().await.unwrap();
+    assert!(enrolled["enrollment_id"].is_string());
+    assert_eq!(poll().await.unwrap(), enrolled);
 }

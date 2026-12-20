@@ -75,7 +75,7 @@ export type DeviceStatus = {
   ticket_pending: boolean
   bootstrap_requests?: BootstrapRequest[]
   registrations?: {
-    peers: { id: string; enabled: boolean }[]
+    peers: { id: string; enabled: boolean; selectable?: boolean }[]
     same_team: boolean
     reason: 'unique' | 'duplicate' | 'disabled' | 'team_mismatch' | 'missing'
   }

@@ -273,9 +273,11 @@
               <ul>
                 <li v-for="peer in registrations.peers" :key="peer.id" class="break-all">
                   {{ peer.id }} · {{ t(peer.enabled ? 'policy.devices.peerEnabled' : 'policy.devices.peerDisabled') }}
+                  <span v-if="registrations.reason === 'duplicate' && peer.selectable === false"> · {{ t('policy.devices.unassignedPeer') }}</span>
                 </li>
               </ul>
-              <p>{{ t(registrations.same_team ? 'policy.devices.sameTeam' : 'policy.devices.mixedTeams') }}</p>
+              <p v-if="registrations.reason === 'duplicate' && !registrations.same_team">{{ t('policy.devices.assignedOnly') }}</p>
+              <p v-else>{{ t(registrations.same_team ? 'policy.devices.sameTeam' : 'policy.devices.mixedTeams') }}</p>
               <p v-if="registrations.reason !== 'duplicate'">{{ t('policy.devices.ineligiblePeers') }}</p>
             </section>
             <section v-if="bootstrapRequests.length" class="space-y-2 rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm">
@@ -516,7 +518,7 @@ function normalizedHex(value: string): string {
 function canApprove(item: BootstrapRequest): boolean {
   if (!item.requires_peer) return true
   return needsPeer.value
-    && !!registrations.value?.peers.some(peer => peer.enabled && peer.id === peerId.value)
+    && !!registrations.value?.peers.some(peer => peer.enabled && peer.selectable !== false && peer.id === peerId.value)
     && /^[0-9a-f]{64}$/.test(normalizedHex(peerFingerprint.value))
     && /^[0-9a-f]{64}$/.test(normalizedHex(policyFingerprint.value))
     && normalizedHex(policyFingerprint.value) === item.fingerprint

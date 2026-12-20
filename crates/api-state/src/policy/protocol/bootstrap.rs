@@ -19,12 +19,14 @@ pub struct BootstrapApproval {
 struct Registration {
     id: String,
     enabled: bool,
+    #[sqlx(default)]
+    selectable: bool,
     #[serde(skip)]
     guid: Vec<u8>,
     #[serde(skip)]
     team_guid: Option<Vec<u8>>,
     #[serde(skip)]
-    compatible: bool,
+    policy_team: Option<Vec<u8>>,
 }
 
 #[derive(Serialize)]
@@ -34,6 +36,8 @@ struct Registrations {
     reason: &'static str,
     #[serde(skip)]
     uuid: Vec<u8>,
+    #[serde(skip)]
+    team: Option<Vec<u8>>,
 }
 
 impl Registrations {
@@ -41,9 +45,9 @@ impl Registrations {
         let uuid = BASE64_STANDARD
             .decode(guid)
             .map_err(|_| PolicyError::Forbidden)?;
-        let peers: Vec<Registration> = sqlx::query_as(
+        let mut peers: Vec<Registration> = sqlx::query_as(
             "SELECT p.id, p.guid, p.status = 1 AS enabled, p.team_guid,
-                    d.team_guid IS NULL OR d.team_guid IS p.team_guid AS compatible
+                    d.team_guid AS policy_team
              FROM peer p LEFT JOIN policy_device d ON d.guid = ?
              WHERE p.uuid = ? ORDER BY p.id",
         )
@@ -54,9 +58,16 @@ impl Registrations {
         let same_team = peers
             .windows(2)
             .all(|pair| pair[0].team_guid == pair[1].team_guid);
+        // An unassigned alias can coexist with one assigned team, but cannot
+        // provide the host identity or satisfy a policy team restriction.
+        let team = peers.iter().find_map(|p| p.team_guid.clone());
+        let team_mismatch = peers.iter().any(|p| {
+            (p.team_guid.is_some() && p.team_guid != team)
+                || (p.policy_team.is_some() && p.policy_team != team)
+        });
         let reason = if peers.is_empty() {
             "missing"
-        } else if !same_team || peers.iter().any(|p| !p.compatible) {
+        } else if team_mismatch {
             "team_mismatch"
         } else if peers.iter().any(|p| !p.enabled) {
             "disabled"
@@ -65,11 +76,15 @@ impl Registrations {
         } else {
             "duplicate"
         };
+        for peer in &mut peers {
+            peer.selectable = matches!(reason, "unique" | "duplicate") && peer.team_guid == team;
+        }
         Ok(Self {
             peers,
             same_team,
             reason,
             uuid,
+            team,
         })
     }
 
@@ -190,7 +205,8 @@ impl PolicyStore<'_> {
                  FROM policy_bootstrap_candidate c JOIN peer p ON p.uuid = c.uuid
                  WHERE c.device_guid = ? AND c.uuid = ? AND c.request_id = ? AND c.fingerprint = ?
                    AND c.platform = ? AND c.authority = ? AND c.signer_sha256 = ? AND c.expires_at > unixepoch()
-                   AND p.id = ? COLLATE BINARY AND length(p.pk) = 32 AND hex(p.pk) = ?",
+                   AND p.id = ? COLLATE BINARY AND length(p.pk) = 32 AND hex(p.pk) = ?
+                   AND p.team_guid IS ?",
             )
             .bind(REQUEST_TTL)
             .bind(guid)
@@ -202,6 +218,7 @@ impl PolicyStore<'_> {
             .bind(&signer.fingerprint)
             .bind(id)
             .bind(host_key.to_ascii_uppercase())
+            .bind(registrations.team.as_deref())
             .execute(&mut *tx)
             .await?
         };
@@ -274,7 +291,8 @@ impl PolicyStore<'_> {
                AND (b.enrollment_id IS NOT NULL OR b.expires_at > unixepoch())
                AND ((?7 AND c.uuid = p.uuid AND c.device_guid = b.device_guid AND c.public_key = b.public_key
                      AND c.platform = b.platform AND c.authority = b.authority AND c.signer_sha256 = b.signer_sha256)
-                    OR (NOT ?7 AND c.request_id IS NULL))",
+                    OR (NOT ?7 AND c.request_id IS NULL))
+               AND p.team_guid IS ?8",
         )
         .bind(guid)
         .bind(&registrations.uuid)
@@ -283,6 +301,7 @@ impl PolicyStore<'_> {
         .bind(&signer.authority)
         .bind(&signer.fingerprint)
         .bind(peer.is_none())
+        .bind(registrations.team.as_deref())
         .fetch_optional(&mut *tx)
         .await?;
         let Some((enrollment_id,)) = approval else {
