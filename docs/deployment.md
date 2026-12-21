@@ -210,23 +210,33 @@ The installed Windows, macOS or Linux service in a managed build requests enroll
 HTTPS authority (`TCDESK_POLICY_AUTHORITY`). This must match `POLICY_AUTHORITY`. Let the service start
 before running `--policy identity`. A pre-existing local identity can require manual enrollment.
 
-1. Sign in to the console as a system administrator. Check that the desktop is registered and enabled
-   on this server. In **Managed settings > Devices and groups**, select it under **Known device**.
-   Use **Load status** to refresh the requests.
-2. On the desktop, open **Settings > General > Managed settings**. Read the device policy key's SHA-256
-   fingerprint there or obtain it from the local administrator over a trusted channel. A hostname or
-   device ID alone cannot establish which key belongs to that machine.
-3. Under **Automatic enrollment**, choose **Approve enrollment** only for the matching platform and
-   fingerprint. Check all 64 characters in the confirmation prompt. If none match, leave the requests
-   unapproved.
-4. The service enrolls on its next successful poll without a command, URL or ticket on the desktop.
-   Use **Load status** to check the received revision and last sync. Approval grants no tenant access
-   and leaves managed device passwords disabled.
+Update the API and console together. For [automatic password setup](#managed-device-passwords),
+the device administrator must authorize this authority before the service first starts.
+
+1. As a system administrator, check that the host is registered and enabled. Open **Managed settings >
+   Device assignment and enrollment**, choose the device and select **Load status**.
+2. Check the current ID in **Settings > About** on the desktop or obtain it through a trusted channel.
+   Under **Automatic enrollment**, select that **TcDesk ID** once. A verified request offers only the
+   ID proven by the desktop host and machine policy keys.
+3. Select **Approve enrollment**. Check the platform, ID and any notice granting system administrators
+   access to a separate device password. Approval grants no tenant access.
+4. For a legacy request without host proof, also compare both fingerprint excerpts in the confirmation
+   with **Settings > About** and **Settings > General > Managed settings** on the same desktop.
+   Cancel if you cannot verify all three values. No ID or fingerprint needs to be typed or pasted.
+
+On its next successful poll the service enrolls and applies signed settings automatically. Use
+**Load status** to check the received revision and last sync. The desktop keeps the last verified
+settings offline. Permission changes apply to new connections. Startup settings require a restart.
 
 The server accepts up to four requests per device GUID. A pending request expires 24 hours after
 the last proof from that key. An approval is valid for 24 hours. Use **Cancel approval** before
 enrollment or **Revoke enrollment** afterwards. If the enrollment reply is lost, the same key can recover
-it until the first successful sync or revocation.
+it until the first successful sync or revocation if the request still matches the approval.
+
+If the device administrator withdraws password authorization before the service redeems an approval,
+a settings-only request cannot use that approval. Cancel it or wait for it to expire and approve the
+new request. If the server already enrolled the device but the reply was lost, revoke that enrollment
+before approving a replacement. A device that completed enrollment keeps its managed settings.
 
 ### Enroll manually with a ticket
 
@@ -265,7 +275,19 @@ continues with the signing key.
 
 ### Managed device passwords
 
-Serve the API and console over HTTPS. After enrollment, start the installed desktop host and run
+Serve the API and console over HTTPS. Automatic password setup is off by default. Before the first
+automatic enrollment attempt, the device administrator can set `ManagedDevicePasswordAuthority` to
+the exact HTTPS origin in `POLICY_AUTHORITY`, without a trailing slash. Use a 64-bit Windows
+`REG_SZ` under `HKLM\Software\Policies\TonyCloud\TcDesk`, a forced macOS string in
+`org.tonycloud.tcdesk`, or a root-owned Linux file `/etc/tcdesk/managed-device-password-authority`
+containing the origin. On Linux only root may write the file and its parent directories.
+
+Only verified requests with this authorization can include password setup in the approval.
+The service requests a separate password after enrollment. Only system administrators can view it.
+Removing the machine policy stops fleet password logins and the service clears the grant at the next
+sync. Adding the policy to an existing enrollment does not grant access.
+
+For a manual grant after enrollment, start the installed desktop host and run
 `--policy enable-device-password` as a local administrator. This gives system administrators access
 to the password. To include administrators of the device's current tenant, supply its UUID as
 `--policy enable-device-password <tenant-guid>`. Signing in or assigning a device alone grants no access.

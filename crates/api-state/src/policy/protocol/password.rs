@@ -210,7 +210,11 @@ impl PolicyStore<'_> {
             || consent.peer_id.contains('\0')
             || proof.ticket_sha256.is_some()
             || proof.effective_sources.is_some()
-            || !matches!(proof.status.as_str(), "enable" | "sync" | "disable")
+            || !matches!(
+                proof.status.as_str(),
+                "enable" | "sync" | "disable" | "provision"
+            )
+            || (proof.status == "provision" && tenant.is_some())
         {
             return Err(PolicyError::Forbidden);
         }
@@ -281,6 +285,25 @@ impl PolicyStore<'_> {
                 .bind(&consent.consent_id)
                 .bind(TTL)
                 .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            } else if proof.status == "provision" {
+                // Only a fresh fleet enrollment seeds this identity. A retry
+                // with an active consent falls through to the normal renewal.
+                sqlx::query(
+                    "UPDATE policy_device_password SET epoch = hex(randomblob(32)),
+                         consent_id = ?, expires_at = unixepoch() + ?
+                     WHERE enrollment_id = ? AND peer_guid = ? AND peer_id = ? AND peer_pk = ?
+                       AND peer_team IS ? AND approved_team IS NULL
+                       AND consent_id IS NULL AND expires_at IS NULL",
+                )
+                .bind(&consent.consent_id)
+                .bind(TTL)
+                .bind(id)
+                .bind(&guid)
+                .bind(&consent.peer_id)
+                .bind(peer_key.as_ref())
+                .bind(team)
                 .execute(&mut *tx)
                 .await?;
             }

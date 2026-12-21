@@ -3,6 +3,9 @@ use crate::{ApiState, UserPasswordInfo};
 use std::path::PathBuf;
 use utils::AddUserRequest;
 
+#[path = "legacy_selection.rs"]
+mod legacy_selection;
+
 const GUID: &str = "Zml4dHVyZS1tYWNoaW5lLWd1aWQ=";
 const ORIGIN: &str = "https://policy.example.invalid";
 
@@ -1373,6 +1376,10 @@ async fn policy_device_password_requires_live_machine_consent_and_interactive_ad
         assert!(reply["sealed_password"].is_null());
         assert!(reveal(&system).await.is_err());
     }
+    let provision = send(request("provision", consent.clone()).await)
+        .await
+        .unwrap();
+    assert!(lease(provision)["sealed_password"].is_null());
     let enable = request("enable", consent.clone()).await;
     let before = now().unwrap();
     let reply = lease(send(enable.clone()).await.unwrap());
@@ -1413,6 +1420,8 @@ async fn policy_device_password_requires_live_machine_consent_and_interactive_ad
         .unwrap();
     let current = reveal(&tenant).await.unwrap();
     assert_ne!(current["password"], password);
+    let provision = send(request("provision", old.clone()).await).await.unwrap();
+    assert!(lease(provision)["sealed_password"].is_null());
     assert_eq!(current, reveal(&system).await.unwrap());
     assert!(reveal(&other).await.is_err());
     assert!(
@@ -1837,7 +1846,10 @@ async fn policy_bootstrap_duplicates_require_independent_host_and_policy_keys() 
     assert_eq!(
         status["registrations"],
         json!({
-            "peers":[{"id":"new","enabled":true,"selectable":true},{"id":"old","enabled":true,"selectable":true}],
+            "peers":[
+                {"id":"new","enabled":true,"selectable":true,"host_check":"abab abab … abab abab"},
+                {"id":"old","enabled":true,"selectable":true,"host_check":"0000 0000 … 0000 0000"}
+            ],
             "same_team":true,"reason":"duplicate"
         })
     );
@@ -2037,7 +2049,7 @@ async fn policy_bootstrap_legacy_alias_cannot_be_selected_over_assigned_peers() 
         "INSERT INTO peer(guid,id,uuid,pk,team_guid) VALUES
          (randomblob(16),'a',?1,zeroblob(32),NULL),
          (randomblob(16),'b',?1,?2,?3),
-         (randomblob(16),'c',?1,randomblob(32),?3)",
+         (randomblob(16),'c',?1,zeroblob(32),?3)",
     )
     .bind(BASE64_STANDARD.decode(GUID).unwrap())
     .bind([0xabu8; 32].as_slice())
@@ -2060,8 +2072,8 @@ async fn policy_bootstrap_legacy_alias_cannot_be_selected_over_assigned_peers() 
             "reason":"duplicate","same_team":false,
             "peers":[
                 {"id":"a","enabled":true,"selectable":false},
-                {"id":"b","enabled":true,"selectable":true},
-                {"id":"c","enabled":true,"selectable":true}
+                {"id":"b","enabled":true,"selectable":true,"host_check":"abab abab … abab abab"},
+                {"id":"c","enabled":true,"selectable":true,"host_check":"0000 0000 … 0000 0000"}
             ]
         })
     );
@@ -2115,6 +2127,16 @@ fn host_proof(
     id: &str,
     host: &(sign::PublicKey, sign::SecretKey),
 ) -> DeviceRequest {
+    host_request(signer, key, id, host, false)
+}
+
+fn host_request(
+    signer: &Signer,
+    key: &(sign::PublicKey, sign::SecretKey),
+    id: &str,
+    host: &(sign::PublicKey, sign::SecretKey),
+    fleet: bool,
+) -> DeviceRequest {
     let challenge = challenge(signer, "bootstrap", None);
     let catalog_hash = &catalog().unwrap().sha256;
     let pk = BASE64_STANDARD.encode(host.0.as_ref());
@@ -2129,12 +2151,17 @@ fn host_proof(
         pk
     ]))
     .unwrap();
-    let signature = sign::sign_detached(
-        &signed_bytes(b"TcDesk/policy/v1/bootstrap-host\0", &payload),
-        &host.1,
-    );
+    let (status, prefix): (_, &[u8]) = if fleet {
+        (
+            "enrolling-host-fleet",
+            b"TcDesk/policy/v1/bootstrap-host-fleet\0",
+        )
+    } else {
+        ("enrolling-host", b"TcDesk/policy/v1/bootstrap-host\0")
+    };
+    let signature = sign::sign_detached(&signed_bytes(prefix, &payload), &host.1);
     let bytes = serde_json::to_vec(&json!({
-        "schema_version":1, "operation":"bootstrap", "status":"enrolling-host", "authority":ORIGIN,
+        "schema_version":1, "operation":"bootstrap", "status":status, "authority":ORIGIN,
         "device_guid":GUID, "platform":"linux", "catalog_sha256":catalog_hash, "nonce":challenge["nonce"],
         "public_key":BASE64_STANDARD.encode(key.0.as_ref()),
         "bootstrap_host":{"peer_id":id,"peer_public_key":pk,"signature":BASE64_STANDARD.encode(signature.to_bytes())}
@@ -2334,4 +2361,196 @@ async fn policy_bootstrap_host_singleton_invalidates_on_peer_change_and_honors_m
     .await
     .unwrap();
     assert_eq!(poll().await.unwrap(), legacy().await.unwrap());
+}
+
+#[tokio::test]
+async fn policy_fleet_pending_request_can_withdraw_but_cannot_upgrade_ordinary_approval() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let host = sign::gen_keypair();
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk) VALUES(randomblob(16),'host',?,?)")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(host.0.as_ref())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let poll = |fleet| store.bootstrap(&signer, host_request(&signer, &key, "host", &host, fleet));
+    let request = || async { store.status(GUID).await.unwrap()["bootstrap_requests"][0].clone() };
+    let approve = |body| {
+        store.approve_bootstrap(&admin, &signer, GUID, serde_json::from_value(body).unwrap())
+    };
+    poll(true).await.unwrap();
+    let pending = request().await;
+    assert_eq!(pending["managed_password_requested"], true);
+    poll(false).await.unwrap();
+    let ordinary = request().await;
+    assert_ne!(ordinary["request_id"], pending["request_id"]);
+    assert!(ordinary.get("managed_password_requested").is_none());
+    let mut approval = json!({
+        "base_revision":"0", "request_id":ordinary["request_id"], "platform":"linux", "peer_id":"host"
+    });
+    approval["managed_password"] = json!(true);
+    assert!(approve(approval.clone()).await.is_err());
+    approval.as_object_mut().unwrap().remove("managed_password");
+    approve(approval).await.unwrap();
+    assert!(poll(true).await.is_err());
+    assert!(poll(false).await.unwrap()["enrollment_id"].is_string());
+}
+
+#[tokio::test]
+async fn policy_fleet_password_requires_approved_host_and_only_provisions_once() {
+    use sodiumoxide::crypto::sealedbox;
+
+    for withdraw in [false, true] {
+        let temp = Sandbox::new();
+        let state = temp.state().await;
+        let store = state.policy();
+        let mut signer = fixture_signer();
+        signer.password_key = Some(hmacsha256::gen_key());
+        let admin = bootstrap_admin(&state).await;
+        let key = sign::gen_keypair();
+        let host = sign::gen_keypair();
+        let alias = sign::gen_keypair();
+        let guid = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO peer(guid,id,uuid,pk,team_guid)
+             VALUES(?1,'host',?2,?3,?4),(randomblob(16),'alias',?2,?5,NULL)",
+        )
+        .bind(guid.as_bytes().as_slice())
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(host.0.as_ref())
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .bind(alias.0.as_ref())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let poll =
+            |fleet| store.bootstrap(&signer, host_request(&signer, &key, "host", &host, fleet));
+        poll(true).await.unwrap();
+        let pending = &store.status(GUID).await.unwrap()["bootstrap_requests"][0];
+        let mut body = json!({
+            "base_revision":"0", "request_id":pending["request_id"], "platform":"linux", "peer_id":"host"
+        });
+        let approve = |body| {
+            store.approve_bootstrap(&admin, &signer, GUID, serde_json::from_value(body).unwrap())
+        };
+        assert!(approve(body.clone()).await.is_err());
+        body["managed_password"] = json!(true);
+        approve(body).await.unwrap();
+        assert!(poll(false).await.is_err());
+        let receipt = poll(true).await.unwrap();
+        let id = receipt["enrollment_id"].as_str().unwrap();
+        let snapshot = check_snapshot(&receipt["snapshot"], &signer.public).unwrap();
+        let revision = snapshot["revision"].as_str().unwrap();
+        let sync = device_proof(
+            &key.0,
+            &key.1,
+            &challenge(&signer, "sync", Some(id)),
+            None,
+            Some(id),
+            Some((revision, None)),
+            "applied",
+        );
+        store
+            .sync(&signer, serde_json::from_value(sync).unwrap())
+            .await
+            .unwrap();
+        let reveal = |actor| {
+            store.reveal_device_password(
+                &signer,
+                actor,
+                PasswordReveal {
+                    peer_guid: guid.to_string(),
+                },
+            )
+        };
+        assert!(reveal(&admin).await.is_err());
+        let send = |status: &'static str, consent: Value| {
+            let (store, signer, key) = (&store, &signer, &key);
+            async move {
+                let nonce = store.challenge(signer, serde_json::from_value(json!({
+                    "operation":"password","authority":ORIGIN,"device_guid":GUID,"enrollment_id":id
+                })).unwrap()).await.unwrap();
+                let bytes = serde_json::to_vec(&json!({
+                    "schema_version":1,"operation":"password","authority":ORIGIN,"platform":"linux",
+                    "device_guid":GUID,"enrollment_id":id,"nonce":nonce["nonce"],
+                    "public_key":BASE64_STANDARD.encode(key.0.as_ref()),"catalog_sha256":catalog().unwrap().sha256,
+                    "applied_revision":revision,"status":status,"device_password":consent
+                })).unwrap();
+                let signature = sign::sign_detached(&signed_bytes(PROOF_PREFIX, &bytes), &key.1);
+                let request = DeviceRequest {
+                    payload: BASE64_STANDARD.encode(bytes),
+                    signature: BASE64_STANDARD.encode(signature.to_bytes()),
+                    challenge: serde_json::from_value(nonce["challenge"].clone()).unwrap(),
+                };
+                let signed = store.device_password(signer, request).await?;
+                let (bytes, _) = signed.decode(4096).unwrap();
+                Ok::<_, PolicyError>(serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        let consent = json!({
+            "peer_id":"host","peer_public_key":BASE64_STANDARD.encode(host.0.as_ref()),
+            "consent_id":Uuid::new_v4().to_string(),"tenant_guid":null,
+        });
+        if withdraw {
+            send("disable", consent.clone()).await.unwrap();
+            assert!(send("provision", consent).await.unwrap()["sealed_password"].is_null());
+            assert!(reveal(&admin).await.is_err());
+            continue;
+        }
+        let mut wrong = consent.clone();
+        wrong["tenant_guid"] = json!(Uuid::from_bytes(crate::DEFAULT_TEAM_GUID_BYTES).to_string());
+        assert!(send("provision", wrong).await.is_err());
+        let mut wrong = consent.clone();
+        wrong["peer_id"] = json!("alias");
+        wrong["peer_public_key"] = json!(BASE64_STANDARD.encode(alias.0.as_ref()));
+        assert!(send("provision", wrong).await.unwrap()["sealed_password"].is_null());
+        send("provision", consent.clone()).await.unwrap();
+        let first = reveal(&admin).await.unwrap();
+        let api_key = state
+            .create_api_key(
+                &admin,
+                &serde_json::from_value(json!({"name":"test","scopes":["policy:write"]})).unwrap(),
+                false,
+            )
+            .await
+            .unwrap();
+        let principal = state.authenticate_api_key(&api_key.secret).await.unwrap();
+        assert!(matches!(
+            reveal(&principal).await,
+            Err(PolicyError::Forbidden)
+        ));
+        let retry = send("provision", consent.clone()).await.unwrap();
+        let bytes = BASE64_STANDARD
+            .decode(retry["sealed_password"].as_str().unwrap())
+            .unwrap();
+        let opened = sealedbox::open(
+            &bytes,
+            &sign::to_curve25519_pk(&host.0).unwrap(),
+            &sign::to_curve25519_sk(&host.1).unwrap(),
+        )
+        .unwrap();
+        let password = std::str::from_utf8(&opened).unwrap();
+        assert!(password.len() == 24 && first["password"] == password);
+        assert!(!store
+            .audit_log()
+            .await
+            .unwrap()
+            .to_string()
+            .contains(password));
+        let mut different = consent.clone();
+        different["consent_id"] = json!(Uuid::new_v4().to_string());
+        assert!(send("provision", different).await.unwrap()["sealed_password"].is_null());
+        assert!(reveal(&admin).await.unwrap()["password"] == password);
+        sqlx::query("UPDATE policy_device_password SET expires_at = unixepoch()")
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        assert!(send("provision", consent).await.unwrap()["sealed_password"].is_null());
+        assert!(reveal(&admin).await.is_err());
+    }
 }

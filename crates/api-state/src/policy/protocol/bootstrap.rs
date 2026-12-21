@@ -5,13 +5,19 @@ const REQUEST_TTL: i64 = 24 * 60 * 60;
 const MAX_REQUESTS_PER_DEVICE: i64 = 4;
 
 const HOST_PREFIX: &[u8] = b"TcDesk/policy/v1/bootstrap-host\0";
+const FLEET_PREFIX: &[u8] = b"TcDesk/policy/v1/bootstrap-host-fleet\0";
 const HOST_REQUEST: &str = "host-v1:";
+const FLEET_REQUEST: &str = "host-v1:fleet:";
 
 // Older servers compare this column with the ordinary signing key fingerprint.
 // They must never approve or redeem a host-bound request as a legacy singleton.
-fn host_signer(signer: &Signer) -> String {
+fn host_signer(signer: &Signer, fleet: bool) -> String {
     sha256_hex(&signed_bytes(
-        b"TcDesk/policy/v1/bootstrap-host-signer\0",
+        if fleet {
+            b"TcDesk/policy/v1/bootstrap-host-fleet-signer\0"
+        } else {
+            b"TcDesk/policy/v1/bootstrap-host-signer\0"
+        },
         signer.public.as_ref(),
     ))
 }
@@ -46,7 +52,12 @@ impl HostProof {
             &self.peer_id,
             &self.peer_public_key,
         ))?;
-        if !sign::verify_detached(&signature, &signed_bytes(HOST_PREFIX, &payload), &key) {
+        let prefix = if proof.status == "enrolling-host-fleet" {
+            FLEET_PREFIX
+        } else {
+            HOST_PREFIX
+        };
+        if !sign::verify_detached(&signature, &signed_bytes(prefix, &payload), &key) {
             return Err(PolicyError::Forbidden);
         }
         Ok(key)
@@ -61,6 +72,14 @@ pub enum BootstrapApproval {
         request_id: String,
         platform: String,
         peer_id: String,
+        managed_password: Option<bool>,
+    },
+    Legacy {
+        base_revision: String,
+        request_id: String,
+        platform: String,
+        peer_id: String,
+        confirm_legacy: bool,
     },
     Manual {
         base_revision: String,
@@ -78,6 +97,9 @@ struct Registration {
     enabled: bool,
     #[sqlx(default)]
     selectable: bool,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_check: Option<String>,
     #[serde(skip)]
     guid: Vec<u8>,
     #[serde(skip)]
@@ -197,7 +219,20 @@ impl PolicyStore<'_> {
         conn: &mut SqliteConnection,
         guid: &str,
     ) -> Result<Value, PolicyError> {
-        Ok(json!(Registrations::load(conn, guid).await?))
+        let mut registrations = Registrations::load(conn, guid).await?;
+        for peer in &mut registrations.peers {
+            if peer.selectable && !peer.id.is_empty() && peer.pk.len() == 32 {
+                let key = sodiumoxide::hex::encode(&peer.pk);
+                peer.host_check = Some(format!(
+                    "{} {} … {} {}",
+                    &key[..4],
+                    &key[4..8],
+                    &key[56..60],
+                    &key[60..]
+                ));
+            }
+        }
+        Ok(json!(registrations))
     }
 
     pub async fn approve_bootstrap(
@@ -210,13 +245,32 @@ impl PolicyStore<'_> {
         if !admin.is_system_admin() {
             return Err(PolicyError::Forbidden);
         }
+        let host = matches!(request, BootstrapApproval::Host { .. });
         let (base, request_id, platform, peer_id, manual) = match request {
             BootstrapApproval::Host {
                 base_revision,
                 request_id,
                 platform,
                 peer_id,
-            } => (base_revision, request_id, platform, Some(peer_id), None),
+                managed_password,
+            } => {
+                if managed_password != request_id.starts_with(FLEET_REQUEST).then_some(true) {
+                    return Err(PolicyError::Forbidden);
+                }
+                (base_revision, request_id, platform, Some(peer_id), None)
+            }
+            BootstrapApproval::Legacy {
+                base_revision,
+                request_id,
+                platform,
+                peer_id,
+                confirm_legacy,
+            } => {
+                if !confirm_legacy {
+                    return Err(PolicyError::Forbidden);
+                }
+                (base_revision, request_id, platform, Some(peer_id), None)
+            }
             BootstrapApproval::Manual {
                 base_revision,
                 request_id,
@@ -232,7 +286,7 @@ impl PolicyStore<'_> {
                 Some((fingerprint, peer_fingerprint)),
             ),
         };
-        if request_id.starts_with(HOST_REQUEST) != manual.is_none() {
+        if request_id.starts_with(HOST_REQUEST) != host {
             return Err(PolicyError::NotFound);
         }
         let target = Scope::parse("device", guid)?;
@@ -257,7 +311,7 @@ impl PolicyStore<'_> {
                 return Err(PolicyError::Forbidden);
             }
         }
-        let approved = if manual.is_none() || peer.is_some() {
+        let approved = if host || peer.is_some() {
             let host_hash;
             let (peer, fingerprint, signer_hash) = if let Some((fingerprint, peer_fingerprint)) =
                 manual
@@ -281,11 +335,16 @@ impl PolicyStore<'_> {
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(PolicyError::NotFound)?;
-                host_hash = host_signer(signer);
+                let signer_hash = if host {
+                    host_hash = host_signer(signer, request_id.starts_with(FLEET_REQUEST));
+                    &host_hash
+                } else {
+                    &signer.fingerprint
+                };
                 (
                     selected.guid.as_slice(),
                     sha256_hex(&public_key),
-                    &host_hash,
+                    signer_hash,
                 )
             };
             sqlx::query(
@@ -304,8 +363,24 @@ impl PolicyStore<'_> {
             .execute(&mut *tx)
             .await?
         } else {
-            let (Some(id), Some((fingerprint, Some(host_key)))) = (peer_id, manual) else {
-                return Err(PolicyError::NotFound);
+            let id = peer_id.ok_or(PolicyError::NotFound)?;
+            let (fingerprint, host_key) = if let Some((fingerprint, host_key)) = manual {
+                (fingerprint, host_key.ok_or(PolicyError::NotFound)?)
+            } else {
+                // The operator attests to the pairing. A legacy policy key cannot prove host identity.
+                let selected = registrations.select(&id)?;
+                let public_key: Vec<u8> = sqlx::query_scalar(
+                    "SELECT public_key FROM policy_bootstrap_candidate WHERE request_id = ? AND device_guid = ?",
+                )
+                .bind(&request_id)
+                .bind(guid)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(PolicyError::NotFound)?;
+                (
+                    sha256_hex(&public_key),
+                    sodiumoxide::hex::encode(&selected.pk),
+                )
             };
             // About displays the raw host public key in space-separated hex groups.
             let host_key = host_key.replace(' ', "");
@@ -366,7 +441,11 @@ impl PolicyStore<'_> {
             "bootstrap",
             &target,
             revision,
-            "approved",
+            if request_id.starts_with(FLEET_REQUEST) {
+                "approved_with_managed_password"
+            } else {
+                "approved"
+            },
             None,
         )
         .await?;
@@ -386,8 +465,9 @@ impl PolicyStore<'_> {
         let platform = proof.validate(signer, Operation::Bootstrap)?;
         let challenge = Challenge::verify(request.challenge, signer, &proof)?;
         let fingerprint = sha256_hex(key.as_ref());
+        let fleet = proof.status == "enrolling-host-fleet";
         let host = match (&proof.bootstrap_host, proof.status.as_str()) {
-            (Some(host), "enrolling-host") => {
+            (Some(host), "enrolling-host" | "enrolling-host-fleet") => {
                 Some((&host.peer_id, host.verify(&proof, &fingerprint)?))
             }
             (None, "enrolling") => None,
@@ -421,7 +501,7 @@ impl PolicyStore<'_> {
         }
         expire_requests(&mut tx).await?;
         // A client presenting both proofs can also finish an older approval for the same host.
-        let host_hash = selected.map(|_| host_signer(signer));
+        let host_hash = selected.map(|_| host_signer(signer, fleet));
         let approval: Option<(Option<String>,)> = sqlx::query_as(
             "SELECT b.enrollment_id FROM policy_bootstrap b JOIN peer p ON p.guid = b.peer_guid
              LEFT JOIN policy_bootstrap_candidate c ON c.request_id = b.request_id
@@ -429,6 +509,7 @@ impl PolicyStore<'_> {
                AND b.authority = ?5 AND b.approved = 1
                AND (b.enrollment_id IS NOT NULL OR b.expires_at > unixepoch())
                AND p.team_guid IS ?8 AND (?9 IS NULL OR b.peer_guid = ?9)
+               AND (b.request_id GLOB 'host-v1:fleet:*') = ?11
                AND ((b.signer_sha256 = ?10 AND b.request_id GLOB 'host-v1:*')
                     OR (b.signer_sha256 = ?6 AND b.request_id NOT GLOB 'host-v1:*'
                         AND ((?7 AND c.uuid = p.uuid AND c.device_guid = b.device_guid AND c.public_key = b.public_key
@@ -445,6 +526,7 @@ impl PolicyStore<'_> {
         .bind(registrations.team.as_deref())
         .bind(selected)
         .bind(host_hash.as_deref())
+        .bind(fleet)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((enrollment_id,)) = approval else {
@@ -484,7 +566,23 @@ impl PolicyStore<'_> {
                         .execute(&mut *tx)
                         .await?;
                 }
-                request_id.insert_str(0, HOST_REQUEST);
+                if !fleet {
+                    // A fresh ordinary proof can withdraw a pending fleet request.
+                    sqlx::query(
+                        "DELETE FROM policy_bootstrap WHERE device_guid = ? AND fingerprint = ?
+                         AND platform = ? AND approved = 0 AND authority = ? AND signer_sha256 = ?
+                         AND peer_guid = ? AND request_id GLOB 'host-v1:fleet:*'",
+                    )
+                    .bind(guid)
+                    .bind(&fingerprint)
+                    .bind(platform)
+                    .bind(&signer.authority)
+                    .bind(host_signer(signer, true))
+                    .bind(selected)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                request_id.insert_str(0, if fleet { FLEET_REQUEST } else { HOST_REQUEST });
             }
             let peer = selected.or(unique);
             let insert = if peer.is_some() {
@@ -551,6 +649,19 @@ impl PolicyStore<'_> {
                 .bind(guid)
                 .execute(&mut *tx)
                 .await?;
+            if fleet {
+                // First sync consumes the approval. Preserve only the verified host,
+                // without a consent ID or lease, until its signed provision request.
+                sqlx::query(
+                    "INSERT INTO policy_device_password
+                         (enrollment_id, device_uuid, peer_guid, peer_id, peer_pk, peer_team)
+                     SELECT ?, uuid, guid, id, pk, team_guid FROM peer WHERE guid = ?",
+                )
+                .bind(&id)
+                .bind(selected)
+                .execute(&mut *tx)
+                .await?;
+            }
             let revision = bump(&mut tx).await?;
             audit(
                 &mut tx, "device", "enroll", &target, revision, "enrolled", None,

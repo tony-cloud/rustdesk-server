@@ -65,6 +65,7 @@ export type BootstrapRequest = {
   platform: 'windows' | 'macos' | 'linux'
   requires_peer?: boolean
   verified_peer_id?: string | null
+  managed_password_requested?: boolean
   approved: boolean
   expires_at: number
 }
@@ -76,7 +77,7 @@ export type DeviceStatus = {
   ticket_pending: boolean
   bootstrap_requests?: BootstrapRequest[]
   registrations?: {
-    peers: { id: string; enabled: boolean; selectable?: boolean }[]
+    peers: { id: string; enabled: boolean; selectable?: boolean; host_check?: string }[]
     same_team: boolean
     reason: 'unique' | 'duplicate' | 'disabled' | 'team_mismatch' | 'missing'
   }

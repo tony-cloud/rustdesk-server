@@ -1274,6 +1274,9 @@ impl PolicyStore<'_> {
             });
             if let Some(id) = row.get::<Option<&str>, _>("verified_peer_id") {
                 request["verified_peer_id"] = json!(id);
+                if row.get::<&str, _>("request_id").starts_with("host-v1:fleet:") {
+                    request["managed_password_requested"] = json!(true);
+                }
             }
             request
         })
