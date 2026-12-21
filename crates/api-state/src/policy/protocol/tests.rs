@@ -2087,3 +2087,251 @@ async fn policy_bootstrap_legacy_alias_cannot_be_selected_over_assigned_peers() 
     assert!(enrolled["enrollment_id"].is_string());
     assert_eq!(poll().await.unwrap(), enrolled);
 }
+
+#[test]
+fn policy_bootstrap_host_matches_client_wire_vector() {
+    let mut proof: Proof = serde_json::from_value(json!({
+        "schema_version":1, "operation":"bootstrap", "status":"enrolling-host",
+        "authority":"https://policy.example", "device_guid":"dGVzdC1tYWNoaW5l", "platform":"linux",
+        "catalog_sha256":"0f061cdc29e87193015456d9e5066307317728ca859b1e3c8cf67e36cf12bbd8",
+        "nonce":"MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+        "public_key":"oJql9HpnWYAv+VX43C0qFKXJnSO+l/hkEn/5ODRVpPA=",
+        "bootstrap_host":{
+            "peer_id":"7654321","peer_public_key":"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=",
+            "signature":"nm2byHRyBrvKw+BStp7ol+qbnFBTwmRFW2ywNt7LOX2/nWQnDtSx/xhhFDNBYo+CITkRlKpZ1zvMWd4nzh6MBA=="
+        }
+    })).unwrap();
+    let fingerprint = sha256_hex(decode_public_key(&proof.public_key).unwrap().as_ref());
+    let host = proof.bootstrap_host.take().unwrap();
+    assert!(host.verify(&proof, &fingerprint).is_ok());
+    assert!(host.verify(&proof, &"0".repeat(64)).is_err());
+    proof.nonce = Token::new_random().to_base64();
+    assert!(host.verify(&proof, &fingerprint).is_err());
+}
+
+fn host_proof(
+    signer: &Signer,
+    key: &(sign::PublicKey, sign::SecretKey),
+    id: &str,
+    host: &(sign::PublicKey, sign::SecretKey),
+) -> DeviceRequest {
+    let challenge = challenge(signer, "bootstrap", None);
+    let catalog_hash = &catalog().unwrap().sha256;
+    let pk = BASE64_STANDARD.encode(host.0.as_ref());
+    let payload = serde_json::to_vec(&json!([
+        ORIGIN,
+        GUID,
+        "linux",
+        catalog_hash,
+        challenge["nonce"],
+        sha256_hex(key.0.as_ref()),
+        id,
+        pk
+    ]))
+    .unwrap();
+    let signature = sign::sign_detached(
+        &signed_bytes(b"TcDesk/policy/v1/bootstrap-host\0", &payload),
+        &host.1,
+    );
+    let bytes = serde_json::to_vec(&json!({
+        "schema_version":1, "operation":"bootstrap", "status":"enrolling-host", "authority":ORIGIN,
+        "device_guid":GUID, "platform":"linux", "catalog_sha256":catalog_hash, "nonce":challenge["nonce"],
+        "public_key":BASE64_STANDARD.encode(key.0.as_ref()),
+        "bootstrap_host":{"peer_id":id,"peer_public_key":pk,"signature":BASE64_STANDARD.encode(signature.to_bytes())}
+    })).unwrap();
+    DeviceRequest {
+        payload: BASE64_STANDARD.encode(&bytes),
+        signature: BASE64_STANDARD
+            .encode(sign::sign_detached(&signed_bytes(PROOF_PREFIX, &bytes), &key.1).to_bytes()),
+        challenge: serde_json::from_value(challenge["challenge"].clone()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn policy_bootstrap_host_requires_exact_id_and_fresh_proofs_through_recovery() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let host = sign::gen_keypair();
+    let other = sign::gen_keypair();
+    let poll = || store.bootstrap(&signer, host_proof(&signer, &key, "Host", &host));
+    let legacy = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    let wrong = || store.bootstrap(&signer, host_proof(&signer, &key, "alias", &other));
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk) VALUES(randomblob(16),'Host',?1,?2),(randomblob(16),'alias',?1,?3)")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap()).bind(host.0.as_ref()).bind(other.0.as_ref())
+        .execute(&state.db.pool).await.unwrap();
+    let pending = json!({"state":"pending"});
+    assert_eq!(legacy().await.unwrap(), pending);
+    let old = store.status(GUID).await.unwrap()["bootstrap_requests"][0].clone();
+    assert!(old.get("verified_peer_id").is_none());
+    for invalid in [
+        host_proof(&signer, &key, "host", &host),
+        host_proof(&signer, &key, "Host", &other),
+    ] {
+        assert!(matches!(
+            store.bootstrap(&signer, invalid).await,
+            Err(PolicyError::Forbidden)
+        ));
+    }
+    let first = host_proof(&signer, &key, "Host", &host);
+    let replay = serde_json::to_value(&first).unwrap();
+    assert_eq!(store.bootstrap(&signer, first).await.unwrap(), pending);
+    assert!(store
+        .bootstrap(&signer, serde_json::from_value(replay).unwrap())
+        .await
+        .is_err());
+    assert!(legacy().await.is_err());
+    assert!(wrong().await.is_err());
+    assert_eq!(poll().await.unwrap(), pending);
+    drop(temp.state().await);
+    let requests = &store.status(GUID).await.unwrap()["bootstrap_requests"];
+    assert_eq!(requests.as_array().unwrap().len(), 1);
+    assert_ne!(requests[0]["request_id"], old["request_id"]);
+    assert_eq!(requests[0]["verified_peer_id"], "Host");
+    assert_eq!(requests[0]["fingerprint"], sha256_hex(key.0.as_ref()));
+    let approval = json!({
+        "base_revision":"0", "request_id":requests[0]["request_id"], "platform":"linux", "peer_id":"Host"
+    });
+    let approve = |value| {
+        store.approve_bootstrap(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(value).unwrap(),
+        )
+    };
+    for (field, value) in [
+        ("peer_id", json!("alias")),
+        ("peer_id", json!("host")),
+        ("platform", json!("macos")),
+        ("fingerprint", requests[0]["fingerprint"].clone()),
+    ] {
+        let mut invalid = approval.clone();
+        invalid[field] = value;
+        assert!(approve(invalid).await.is_err());
+    }
+    let api_key = state
+        .create_api_key(
+            &admin,
+            &serde_json::from_value(json!({"name":"test","scopes":["policy:write"]})).unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
+    let principal = state.authenticate_api_key(&api_key.secret).await.unwrap();
+    assert!(matches!(
+        store
+            .approve_bootstrap(
+                &principal,
+                &signer,
+                GUID,
+                serde_json::from_value(approval.clone()).unwrap()
+            )
+            .await,
+        Err(PolicyError::Forbidden)
+    ));
+    assert_eq!(approve(approval).await.unwrap()["revision"], "1");
+    drop(temp.state().await);
+    assert!(legacy().await.is_err());
+    assert!(wrong().await.is_err());
+    let receipt = poll().await.unwrap();
+    assert!(legacy().await.is_err());
+    assert!(wrong().await.is_err());
+    assert_eq!(poll().await.unwrap(), receipt);
+    let id = receipt["enrollment_id"].as_str().unwrap();
+    let sync = device_proof(
+        &key.0,
+        &key.1,
+        &challenge(&signer, "sync", Some(id)),
+        None,
+        Some(id),
+        Some(("2", None)),
+        "applied",
+    );
+    store
+        .sync(&signer, serde_json::from_value(sync).unwrap())
+        .await
+        .unwrap();
+    assert!(poll().await.is_err());
+}
+
+#[tokio::test]
+async fn policy_bootstrap_host_singleton_invalidates_on_peer_change_and_honors_manual_grant() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let host = sign::gen_keypair();
+    let poll = || store.bootstrap(&signer, host_proof(&signer, &key, "host", &host));
+    let legacy = || store.bootstrap(&signer, bootstrap_proof(&signer, &key));
+    sqlx::query(
+        "INSERT INTO peer(guid,id,uuid,pk,team_guid) VALUES(randomblob(16),'host',?,?,NULL)",
+    )
+    .bind(BASE64_STANDARD.decode(GUID).unwrap())
+    .bind(host.0.as_ref())
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    let request = || async { store.status(GUID).await.unwrap()["bootstrap_requests"][0].clone() };
+    let approve = |id: Value, field: &str, value: Value| {
+        let body = json!({"base_revision":"0","request_id":id,"platform":"linux",field:value});
+        store.approve_bootstrap(&admin, &signer, GUID, serde_json::from_value(body).unwrap())
+    };
+    legacy().await.unwrap();
+    let manual = request().await;
+    poll().await.unwrap();
+    let verified = request().await;
+    assert_eq!(verified["verified_peer_id"], "host");
+    assert!(legacy().await.is_err());
+    for row in [&manual, &verified] {
+        assert!(approve(
+            row["request_id"].clone(),
+            "fingerprint",
+            row["fingerprint"].clone()
+        )
+        .await
+        .is_err());
+    }
+    sqlx::query("UPDATE peer SET pk = randomblob(32)")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(poll().await.is_err());
+    assert!(
+        approve(verified["request_id"].clone(), "peer_id", json!("host"))
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE peer SET pk = ?")
+        .bind(host.0.as_ref())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO policy_device(guid, team_guid) VALUES(?,?)")
+        .bind(GUID)
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(poll().await.is_err());
+    sqlx::query("UPDATE peer SET team_guid = ?")
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    legacy().await.unwrap();
+    let fresh = request().await;
+    approve(
+        fresh["request_id"].clone(),
+        "fingerprint",
+        fresh["fingerprint"].clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(poll().await.unwrap(), legacy().await.unwrap());
+}

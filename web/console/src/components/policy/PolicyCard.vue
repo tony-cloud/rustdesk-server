@@ -282,7 +282,7 @@
             </section>
             <section v-if="bootstrapRequests.length" class="space-y-2 rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm">
               <h3 class="font-semibold">{{ t('policy.devices.enrollmentRequests') }}</h3>
-              <p v-if="!approval">{{ t('policy.devices.verifyFingerprint') }}</p>
+              <p v-if="bootstrapRequests.some(item => !item.approved && !item.verified_peer_id)">{{ t('policy.devices.verifyFingerprint') }}</p>
               <fieldset v-if="needsPeer" class="grid gap-2" :disabled="busy || conflict">
                 <p>{{ t('policy.devices.verifyPeer') }}</p>
                 <label class="grid gap-1">{{ t('policy.devices.currentId') }}
@@ -297,7 +297,19 @@
               </fieldset>
               <div v-for="item in bootstrapRequests" :key="item.request_id" class="space-y-2 rounded-md bg-white p-3">
                 <p>{{ platforms[item.platform] }} · {{ t('policy.devices.requestExpires', { time: time(item.expires_at) }) }}</p>
-                <code class="block break-all text-xs">{{ item.fingerprint }}</code>
+                <template v-if="!item.approved && item.verified_peer_id">
+                  <p class="break-all font-medium">{{ t('policy.devices.verifiedId', { id: item.verified_peer_id }) }}
+                    <span v-if="verifiedHostname(item.verified_peer_id)"> · {{ verifiedHostname(item.verified_peer_id) }}</span>
+                  </p>
+                  <label class="grid gap-1">{{ t('policy.devices.confirmId') }}
+                    <input v-model="confirmedIds[item.request_id]" class="field" autocomplete="off" spellcheck="false" :disabled="busy || conflict" />
+                  </label>
+                  <details>
+                    <summary>{{ t('policy.devices.fingerprintField') }}</summary>
+                    <code class="block break-all text-xs">{{ item.fingerprint }}</code>
+                  </details>
+                </template>
+                <code v-else class="block break-all text-xs">{{ item.fingerprint }}</code>
                 <button v-if="item.approved" class="danger" type="button" :disabled="busy || conflict" @click="revoke">
                   {{ t('policy.devices.cancelApproval') }}
                 </button>
@@ -499,15 +511,22 @@ const effectiveTemplateLabel = computed(() => {
 const approval = computed(() => status.value?.bootstrap_requests?.find(item => item.approved))
 const bootstrapRequests = computed(() => {
   if (status.value?.ticket_pending || status.value?.enrollment?.disposition === 'active') return []
-  return approval.value ? [approval.value] : status.value?.bootstrap_requests ?? []
+  if (approval.value) return [approval.value]
+  return status.value?.bootstrap_requests?.filter(item => !item.verified_peer_id || profileStore.isSystemAdmin) ?? []
 })
+function verifiedHostname(id: string): string | null | undefined {
+  const device = devices.value.find(item => item.guid === selectedGuid.value)
+  return device?.aliases?.find(peer => peer.id === id)?.hostname ?? (device?.peer_id === id ? device.hostname : null)
+}
 const registrations = computed(() => profileStore.isSystemAdmin ? status.value?.registrations : undefined)
 const needsPeer = computed(() => registrations.value?.reason === 'duplicate'
-  && bootstrapRequests.value.some(item => item.requires_peer && !item.approved))
+  && bootstrapRequests.value.some(item => item.requires_peer && !item.approved && !item.verified_peer_id))
+const confirmedIds = ref<Record<string, string>>({})
 const peerId = ref('')
 const peerFingerprint = ref('')
 const policyFingerprint = ref('')
 watch([deviceInput, status], () => {
+  confirmedIds.value = {}
   peerId.value = ''
   peerFingerprint.value = ''
   policyFingerprint.value = ''
@@ -516,6 +535,9 @@ function normalizedHex(value: string): string {
   return value.replace(/ /g, '').toLowerCase()
 }
 function canApprove(item: BootstrapRequest): boolean {
+  if (item.verified_peer_id) {
+    return profileStore.isSystemAdmin && confirmedIds.value[item.request_id] === item.verified_peer_id
+  }
   if (!item.requires_peer) return true
   return needsPeer.value
     && !!registrations.value?.peers.some(peer => peer.enabled && peer.selectable !== false && peer.id === peerId.value)
@@ -840,16 +862,21 @@ async function requestDeviceRestart(): Promise<void> {
 }
 
 async function approve(item: BootstrapRequest): Promise<void> {
-  if (!item.request_id || !status.value || !canApprove(item) || !window.confirm(t('policy.devices.confirmApproval', {
-    platform: platforms[item.platform], fingerprint: item.fingerprint,
-  }))) return
+  if (!item.request_id || !status.value || !canApprove(item)) return
+  const platform = platforms[item.platform]
+  const confirmation = item.verified_peer_id
+    ? t('policy.devices.confirmVerifiedApproval', { platform, id: item.verified_peer_id })
+    : t('policy.devices.confirmApproval', { platform, fingerprint: item.fingerprint })
+  if (!window.confirm(confirmation)) return
   await run(async () => {
     await request('post', `${devicePath(selectedGuid.value)}/bootstrap`, {
       base_revision: status.value!.revision, request_id: item.request_id,
-      fingerprint: item.requires_peer ? normalizedHex(policyFingerprint.value) : item.fingerprint,
       platform: item.platform,
-      ...(item.requires_peer && {
-        peer_id: peerId.value, peer_fingerprint: normalizedHex(peerFingerprint.value),
+      ...(item.verified_peer_id ? { peer_id: item.verified_peer_id } : {
+        fingerprint: item.requires_peer ? normalizedHex(policyFingerprint.value) : item.fingerprint,
+        ...(item.requires_peer && {
+          peer_id: peerId.value, peer_fingerprint: normalizedHex(peerFingerprint.value),
+        }),
       }),
     })
     ticket.value = null

@@ -246,6 +246,14 @@ struct Proof {
     platform: String,
     effective_sources: Option<BTreeMap<String, EffectiveSource>>,
     device_password: Option<password::Consent>,
+    #[serde(default, deserialize_with = "present")]
+    bootstrap_host: Option<bootstrap::HostProof>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -420,6 +428,7 @@ impl Proof {
     fn validate(&self, signer: &Signer, operation: Operation) -> Result<&str, PolicyError> {
         if self.schema_version != SCHEMA
             || self.operation != operation
+            || (operation != Operation::Bootstrap && self.bootstrap_host.is_some())
             || (operation == Operation::Password) != self.device_password.is_some()
             || self.authority != signer.authority
             || !valid_device_guid(&self.device_guid)

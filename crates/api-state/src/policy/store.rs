@@ -1248,11 +1248,12 @@ impl PolicyStore<'_> {
         let registrations = Self::registration_status(&mut tx, guid).await?;
         let bootstrap_requests = sqlx::query(
             "SELECT b.request_id, b.fingerprint, b.platform, b.approved, b.expires_at,
-                    EXISTS(SELECT 1 FROM policy_bootstrap_candidate c WHERE c.request_id = b.request_id) AS requires_peer
-             FROM policy_bootstrap b
+                    b.request_id GLOB 'host-v1:*' OR EXISTS(SELECT 1 FROM policy_bootstrap_candidate c WHERE c.request_id = b.request_id) AS requires_peer,
+                    CASE WHEN b.request_id GLOB 'host-v1:*' THEN p.id END AS verified_peer_id
+             FROM policy_bootstrap b LEFT JOIN peer p ON p.guid = b.peer_guid
              WHERE b.device_guid = ?1 AND b.enrollment_id IS NULL AND b.expires_at > unixepoch()
              UNION ALL
-             SELECT c.request_id, c.fingerprint, c.platform, 0, c.expires_at, 1
+             SELECT c.request_id, c.fingerprint, c.platform, 0, c.expires_at, 1, NULL
              FROM policy_bootstrap_candidate c
              WHERE c.device_guid = ?1 AND c.expires_at > unixepoch()
                AND NOT EXISTS(SELECT 1 FROM policy_bootstrap b WHERE b.request_id = c.request_id)
@@ -1263,14 +1264,18 @@ impl PolicyStore<'_> {
         .await?
         .into_iter()
         .map(|row| {
-            json!({
+            let mut request = json!({
                 "request_id": row.get::<String, _>("request_id"),
                 "fingerprint": row.get::<String, _>("fingerprint"),
                 "platform": row.get::<String, _>("platform"),
                 "approved": row.get::<bool, _>("approved"),
                 "requires_peer": row.get::<bool, _>("requires_peer"),
                 "expires_at": row.get::<i64, _>("expires_at"),
-            })
+            });
+            if let Some(id) = row.get::<Option<&str>, _>("verified_peer_id") {
+                request["verified_peer_id"] = json!(id);
+            }
+            request
         })
         .collect::<Vec<_>>();
         let ticket_pending: bool = sqlx::query_scalar(

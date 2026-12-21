@@ -64,6 +64,7 @@ export type BootstrapRequest = {
   fingerprint: string
   platform: 'windows' | 'macos' | 'linux'
   requires_peer?: boolean
+  verified_peer_id?: string | null
   approved: boolean
   expires_at: number
 }

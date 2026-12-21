@@ -145,6 +145,7 @@ END;
 -- Do not drop recovery for an enrollment or an explicitly selected peer.
 DELETE FROM policy_bootstrap
 WHERE enrollment_id IS NULL
+  AND request_id NOT GLOB 'host-v1:*'
   AND NOT EXISTS (SELECT 1 FROM policy_bootstrap_candidate c WHERE c.request_id = policy_bootstrap.request_id)
   AND EXISTS (
       SELECT 1 FROM peer p JOIN peer other ON other.uuid = p.uuid AND other.guid != p.guid
