@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use state::{
     policy::{
         self, Assignment, BootstrapApproval, ChallengeRequest, DeviceRequest, EnrollmentRequest,
-        GroupChange, PasswordReveal, PolicyError, RevisionChange, Scope, ScopeChange, Signed,
-        Signer, TemplateAssignment, TemplateChange, TicketRequest,
+        GroupChange, PasswordReveal, PolicyError, RecoveryDecision, RevisionChange, Scope,
+        ScopeChange, Signed, Signer, TemplateAssignment, TemplateChange, TicketRequest,
     },
     ApiState,
 };
@@ -52,6 +52,8 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             assign,
             assign_template,
             approve_bootstrap,
+            decide_recovery,
+            recover,
             ticket,
             revoke,
             request_restart,
@@ -146,6 +148,12 @@ fn error_response(error: PolicyError) -> Custom<Json<Value>> {
                     "current_revision": revision.to_string()
                 })),
             )
+        }
+        PolicyError::RecoveryNeeded => {
+            return Custom(Status::Conflict, Json(json!({"code": "recovery_needed"})))
+        }
+        PolicyError::InstanceConflict => {
+            return Custom(Status::Conflict, Json(json!({"code": "instance_conflict"})))
         }
         PolicyError::CatalogMismatch => {
             return Custom(
@@ -438,6 +446,7 @@ async fn device_status(admin: AuthenticatedAdmin, state: &State<ApiState>, guid:
     if !admin.info.is_interactive() || !admin.info.is_system_admin() {
         if let Some(status) = result.as_object_mut() {
             status.remove("registrations");
+            status.remove("recovery_requests");
         }
         if let Some(requests) = result["bootstrap_requests"].as_array_mut() {
             requests.retain(|request| {
@@ -475,6 +484,33 @@ async fn bootstrap(
 ) -> Reply {
     let signer = delivery.signer().map_err(error_response)?;
     reply(state.policy().bootstrap(signer, request.into_inner()).await)
+}
+
+#[post("/recover", format = "json", data = "<request>")]
+async fn recover(
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<DeviceRequest>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(state.policy().recover(signer, request.into_inner()).await)
+}
+
+#[post("/devices/<guid>/recovery", format = "json", data = "<request>")]
+async fn decide_recovery(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    guid: &str,
+    request: Json<RecoveryDecision>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .decide_recovery(&admin.info, signer, guid, request.into_inner())
+            .await,
+    )
 }
 
 #[post("/enroll", format = "json", data = "<request>")]

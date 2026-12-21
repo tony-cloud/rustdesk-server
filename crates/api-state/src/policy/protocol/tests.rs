@@ -6,6 +6,9 @@ use utils::AddUserRequest;
 #[path = "legacy_selection.rs"]
 mod legacy_selection;
 
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
+
 const GUID: &str = "Zml4dHVyZS1tYWNoaW5lLWd1aWQ=";
 const ORIGIN: &str = "https://policy.example.invalid";
 
@@ -78,6 +81,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         nonce: proof.nonce,
         expires_at: 2_000_000_090,
         password_epoch: None,
+        instance_tracking: None,
     };
     let envelope = Signed::sign(&signer, CHALLENGE_PREFIX, &challenge).unwrap();
     assert_eq!(

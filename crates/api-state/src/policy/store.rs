@@ -1246,6 +1246,7 @@ impl PolicyStore<'_> {
             None => default_template_id(&mut tx).await?,
         };
         let registrations = Self::registration_status(&mut tx, guid).await?;
+        let recovery_requests = Self::recovery_status(&mut tx, guid).await?;
         let bootstrap_requests = sqlx::query(
             "SELECT b.request_id, b.fingerprint, b.platform, b.approved, b.expires_at,
                     b.request_id GLOB 'host-v1:*' OR EXISTS(SELECT 1 FROM policy_bootstrap_candidate c WHERE c.request_id = b.request_id) AS requires_peer,
@@ -1367,7 +1368,7 @@ impl PolicyStore<'_> {
         Ok(
             json!({ "revision": revision.to_string(), "group_id": group_id,
             "template_id": template_id, "effective_template_id": effective_template_id,
-            "registrations": registrations,
+            "registrations": registrations, "recovery_requests": recovery_requests,
             "bootstrap_requests": bootstrap_requests,
             "ticket_pending": ticket_pending, "enrollment": enrollment }),
         )

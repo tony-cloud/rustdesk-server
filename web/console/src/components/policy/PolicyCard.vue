@@ -287,7 +287,7 @@
                 <div class="grid gap-2 break-all sm:grid-cols-2">
                   <div>
                     <h4 class="font-medium">{{ t('policy.devices.recovery.current') }}</h4>
-                    <p>{{ peerLabel(item.peer_id) }}</p>
+                    <p>{{ peerLabel(item.current_peer_id || item.peer_id) }}</p>
                   </div>
                   <div>
                     <h4 class="font-medium">{{ t('policy.devices.recovery.candidate') }}</h4>
@@ -308,9 +308,10 @@
                   </div>
                 </details>
                 <p v-if="item.state === 'independent' || item.state === 'rejected'">{{ t('policy.devices.recovery.result.' + item.state) }}</p>
-                <p v-else-if="item.expires_at * 1000 <= Date.now()">{{ t('policy.devices.recovery.expired') }}</p>
+                <p v-else-if="item.state === 'pending' && item.expires_at * 1000 <= Date.now()">{{ t('policy.devices.recovery.expired') }}</p>
                 <template v-else-if="item.state === 'pending' || item.state === 'conflict'">
-                  <p>{{ t('policy.devices.requestExpires', { time: time(item.expires_at) }) }}</p>
+                  <p v-if="item.state === 'conflict'">{{ t('policy.devices.recovery.persistent') }}</p>
+                  <p v-else>{{ t('policy.devices.requestExpires', { time: time(item.expires_at) }) }}</p>
                   <p>{{ t(item.can_replace ? 'policy.devices.recovery.check' : 'policy.devices.recovery.blocked') }}</p>
                   <p>{{ t('policy.devices.recovery.result.independent') }}</p>
                   <div class="flex flex-wrap gap-2">
@@ -898,7 +899,7 @@ async function resolveRecovery(item: RecoveryRequest, action: typeof recoveryAct
   if (!current || busy.value || conflict.value || guid !== deviceInput.value || !item.request_id
     || (action === 'replace' && !item.can_replace)
     || !recoveryRequests.value.includes(item) || !['pending', 'conflict'].includes(item.state)) return
-  if (item.expires_at * 1000 <= Date.now()) {
+  if (item.state === 'pending' && item.expires_at * 1000 <= Date.now()) {
     error.value = t('policy.devices.recovery.expired')
     return
   }

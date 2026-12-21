@@ -70,6 +70,7 @@ export type BootstrapRequest = {
   expires_at: number
 }
 export type RecoveryRequest = {
+  current_peer_id: string
   request_id: string
   peer_id: string
   platform: string

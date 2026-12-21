@@ -153,6 +153,7 @@ export default {
         current: 'Registered device',
         candidate: 'Requesting device',
         compare: 'Compare SHA-256 fingerprints',
+        persistent: 'This conflict stays open until an administrator resolves it.',
         blocked: 'Replacement is unavailable while another instance is active. Take the original offline and reload the status to check again.',
         host: 'Host fingerprint',
         policy: 'Policy fingerprint',

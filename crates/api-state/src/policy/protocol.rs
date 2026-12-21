@@ -25,8 +25,10 @@ use uuid::Uuid;
 
 mod bootstrap;
 mod password;
+mod recovery;
 pub use bootstrap::BootstrapApproval;
 pub use password::PasswordReveal;
+pub use recovery::RecoveryDecision;
 
 const PREDECESSOR_CATALOG_SHA256: &str =
     "712b950634b3f917956a40e606255de739e0d81f1de60dbe3c04d556986db2ee";
@@ -174,6 +176,7 @@ pub(super) fn ticket_hash(ticket: &str) -> Vec<u8> {
 #[serde(rename_all = "lowercase")]
 enum Operation {
     Bootstrap,
+    Recover,
     Enroll,
     Sync,
     Password,
@@ -183,7 +186,8 @@ impl Operation {
     fn valid_id(self, enrollment_id: Option<&str>) -> bool {
         match self {
             Self::Bootstrap | Self::Enroll => enrollment_id.is_none(),
-            Self::Sync | Self::Password => enrollment_id
+            Self::Recover if enrollment_id.is_none() => true,
+            Self::Sync | Self::Password | Self::Recover => enrollment_id
                 .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)),
         }
     }
@@ -227,6 +231,8 @@ struct Challenge {
     expires_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     password_epoch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance_tracking: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +254,8 @@ struct Proof {
     device_password: Option<password::Consent>,
     #[serde(default, deserialize_with = "present")]
     bootstrap_host: Option<bootstrap::HostProof>,
+    #[serde(default, deserialize_with = "present")]
+    instance_id: Option<String>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -418,6 +426,7 @@ impl Signer {
             nonce: Token::new_random().to_base64(),
             expires_at: now()? + CHALLENGE_TTL,
             password_epoch,
+            instance_tracking: (request.operation == Operation::Sync).then_some(true),
         };
         let envelope = Signed::sign(self, CHALLENGE_PREFIX, &challenge)?;
         Ok(json!({ "nonce": challenge.nonce, "challenge": envelope }))
@@ -428,7 +437,12 @@ impl Proof {
     fn validate(&self, signer: &Signer, operation: Operation) -> Result<&str, PolicyError> {
         if self.schema_version != SCHEMA
             || self.operation != operation
-            || (operation != Operation::Bootstrap && self.bootstrap_host.is_some())
+            || (!matches!(operation, Operation::Bootstrap | Operation::Recover)
+                && self.bootstrap_host.is_some())
+            || self.instance_id.as_deref().is_some_and(|id| {
+                !matches!(operation, Operation::Sync | Operation::Recover)
+                    || !Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
+            })
             || (operation == Operation::Password) != self.device_password.is_some()
             || self.authority != signer.authority
             || !valid_device_guid(&self.device_guid)
@@ -597,12 +611,21 @@ impl PolicyStore<'_> {
         let target = Scope::parse("device", &proof.device_guid)?;
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
         let enrollment = load_enrollment(&mut tx, signer, id, &target.id).await?;
+        if enrollment.revoked_revision.is_some() && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM policy_recovery r JOIN policy_enrollment e ON e.id = r.replacement_id
+                WHERE r.enrollment_id = ? AND r.instance_id = ? AND r.public_key = ?
+                  AND r.state = 'accepted' AND r.expires_at > unixepoch() AND e.revoked_revision IS NULL)",
+        ).bind(id).bind(&proof.instance_id).bind(key.as_ref()).fetch_one(&mut *tx).await? {
+            return Err(PolicyError::RecoveryNeeded);
+        }
+        if enrollment.public_key != key.as_ref() && enrollment.revoked_revision.is_none() {
+            return Err(PolicyError::RecoveryNeeded);
+        }
         if enrollment.public_key != key.as_ref()
             || enrollment.platform != platform
             || enrollment
                 .delivered_revision
                 .is_none_or(|delivered| applied > delivered)
-            || enrollment.applied_revision.is_some_and(|old| applied < old)
             || (proof.status == "revoked") != (enrollment.revoked_revision == Some(applied))
         {
             return Err(PolicyError::Forbidden);
@@ -634,6 +657,10 @@ impl PolicyStore<'_> {
             tx.commit().await?;
             return Err(PolicyError::CatalogMismatch);
         }
+        if enrollment.revoked_revision.is_none() {
+            recovery::sync_instance(&mut tx, id, proof.instance_id.as_deref(), &target).await?;
+        }
+        let high_water = enrollment.applied_revision.unwrap_or(applied).max(applied);
         let effective_report = if enrollment.revoked_revision.is_none() {
             proof.effective_report(platform, applied)?
         } else {
@@ -666,15 +693,19 @@ impl PolicyStore<'_> {
                 id,
                 revision,
                 platform,
-                Some(applied),
+                Some(high_water),
             )
             .await?;
             (revision, snapshot, omitted)
         };
         sqlx::query(
-            "UPDATE policy_enrollment SET applied_revision = ?, status = ?, catalog_sha256 = ?,
-            delivered_revision = ?, unsupported = ?, effective_report = ?, last_sync_at = unixepoch() WHERE id = ?",
+            "UPDATE policy_enrollment SET applied_revision = ?1,
+            status = CASE WHEN applied_revision > ?2 THEN status ELSE ?3 END, catalog_sha256 = ?4,
+            delivered_revision = ?5, unsupported = ?6,
+            effective_report = CASE WHEN applied_revision > ?2 THEN effective_report ELSE ?7 END,
+            last_sync_at = unixepoch() WHERE id = ?8",
         )
+        .bind(high_water)
         .bind(applied)
         .bind(&proof.status)
         .bind(expected)

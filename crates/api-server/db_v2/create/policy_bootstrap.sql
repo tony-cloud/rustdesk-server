@@ -151,3 +151,53 @@ WHERE enrollment_id IS NULL
       SELECT 1 FROM peer p JOIN peer other ON other.uuid = p.uuid AND other.guid != p.guid
       WHERE p.guid = policy_bootstrap.peer_guid
   );
+
+-- This evidence must outlive bootstrap approval and password lease expiry.
+-- Never rebind it when a mutable peer registration changes.
+CREATE TABLE IF NOT EXISTS policy_enrollment_host (
+    enrollment_id TEXT PRIMARY KEY NOT NULL REFERENCES policy_enrollment(id) ON DELETE CASCADE,
+    peer_guid BLOB NOT NULL,
+    peer_id TEXT NOT NULL,
+    device_uuid BLOB NOT NULL,
+    peer_pk BLOB NOT NULL CHECK(length(peer_pk) = 32),
+    peer_team BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS policy_host_guid ON policy_enrollment_host(peer_guid);
+CREATE INDEX IF NOT EXISTS policy_host_id ON policy_enrollment_host(peer_id);
+
+INSERT OR IGNORE INTO policy_enrollment_host
+    (enrollment_id, peer_guid, peer_id, device_uuid, peer_pk, peer_team)
+SELECT w.enrollment_id, w.peer_guid, w.peer_id, w.device_uuid, w.peer_pk, w.peer_team
+FROM policy_device_password w
+JOIN policy_enrollment e ON e.id = w.enrollment_id
+JOIN policy_device d ON d.guid = e.device_guid
+JOIN peer p ON p.guid = w.peer_guid
+WHERE e.revoked_revision IS NULL AND p.status = 1 AND p.id = w.peer_id COLLATE BINARY
+    AND p.uuid = w.device_uuid AND p.pk = w.peer_pk AND p.team_guid IS w.peer_team
+    AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)
+    AND (w.approved_team IS NULL OR w.approved_team = p.team_guid);
+
+CREATE TABLE IF NOT EXISTS policy_instance (
+    enrollment_id TEXT PRIMARY KEY NOT NULL REFERENCES policy_enrollment(id) ON DELETE CASCADE,
+    instance_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS policy_recovery (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    enrollment_id TEXT NOT NULL REFERENCES policy_enrollment(id) ON DELETE CASCADE,
+    instance_id TEXT NOT NULL,
+    public_key BLOB NOT NULL CHECK(length(public_key) = 32),
+    peer_guid BLOB NOT NULL,
+    peer_id TEXT NOT NULL,
+    peer_pk BLOB NOT NULL CHECK(length(peer_pk) = 32),
+    registered_pk BLOB NOT NULL,
+    peer_team BLOB,
+    reason TEXT NOT NULL,
+    state TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    replacement_id TEXT REFERENCES policy_enrollment(id),
+    UNIQUE (enrollment_id, instance_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS policy_recovery_expiry ON policy_recovery(expires_at);
+CREATE INDEX IF NOT EXISTS policy_recovery_replacement ON policy_recovery(replacement_id) WHERE replacement_id IS NOT NULL;

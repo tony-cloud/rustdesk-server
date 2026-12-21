@@ -25,7 +25,7 @@ fn host_signer(signer: &Signer, fleet: bool) -> String {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct HostProof {
-    peer_id: String,
+    pub(super) peer_id: String,
     peer_public_key: String,
     signature: String,
 }
@@ -42,20 +42,42 @@ impl HostProof {
             .ok()
             .and_then(|bytes| sign::Signature::from_bytes(&bytes).ok())
             .ok_or(PolicyError::Forbidden)?;
-        let payload = serde_json::to_vec(&(
-            &proof.authority,
-            &proof.device_guid,
-            &proof.platform,
-            &proof.catalog_sha256,
-            &proof.nonce,
-            fingerprint,
-            &self.peer_id,
-            &self.peer_public_key,
-        ))?;
-        let prefix = if proof.status == "enrolling-host-fleet" {
-            FLEET_PREFIX
+        let (prefix, payload): (&[u8], _) = if proof.operation == Operation::Recover {
+            (
+                b"TcDesk/policy/v1/recover-host\0",
+                serde_json::to_vec(&(
+                    &proof.authority,
+                    &proof.device_guid,
+                    &proof.platform,
+                    &proof.catalog_sha256,
+                    &proof.nonce,
+                    fingerprint,
+                    &self.peer_id,
+                    &self.peer_public_key,
+                    &proof.enrollment_id,
+                    &proof.instance_id,
+                    false,
+                ))?,
+            )
         } else {
-            HOST_PREFIX
+            let prefix = if proof.status == "enrolling-host-fleet" {
+                FLEET_PREFIX
+            } else {
+                HOST_PREFIX
+            };
+            (
+                prefix,
+                serde_json::to_vec(&(
+                    &proof.authority,
+                    &proof.device_guid,
+                    &proof.platform,
+                    &proof.catalog_sha256,
+                    &proof.nonce,
+                    fingerprint,
+                    &self.peer_id,
+                    &self.peer_public_key,
+                ))?,
+            )
         };
         if !sign::verify_detached(&signature, &signed_bytes(prefix, &payload), &key) {
             return Err(PolicyError::Forbidden);
@@ -488,6 +510,9 @@ impl PolicyStore<'_> {
         let selected = if let Some((id, public_key)) = host {
             let peer = registrations.select(id)?;
             if peer.pk != public_key.as_ref() {
+                if recovery::enrolled(&mut tx, guid).await? {
+                    return Err(PolicyError::RecoveryNeeded);
+                }
                 return Err(PolicyError::Forbidden);
             }
             Some(peer.guid.as_slice())
@@ -530,6 +555,10 @@ impl PolicyStore<'_> {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((enrollment_id,)) = approval else {
+            if selected.is_some() && recovery::enrolled(&mut tx, guid).await? {
+                tx.commit().await?;
+                return Err(PolicyError::RecoveryNeeded);
+            }
             if !available(&mut tx, guid).await? {
                 return Err(PolicyError::Forbidden);
             }
@@ -649,6 +678,9 @@ impl PolicyStore<'_> {
                 .bind(guid)
                 .execute(&mut *tx)
                 .await?;
+            if let Some(peer_guid) = selected {
+                recovery::bind_host(&mut tx, &id, peer_guid).await?;
+            }
             if fleet {
                 // First sync consumes the approval. Preserve only the verified host,
                 // without a consent ID or lease, until its signed provision request.
