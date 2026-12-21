@@ -280,6 +280,49 @@
               <p v-else>{{ t(registrations.same_team ? 'policy.devices.sameTeam' : 'policy.devices.mixedTeams') }}</p>
               <p v-if="registrations.reason !== 'duplicate'">{{ t('policy.devices.ineligiblePeers') }}</p>
             </section>
+            <section v-if="recoveryRequests.length" class="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
+              <h3 class="font-semibold">{{ t('policy.devices.recovery.title') }}</h3>
+              <div v-for="item in recoveryRequests" :key="item.request_id" class="space-y-2 rounded-md bg-white p-3">
+                <p class="font-medium text-amber-900">{{ t('policy.devices.recovery.' + item.reason) }}</p>
+                <div class="grid gap-2 break-all sm:grid-cols-2">
+                  <div>
+                    <h4 class="font-medium">{{ t('policy.devices.recovery.current') }}</h4>
+                    <p>{{ peerLabel(item.peer_id) }}</p>
+                  </div>
+                  <div>
+                    <h4 class="font-medium">{{ t('policy.devices.recovery.candidate') }}</h4>
+                    <p>{{ item.peer_id }} · {{ platforms[item.platform] ?? item.platform }}</p>
+                  </div>
+                </div>
+                <details>
+                  <summary>{{ t('policy.devices.recovery.compare') }}</summary>
+                  <div class="grid gap-2 break-all sm:grid-cols-2">
+                    <div>
+                      <p>{{ t('policy.devices.recovery.host') }} <code class="text-xs">{{ item.registered_fingerprint || '—' }}</code></p>
+                      <p>{{ t('policy.devices.recovery.policy') }} <code class="text-xs">{{ status.enrollment?.fingerprint || '—' }}</code></p>
+                    </div>
+                    <div>
+                      <p>{{ t('policy.devices.recovery.host') }} <code class="text-xs">{{ item.peer_fingerprint }}</code></p>
+                      <p>{{ t('policy.devices.recovery.policy') }} <code class="text-xs">{{ item.fingerprint }}</code></p>
+                    </div>
+                  </div>
+                </details>
+                <p v-if="item.state === 'independent' || item.state === 'rejected'">{{ t('policy.devices.recovery.result.' + item.state) }}</p>
+                <p v-else-if="item.expires_at * 1000 <= Date.now()">{{ t('policy.devices.recovery.expired') }}</p>
+                <template v-else-if="item.state === 'pending' || item.state === 'conflict'">
+                  <p>{{ t('policy.devices.requestExpires', { time: time(item.expires_at) }) }}</p>
+                  <p>{{ t(item.can_replace ? 'policy.devices.recovery.check' : 'policy.devices.recovery.blocked') }}</p>
+                  <p>{{ t('policy.devices.recovery.result.independent') }}</p>
+                  <div class="flex flex-wrap gap-2">
+                    <button v-for="action in recoveryActions" :key="action" type="button"
+                      :class="action === 'replace' ? 'danger' : 'secondary'"
+                      :disabled="busy || conflict || !item.request_id || (action === 'replace' && !item.can_replace)" @click="resolveRecovery(item, action)">
+                      {{ t('policy.devices.recovery.action.' + action) }}
+                    </button>
+                  </div>
+                </template>
+              </div>
+            </section>
             <section v-if="bootstrapRequests.length" class="space-y-2 rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm">
               <h3 class="font-semibold">{{ t('policy.devices.enrollmentRequests') }}</h3>
               <div v-for="item in bootstrapRequests" :key="item.request_id" class="space-y-2 rounded-md bg-white p-3">
@@ -407,7 +450,7 @@ import PolicyEditor from './PolicyEditor.vue'
 import {
   allowsValue, deviceLabel, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
   type AuditEvent, type BootstrapRequest, type CatalogReply, type Device, type DeviceStatus, type Group,
-  type ScopeKind, type ScopeReply, type Template,
+  type RecoveryRequest, type ScopeKind, type ScopeReply, type Template,
 } from './policy'
 
 const tabs = [
@@ -839,6 +882,38 @@ async function requestDeviceRestart(): Promise<void> {
     await readTargets()
     await readDevice()
     notice.value = t('policy.devices.restartRequested')
+  })
+}
+
+const recoveryRequests = computed(() => profileStore.isSystemAdmin ? status.value?.recovery_requests ?? [] : [])
+const recoveryActions = ['independent', 'reject', 'replace'] as const
+
+function fingerprintExcerpt(value: string): string {
+  return `${value.slice(0, 8)}…${value.slice(-8)}`
+}
+
+async function resolveRecovery(item: RecoveryRequest, action: typeof recoveryActions[number]): Promise<void> {
+  const current = status.value
+  const guid = selectedGuid.value
+  if (!current || busy.value || conflict.value || guid !== deviceInput.value || !item.request_id
+    || (action === 'replace' && !item.can_replace)
+    || !recoveryRequests.value.includes(item) || !['pending', 'conflict'].includes(item.state)) return
+  if (item.expires_at * 1000 <= Date.now()) {
+    error.value = t('policy.devices.recovery.expired')
+    return
+  }
+  if (!window.confirm(t('policy.devices.recovery.confirm.' + action, {
+    id: item.peer_id, host: fingerprintExcerpt(item.peer_fingerprint), policy: fingerprintExcerpt(item.fingerprint),
+  }))) return
+  await run(async () => {
+    await request('post', `${devicePath(guid)}/recovery`, {
+      base_revision: current.revision, request_id: item.request_id, action,
+    })
+    status.value = null
+    ticket.value = null
+    await readTargets()
+    await readDevice()
+    notice.value = t('policy.devices.recovery.result.' + (action === 'reject' ? 'rejected' : action))
   })
 }
 

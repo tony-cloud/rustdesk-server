@@ -69,7 +69,20 @@ export type BootstrapRequest = {
   approved: boolean
   expires_at: number
 }
+export type RecoveryRequest = {
+  request_id: string
+  peer_id: string
+  platform: string
+  fingerprint: string
+  peer_fingerprint: string
+  registered_fingerprint: string
+  can_replace: boolean
+  state: 'pending' | 'conflict' | 'rejected' | 'independent'
+  reason: 'identity_changed' | 'unverified_host' | 'instance_overlap'
+  expires_at: number
+}
 export type DeviceStatus = {
+  recovery_requests?: RecoveryRequest[]
   revision: string
   group_id: string | null
   template_id: string | null
