@@ -152,6 +152,7 @@ export default {
         instance_overlap: '两个实例正在使用同一设备身份。请检查是否克隆了虚拟机。',
         current: '已注册设备',
         candidate: '申请恢复的设备',
+        requestId: '恢复请求 ID',
         compare: '对比 SHA-256 指纹',
         persistent: '此冲突不会自动过期，请管理员处理。',
         blocked: '另一个实例仍在线，暂时无法替换。请将原设备下线后重新加载状态。',

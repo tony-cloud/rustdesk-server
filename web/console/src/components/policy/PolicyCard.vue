@@ -292,6 +292,7 @@
                   <div>
                     <h4 class="font-medium">{{ t('policy.devices.recovery.candidate') }}</h4>
                     <p>{{ item.peer_id }} · {{ platforms[item.platform] ?? item.platform }}</p>
+                    <p>{{ t('policy.devices.recovery.requestId') }} <code class="select-all break-all text-xs">{{ item.request_id }}</code></p>
                   </div>
                 </div>
                 <details>

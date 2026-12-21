@@ -152,6 +152,7 @@ export default {
         instance_overlap: 'Two instances share a device identity. Check for a cloned VM.',
         current: 'Registered device',
         candidate: 'Requesting device',
+        requestId: 'Recovery request ID',
         compare: 'Compare SHA-256 fingerprints',
         persistent: 'This conflict stays open until an administrator resolves it.',
         blocked: 'Replacement is unavailable while another instance is active. Take the original offline and reload the status to check again.',

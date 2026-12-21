@@ -238,6 +238,57 @@ a settings-only request cannot use that approval. Cancel it or wait for it to ex
 new request. If the server already enrolled the device but the reply was lost, revoke that enrollment
 before approving a replacement. A device that completed enrollment keeps its managed settings.
 
+### Recover an enrollment or resolve a VM conflict
+
+Update `hbbs`, the policy API and the console together before enabling recovery on clients. Use the
+same persistent registration and policy database, HTTPS authority and signing key. Forward the full
+`/api/policy/v1/` path, including `/recover` and device recovery decisions. Back up the database and
+[both policy keys](#check-delivery-and-protect-signing-keys) together before upgrading.
+
+For a move, shut down the original and prevent it from restarting. Start the installed service and
+desktop on the destination. Ordinary enrollment and sync require no recovery command. An OS
+administrator can queue `TcDesk --policy recover` if needed and check `TcDesk --policy status`.
+The host and policy keys must sign a fresh challenge. Recovery requires an active enrollment on the
+same platform, a matching GUID and an enabled registration with compatible team assignments.
+The server can restore a trusted host automatically or rotate its missing policy key. A change of
+host key or a legacy enrollment without a verified host binding can require review.
+
+Each participating service renews a 90-second lease through automatic sync. A restart can briefly
+look like a second instance. Allow the lease to expire and the service to poll again. Manual sync
+and older clients without an instance ID cannot establish ownership. A **Pending** request expires
+after 24 hours. If the original checks in again during the overlap, the resulting **Conflict** stays
+open until an administrator resolves it. A lease cannot distinguish two offline disk copies.
+
+Sign in interactively as an active system administrator. In **Device assignment and enrollment**,
+load the device status and review **Enrollment recovery**. On the requesting VM, use the copy button
+beside **Recovery request ID** in **Managed settings**. Compare it with the ID under **Requesting device**
+in the console. No typing is required. Verify the platform, TcDesk ID and both fingerprints through
+a trusted channel. Full clones can share identical keys, so check both VMs' power states in the
+hypervisor before deciding. Reload status if the
+revision or registration changed, the request expired or the requesting service restarted.
+
+* Choose **Replace existing device** only if the original will remain offline. Wait for any other
+  instance's lease to expire and reload status. Replacement keeps the device policy assignment,
+  authorizes the requesting host and revokes the old enrollment and associated password grants.
+  Confirm the new service syncs and reports the expected revision before granting access again.
+* Choose **Register as new device** to keep the original enrollment. This decision does not reset
+  the copy remotely. On the isolated copy only, an OS administrator must back up all profiles and
+  machine state securely, stop the installed service and close every TcDesk process before running
+  `TcDesk --register-as-new` alone. It erases local host and policy keys, IDs, saved credentials,
+  cached policy and profile data. Start the service first, verify the new ID and GUID and approve
+  its separate enrollment. For templates use the same precautions with `TcDesk --prepare-image`,
+  then shut down and capture before the service starts. Use standard local profiles and a build
+  without a preset remote password.
+* Choose **Reject** for an unexpected request. Keep the suspect VM isolated. Rejection leaves the
+  original enrollment active. Rejection and independent registration decisions last 24 hours for
+  the requesting instance. Neither prevents a new request from a restarted service.
+
+Review the recovery audit entries and record the old and new enrollment references, policy revision,
+component versions and backup time in the rollout log. No decision wipes an offline VM. Before
+rollback, isolate old snapshots and reconcile replacements, revocations and password changes since
+the backup. Restoring an older database can undo those decisions. A client with a newer verified
+policy can reject the older revision. Keep retired machines offline even after a successful restore.
+
 ### Enroll manually with a ticket
 
 Use this procedure for a build without a built-in authority or an existing manual identity. Cancel any
