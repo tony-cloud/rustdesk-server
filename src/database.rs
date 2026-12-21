@@ -1,4 +1,5 @@
-use hbb_common::{log, toml::de, ResultType};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use hbb_common::{bail, log, toml::de, ResultType};
 use sqlx::{
     sqlite::SqliteConnectOptions, ConnectOptions, Connection, Error as SqlxError, SqliteConnection,
 };
@@ -32,6 +33,59 @@ impl deadpool::managed::Manager for DbPool {
 #[derive(Clone)]
 pub struct Database {
     pool: Pool,
+}
+
+pub(crate) struct RoutePolicy {
+    pub managed: bool,
+    pub pk: Option<Vec<u8>>,
+    pub replacement: Option<String>,
+}
+
+// A legacy enrollment may have no host snapshot. Anchor that lookup to the
+// registered UUID, never to the UUID supplied by the replacement.
+async fn route_policy(
+    conn: &mut SqliteConnection,
+    id: &str,
+    guid: &[u8],
+    uuid: &[u8],
+) -> ResultType<RoutePolicy> {
+    let (managed, blocked, pk, replacement): (bool, bool, Option<Vec<u8>>, Option<String>) =
+        sqlx::query_as(
+        "WITH active AS (
+            SELECT e.id FROM policy_enrollment e
+            WHERE e.device_guid = ?3 AND e.revoked_revision IS NULL
+                AND NOT EXISTS (SELECT 1 FROM policy_enrollment_host h WHERE h.enrollment_id = e.id)
+            UNION
+            SELECT e.id FROM policy_enrollment_host h
+            JOIN policy_enrollment e ON e.id = h.enrollment_id
+            WHERE (h.peer_guid = ?2 OR h.peer_id = ?1) AND e.revoked_revision IS NULL
+         )
+         SELECT EXISTS (SELECT 1 FROM active),
+            EXISTS (SELECT 1 FROM active a JOIN policy_recovery r ON r.enrollment_id = a.id
+                    WHERE r.state = 'conflict')
+            OR EXISTS (SELECT 1 FROM active a JOIN policy_enrollment_host h ON h.enrollment_id = a.id
+                       WHERE (h.peer_guid = ?2 OR h.peer_id = ?1) AND
+                           (h.peer_guid IS NOT p.guid OR h.peer_id IS NOT p.id
+                            OR h.device_uuid IS NOT p.uuid OR h.peer_pk IS NOT p.pk
+                            OR h.peer_team IS NOT p.team_guid)),
+            p.pk,
+            (SELECT a.id FROM active a JOIN policy_recovery r ON r.replacement_id = a.id)
+         FROM (SELECT 1) LEFT JOIN peer p ON p.guid = ?2 AND p.id = ?1 AND p.uuid = ?4",
+    )
+    .bind(id)
+    .bind(guid)
+    .bind(STANDARD.encode(uuid))
+    .bind(uuid)
+    .fetch_one(conn)
+    .await?;
+    if blocked {
+        bail!("Rendezvous registration no longer matches the enrolled host");
+    }
+    Ok(RoutePolicy {
+        managed,
+        pk,
+        replacement,
+    })
 }
 
 #[derive(Default)]
@@ -139,22 +193,37 @@ impl Database {
         Ok(guid)
     }
 
+    pub(crate) async fn route_policy(
+        &self,
+        id: &str,
+        guid: &[u8],
+        uuid: &[u8],
+    ) -> ResultType<RoutePolicy> {
+        route_policy(self.pool.get().await?.deref_mut(), id, guid, uuid).await
+    }
+
     pub async fn update_pk(
         &self,
-        guid: &Vec<u8>,
+        guid: &[u8],
         id: &str,
+        uuid: &[u8],
         pk: &[u8],
         info: &str,
     ) -> ResultType<()> {
-        sqlx::query!(
-            "update peer set id=?, pk=?, info=? where guid=?",
-            id,
-            pk,
-            info,
-            guid
-        )
-        .execute(self.pool.get().await?.deref_mut())
-        .await?;
+        let mut conn = self.pool.get().await?;
+        let mut tx = conn.begin().await?;
+        // Approval can commit between the initial route check and this write.
+        let policy = route_policy(&mut tx, id, guid, uuid).await?;
+        if policy.managed && policy.pk.as_deref() != Some(pk) {
+            bail!("Managed key replacement requires approval");
+        }
+        sqlx::query("UPDATE peer SET pk = ?, info = ? WHERE guid = ?")
+            .bind(pk)
+            .bind(info)
+            .bind(guid)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 }

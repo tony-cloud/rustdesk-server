@@ -20,7 +20,9 @@ use hbb_common::{
     log,
     protobuf::{Message as _, MessageField},
     rendezvous_proto::{
-        register_pk_response::Result::{INVALID_ID_FORMAT, TOO_FREQUENT, UUID_MISMATCH},
+        register_pk_response::Result::{
+            INVALID_ID_FORMAT, SERVER_ERROR, TOO_FREQUENT, UUID_MISMATCH,
+        },
         *,
     },
     sodiumoxide::crypto::{
@@ -33,7 +35,7 @@ use hbb_common::{
         self,
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
-        sync::{mpsc, Mutex},
+        sync::{mpsc, Mutex, RwLockWriteGuard},
         time::{interval, Duration},
     },
     tokio_util::codec::Framed,
@@ -403,7 +405,7 @@ impl RendezvousServer {
                     }
                 }
                 Some(rendezvous_message::Union::RegisterPk(rk)) => {
-                    let response = self.handle_register_pk(rk, addr).await;
+                    let response = self.handle_register_pk(rk, addr, None).await;
                     match response {
                         Err(err) => {
                             let mut msg_out = RendezvousMessage::new();
@@ -694,30 +696,9 @@ impl RendezvousServer {
                     {
                         return false;
                     }
-                    let supports_ticket = rk.supports_webrtc_signaling_ticket;
-                    let mut response = self.handle_register_pk(rk, addr).await;
-                    if response == Ok(register_pk_response::Result::OK)
-                        && (protected_source.is_some() || self.negotiated_kx.is_some())
-                    {
-                        if let Some(writer) = &self.writer {
-                            let accepted = self.signaling.lock().unwrap().register(
-                                &id,
-                                addr,
-                                writer,
-                                supports_ticket && protected_source.is_some(),
-                            );
-                            if accepted {
-                                self.registered_id = Some(id.clone());
-                                if let Some(peer) = self.pm.get_in_memory(&id).await {
-                                    let mut peer = peer.write().await;
-                                    peer.socket_addr = addr;
-                                    peer.last_reg_time = Instant::now();
-                                }
-                            } else {
-                                response = Err(register_pk_response::Result::SERVER_ERROR);
-                            }
-                        }
-                    }
+                    let ticket = (protected_source.is_some() || self.negotiated_kx.is_some())
+                        .then_some(rk.supports_webrtc_signaling_ticket && protected_source.is_some());
+                    let response = self.handle_register_pk(rk, addr, ticket).await;
                     match response {
                         Err(err) => {
                             let mut msg_out = RendezvousMessage::new();
@@ -814,15 +795,75 @@ impl RendezvousServer {
         false
     }
 
+    async fn checked_peer<'a>(
+        &self,
+        id: &str,
+        peer: &'a LockPeer,
+    ) -> ResultType<(RwLockWriteGuard<'a, Peer>, bool)> {
+        let (guid, uuid, pk, replacement) = {
+            let p = peer.read().await;
+            (
+                p.guid.clone(),
+                p.uuid.clone(),
+                p.pk.clone(),
+                p.replacement.clone(),
+            )
+        };
+        let policy = self.pm.db.route_policy(id, &guid, &uuid).await?;
+        let mut p = peer.write().await;
+        if p.guid != guid || p.uuid != uuid || p.pk != pk || p.replacement != replacement {
+            bail!("Registration changed during route check");
+        }
+        if !policy.managed {
+            return Ok((p, false));
+        }
+        let Some(approved) = policy.pk else {
+            bail!("Managed host registration missing");
+        };
+        if approved.as_slice() != pk.as_ref()
+            || (policy.replacement.is_some() && p.replacement != policy.replacement)
+        {
+            // A replacement approved through the API can reuse the host key.
+            let mut signaling = self.signaling.lock().unwrap();
+            if let Some(writer) = signaling.registered(id, p.socket_addr).cloned() {
+                signaling.unregister(id, &writer);
+            }
+            p.pk = approved.into();
+            p.last_reg_time = get_expired_time();
+            p.socket_addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0);
+            p.reg_pk = (0, get_expired_time());
+            p.replacement = policy.replacement;
+        }
+        Ok((p, true))
+    }
+
+    fn competing_route(&self, id: &str, p: &Peer, addr: SocketAddr) -> bool {
+        if p.last_reg_time.elapsed().as_millis() >= REG_TIMEOUT as u128 {
+            return false;
+        }
+        if p.socket_addr != addr {
+            return true;
+        }
+        match (
+            self.signaling.lock().unwrap().registered(id, addr),
+            &self.writer,
+        ) {
+            (Some(owner), Some(writer)) => !owner.same_channel(writer),
+            (None, None) => false,
+            _ => true,
+        }
+    }
+
     async fn handle_register_pk(
         &mut self,
         rk: RegisterPk,
         addr: SocketAddr,
+        stream_ticket: Option<bool>,
     ) -> Result<register_pk_response::Result, register_pk_response::Result> {
         if rk.uuid.is_empty() || rk.pk.is_empty() {
             return Err(INVALID_ID_FORMAT);
         }
-        let id = rk.id;
+        let id = rk.id.clone();
         let ip = try_into_v4(addr).ip().to_string();
         if id.len() < 6 {
             return Err(UUID_MISMATCH);
@@ -832,8 +873,21 @@ impl RendezvousServer {
             //return Err(send_rk_res(socket, addr, TOO_FREQUENT).await);
         }
         let peer = self.pm.get_or(&id).await;
+        {
+            let p = peer.read().await;
+            if !p.uuid.is_empty() && p.uuid != rk.uuid {
+                return Err(UUID_MISMATCH);
+            }
+        }
+        let (mut checked, managed) = self.checked_peer(&id, &peer).await.map_err(|err| {
+            log::trace!("Registration unavailable: {err}");
+            SERVER_ERROR
+        })?;
+        if managed && (checked.pk != rk.pk || self.competing_route(&id, &checked, addr)) {
+            return Err(SERVER_ERROR);
+        }
         let (changed, ip_changed) = {
-            let peer = peer.read().await;
+            let peer = &*checked;
             if peer.uuid.is_empty() {
                 (true, false)
             } else {
@@ -847,7 +901,6 @@ impl RendezvousServer {
                             peer.info.ip,
                             peer.pk,
                         );
-                        drop(peer);
                         return Err(UUID_MISMATCH);
                         //return Err(send_rk_res(socket, addr, UUID_MISMATCH).await);
                     }
@@ -858,7 +911,6 @@ impl RendezvousServer {
                         rk.uuid,
                         peer.uuid
                     );
-                    drop(peer);
                     return Err(UUID_MISMATCH);
                     //return Err(send_rk_res(socket, addr, UUID_MISMATCH).await);
                 }
@@ -869,7 +921,7 @@ impl RendezvousServer {
                 )
             }
         };
-        let mut req_pk = peer.read().await.reg_pk;
+        let mut req_pk = checked.reg_pk;
         if req_pk.1.elapsed().as_secs() > 6 {
             req_pk.0 = 0;
         } else if req_pk.0 > 2 {
@@ -878,7 +930,10 @@ impl RendezvousServer {
         }
         req_pk.0 += 1;
         req_pk.1 = Instant::now();
-        peer.write().await.reg_pk = req_pk;
+        checked.reg_pk = req_pk;
+        let guid = checked.guid.clone();
+        let replacement = checked.replacement.clone();
+        drop(checked);
         if ip_changed {
             let mut lock = IP_CHANGES.lock().await;
             if let Some((tm, ips)) = lock.get_mut(&id) {
@@ -898,11 +953,47 @@ impl RendezvousServer {
                 );
             }
         }
+        let guid = if changed {
+            self.pm
+                .persist_pk(&id, guid, &rk, &ip)
+                .await
+                .map_err(|err| {
+                    log::trace!("Registration write failed: {err}");
+                    SERVER_ERROR
+                })?
+        } else {
+            guid
+        };
+        // Serialize claiming the route and publishing its TCP writer. The
+        // incumbent can renew while a contender is waiting for SQLite.
+        let mut p = peer.write().await;
+        if managed
+            && (p.pk != rk.pk
+                || p.replacement != replacement
+                || self.competing_route(&id, &p, addr))
+        {
+            return Err(SERVER_ERROR);
+        }
         if changed {
-            let result = self.pm.update_pk(id, peer, addr, rk.uuid, rk.pk, ip).await;
-            if result != register_pk_response::Result::OK {
-                return Err(result);
+            p.guid = guid;
+            p.uuid = rk.uuid;
+            p.pk = rk.pk;
+            p.info.ip = ip;
+        }
+        if let (Some(ticket), Some(writer)) = (stream_ticket, &self.writer) {
+            if !self
+                .signaling
+                .lock()
+                .unwrap()
+                .register(&id, addr, writer, ticket)
+            {
+                return Err(SERVER_ERROR);
             }
+            self.registered_id = Some(id);
+        }
+        if changed || stream_ticket.is_some() || (managed && self.writer.is_none()) {
+            p.socket_addr = addr;
+            p.last_reg_time = Instant::now();
         }
         Ok(register_pk_response::Result::OK)
         // let mut msg_out = RendezvousMessage::new();
@@ -920,15 +1011,42 @@ impl RendezvousServer {
         socket_addr: SocketAddr,
         socket: &mut FramedSocket,
     ) -> ResultType<()> {
-        let (request_pk, ip_change) = if let Some(old) = self.pm.get_in_memory(&id).await {
-            let mut old = old.write().await;
+        // A policy refusal is not a socket failure. Returning an error here
+        // would restart the UDP listener for every peer.
+        let request_pk = self
+            .refresh_addr(&id, socket_addr)
+            .await
+            .unwrap_or_else(|err| {
+                log::trace!("UDP registration unavailable: {err}");
+                true
+            });
+        let mut msg_out = RendezvousMessage::new();
+        msg_out.set_register_peer_response(RegisterPeerResponse {
+            request_pk,
+            ..Default::default()
+        });
+        socket.send(&msg_out, socket_addr).await
+    }
+
+    async fn refresh_addr(&self, id: &str, socket_addr: SocketAddr) -> ResultType<bool> {
+        let (request_pk, ip_change) = if let Some(peer) = self.pm.get_in_memory(id).await {
+            let mut old = peer.write().await;
+            // Ordinary UDP renewals stay in memory. A different socket behind
+            // the same NAT must register its key before claiming a managed ID.
+            let mut require_key = false;
+            if old.last_reg_time.elapsed().as_millis() >= REG_TIMEOUT as u128
+                || self.competing_route(id, &old, socket_addr)
+            {
+                drop(old);
+                (old, require_key) = self.checked_peer(id, &peer).await?;
+            }
             let ip = try_into_v4(socket_addr).ip();
             let ip_change = if old.socket_addr.port() != 0 {
                 ip != try_into_v4(old.socket_addr).ip()
             } else {
                 ip.to_string() != old.info.ip
             } && !ip.is_loopback();
-            let request_pk = old.pk.is_empty() || ip_change;
+            let request_pk = require_key || old.pk.is_empty() || ip_change;
             if !request_pk {
                 old.socket_addr = socket_addr;
                 old.last_reg_time = Instant::now();
@@ -949,12 +1067,7 @@ impl RendezvousServer {
         if let Some(old) = ip_change {
             log::info!("IP change of {} from {} to {}", id, old, socket_addr);
         }
-        let mut msg_out = RendezvousMessage::new();
-        msg_out.set_register_peer_response(RegisterPeerResponse {
-            request_pk,
-            ..Default::default()
-        });
-        socket.send(&msg_out, socket_addr).await
+        Ok(request_pk)
     }
 
     #[inline]
@@ -1030,6 +1143,24 @@ impl RendezvousServer {
         Ok(())
     }
 
+    async fn route_denied(&self, target: &str) -> Option<&'static str> {
+        // A policy conflict or replacement can commit while the old socket
+        // is still sending heartbeats. Recheck before forwarding new requests.
+        if let Some(peer) = self.pm.get_in_memory(target).await {
+            match self.checked_peer(target, &peer).await {
+                Ok((p, true)) if p.last_reg_time.elapsed().as_millis() >= REG_TIMEOUT as u128 => {
+                    return Some("The device is offline.");
+                }
+                Err(err) => {
+                    log::trace!("Rendezvous route unavailable: {err}");
+                    return Some("Device registration unavailable.");
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     #[inline]
     async fn access_denied(
         &self,
@@ -1041,7 +1172,7 @@ impl RendezvousServer {
         allow_first_use: bool,
     ) -> Option<&'static str> {
         if !std::env::var("LOGGED_IN_ONLY").is_ok_and(|value| value.eq_ignore_ascii_case("Y")) {
-            return None;
+            return self.route_denied(target).await;
         }
         if token.is_empty() {
             if !switch_code.is_empty() && conn_type == Some(ConnType::DEFAULT_CONN) {
@@ -1057,7 +1188,7 @@ impl RendezvousServer {
                         )
                         .await
                     {
-                        Ok(true) => return None,
+                        Ok(true) => return self.route_denied(target).await,
                         Ok(false) => {}
                         Err(err) => log::warn!("Cannot check switch grant: {err}"),
                     }
@@ -1079,7 +1210,7 @@ impl RendezvousServer {
         }
         .await;
         match response {
-            Ok(response) if response.status().is_success() => None,
+            Ok(response) if response.status().is_success() => self.route_denied(target).await,
             Ok(_) => Some("The connection is not allowed. Your session expired."),
             Err(err) => {
                 log::warn!("Cannot reach login server: {err}");

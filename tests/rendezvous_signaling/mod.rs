@@ -53,13 +53,17 @@ async fn assert_no_peer_signaling(peer: &mut Stream) {
 }
 
 async fn register(server: &Server, capable: bool, pk: &sign::PublicKey) -> Stream {
+    register_id(server, TARGET, capable, pk).await
+}
+
+async fn register_id(server: &Server, id: &str, capable: bool, pk: &sign::PublicKey) -> Stream {
     let mut peer = connect_and_exchange_keys(&server.public_key())
         .await
         .unwrap();
     send(
         &mut peer,
         Union::RegisterPk(RegisterPk {
-            id: TARGET.into(),
+            id: id.into(),
             uuid: Bytes::from_static(b"test-machine"),
             pk: pk.0.to_vec().into(),
             supports_webrtc_signaling_ticket: capable,
@@ -101,6 +105,160 @@ fn ice(key: &str, number: u8) -> IceCandidate {
         candidate: format!("candidate-{number}"),
         ..Default::default()
     }
+}
+
+#[hbb_common::tokio::test(crate = "hbb_common::tokio")]
+async fn managed_registration_keeps_the_live_route_until_approved_replacement() {
+    let _lock = ONE_SERVER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let server = Server::start(&[], &[]);
+    let original = sign::gen_keypair().0;
+    let mut peer = register(&server, true, &original).await;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}/db_v2.sqlite3", server.dir.display()))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO policy_device(guid) VALUES (?)")
+        .bind(STANDARD.encode(b"test-machine"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO policy_enrollment
+            (id, device_guid, public_key, authority, signer_sha256, platform, catalog_sha256)
+         SELECT 'enrollment', guid, randomblob(32), 'test', 'test', 'linux', 'test' FROM policy_device",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let replacement = sign::gen_keypair().0;
+    // Upgraded enrollments may not yet have an immutable host snapshot.
+    use register_pk_response::Result::{SERVER_ERROR, UUID_MISMATCH};
+    for (pk, uuid, expected) in [
+        (replacement, "test-machine", SERVER_ERROR),
+        (original, "test-machine", SERVER_ERROR),
+        (replacement, "fresh-instance", UUID_MISMATCH),
+    ] {
+        let mut other = connect_and_exchange_keys(&server.public_key())
+            .await
+            .unwrap();
+        send(
+            &mut other,
+            Union::RegisterPk(RegisterPk {
+                id: TARGET.into(),
+                uuid: Bytes::from_static(uuid.as_bytes()),
+                pk: pk.0.to_vec().into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert!(
+            matches!(recv(&mut other).await, Union::RegisterPkResponse(r)
+            if r.result.enum_value() == Ok(expected))
+        );
+    }
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT pk FROM peer WHERE id = ?")
+        .bind(TARGET)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, original.0);
+    let udp = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    udp.connect(("127.0.0.1", RENDEZVOUS_PORT)).unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut msg = RendezvousMessage::new();
+    msg.set_register_peer(RegisterPeer {
+        id: TARGET.into(),
+        ..Default::default()
+    });
+    udp.send(&msg.write_to_bytes().unwrap()).unwrap();
+    let mut buf = [0; 1024];
+    let n = udp.recv(&mut buf).unwrap();
+    assert!(
+        matches!(RendezvousMessage::parse_from_bytes(&buf[..n]).unwrap().union,
+        Some(Union::RegisterPeerResponse(r)) if r.request_pk)
+    );
+    let mut controller = connect_and_exchange_keys(&server.public_key())
+        .await
+        .unwrap();
+    send(&mut controller, Union::PunchHoleRequest(punch(&server, ""))).await;
+    assert!(matches!(recv(&mut peer).await, Union::FetchLocalAddr(_)));
+
+    sqlx::query("UPDATE peer SET pk = ? WHERE id = ?")
+        .bind(replacement.0.to_vec())
+        .bind(TARGET)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO policy_enrollment_host
+            (enrollment_id, peer_guid, peer_id, device_uuid, peer_pk, peer_team)
+         SELECT 'enrollment', guid, id, uuid, pk, team_guid FROM peer WHERE id = ?",
+    )
+    .bind(TARGET)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut approved = register(&server, true, &replacement).await;
+    let mut controller = connect_and_exchange_keys(&server.public_key())
+        .await
+        .unwrap();
+    send(&mut controller, Union::PunchHoleRequest(punch(&server, ""))).await;
+    assert!(matches!(
+        recv(&mut approved).await,
+        Union::FetchLocalAddr(_)
+    ));
+
+    sqlx::query(
+        "INSERT INTO policy_recovery
+            (request_id, enrollment_id, instance_id, public_key, peer_guid, peer_id, peer_pk,
+             registered_pk, reason, state, expires_at)
+         SELECT 'request', 'enrollment', 'other', randomblob(32), guid, id, pk, pk,
+             'duplicate', 'conflict', unixepoch() + 60 FROM peer WHERE id = ?",
+    )
+    .bind(TARGET)
+    .execute(&pool)
+    .await
+    .unwrap();
+    udp.send(&msg.write_to_bytes().unwrap()).unwrap();
+    let n = udp.recv(&mut buf).unwrap();
+    assert!(
+        matches!(RendezvousMessage::parse_from_bytes(&buf[..n]).unwrap().union,
+        Some(Union::RegisterPeerResponse(r)) if r.request_pk)
+    );
+    let mut controller = connect_and_exchange_keys(&server.public_key())
+        .await
+        .unwrap();
+    send(&mut controller, Union::PunchHoleRequest(punch(&server, ""))).await;
+    assert!(
+        matches!(recv(&mut controller).await, Union::PunchHoleResponse(r)
+        if !r.other_failure.is_empty())
+    );
+    // A sibling registration may share the UUID without sharing the binding.
+    let _alias = register_id(&server, "alias123", true, &original).await;
+    let _updated_alias = register_id(&server, "alias123", true, &replacement).await;
+
+    // A replacement can retain the registered host key while changing the
+    // policy enrollment. It must be able to claim a fresh socket immediately.
+    sqlx::raw_sql(
+        "UPDATE policy_enrollment SET revoked_revision = 1 WHERE id = 'enrollment';
+         INSERT INTO policy_enrollment
+            (id, device_guid, public_key, authority, signer_sha256, platform, catalog_sha256)
+         SELECT 'replacement', device_guid, randomblob(32), authority, signer_sha256, platform, catalog_sha256
+            FROM policy_enrollment WHERE id = 'enrollment';
+         INSERT INTO policy_enrollment_host
+            (enrollment_id, peer_guid, peer_id, device_uuid, peer_pk, peer_team)
+         SELECT 'replacement', peer_guid, peer_id, device_uuid, peer_pk, peer_team
+            FROM policy_enrollment_host WHERE enrollment_id = 'enrollment';
+         UPDATE policy_recovery SET state = 'completed', replacement_id = 'replacement'
+            WHERE request_id = 'request';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let _new_route = register(&server, true, &replacement).await;
 }
 
 #[hbb_common::tokio::test(crate = "hbb_common::tokio")]
