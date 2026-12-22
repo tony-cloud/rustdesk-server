@@ -130,7 +130,7 @@ impl PolicyStore<'_> {
              LIMIT 1",
         )
         .bind(guid)
-        .fetch_optional(conn)
+        .fetch_optional(&mut *conn)
         .await?;
         let Some((peer_id, expires_at, tenant_access, peer_valid, unexpired)) = row else {
             return Ok(json!({ "state": "inactive" }));
@@ -149,7 +149,17 @@ impl PolicyStore<'_> {
                 "expires_at": expires_at,
             }))
         } else {
-            Ok(json!({ "state": "pending" }))
+            let host: Option<crate::tenant::UnissuedPassword> =
+                sqlx::query_as(crate::tenant::UNISSUED_PASSWORDS)
+                    .bind(guid)
+                    .fetch_optional(conn)
+                    .await?;
+            let state = match host {
+                Some((_, Some(_), _)) => "not_issued",
+                Some((_, None, _)) => "unbound",
+                None => "inactive",
+            };
+            Ok(json!({ "state": state }))
         }
     }
 

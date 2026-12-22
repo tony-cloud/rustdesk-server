@@ -91,7 +91,7 @@ export type DeviceStatus = {
   ticket_pending: boolean
   bootstrap_requests?: BootstrapRequest[]
   managed_password?: {
-    state: 'active' | 'pending' | 'expired' | 'inactive'
+    state: 'active' | 'unbound' | 'not_issued' | 'pending' | 'expired' | 'inactive'
     peer_id?: string | null
     expires_at?: number | null
     tenant_access?: boolean

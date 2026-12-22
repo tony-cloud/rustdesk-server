@@ -257,7 +257,7 @@ export default {
       restartNone: '无待执行重启',
       managedPasswordField: '托管密码',
       managedPasswordActive: '已生效',
-      managedPasswordPending: '待下次同步自动配置',
+      managedPasswordPending: '密码已签发，等待主机确认。点击“加载状态”查看最新状态。',
       managedPasswordExpired: '已过期',
       managedPasswordInactive: '未启用',
       managedPasswordExpires: '有效期至 {time}',

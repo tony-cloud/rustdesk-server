@@ -5,7 +5,7 @@ use crate::{bearer::AuthenticatedUserInfo, state::ApiState};
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use chrono::{NaiveDateTime, Utc};
 use sqlx::Row;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use utils::{
     guid_into_uuid, uuid_into_guid, Group, Peer, PeerGrantCreateRequest, PeerGrantItem, PeerInfo,
     TenantCreateRequest, TenantItem, TenantUpdateRequest, UserListResponse, UserRole,
@@ -82,10 +82,29 @@ pub fn capabilities_for_role(role: UserRole) -> Vec<String> {
     caps.iter().map(|s| (*s).to_string()).collect()
 }
 
+// Only a bound host can identify one peer among several sharing a device UUID.
+pub(crate) type UnissuedPassword = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+pub(crate) const UNISSUED_PASSWORDS: &str = "
+    SELECT e.device_guid, h.peer_guid, d.team_guid
+    FROM policy_enrollment e
+    JOIN policy_device d ON d.guid = e.device_guid
+    LEFT JOIN policy_enrollment_host h ON h.enrollment_id = e.id
+    LEFT JOIN peer p ON p.guid = h.peer_guid
+    LEFT JOIN policy_device_password w ON w.enrollment_id = e.id
+    WHERE (?1 IS NULL OR e.device_guid = ?1)
+      AND e.revoked_revision IS NULL AND w.expires_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
+      AND ((h.peer_guid IS NULL AND w.peer_guid IS NULL)
+           OR (p.status = 1 AND p.id = h.peer_id COLLATE BINARY
+               AND p.pk = h.peer_pk AND p.uuid = h.device_uuid AND p.team_guid IS h.peer_team
+               AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)))";
+
+type EnrollmentHosts = HashMap<Vec<u8>, (Option<Vec<u8>>, Option<Vec<u8>>)>;
+
 fn row_to_peer(
     row: &sqlx::sqlite::SqliteRow,
     now_utc: i64,
-    enrolled_uuids: Option<&HashSet<Vec<u8>>>,
+    hosts: Option<&EnrollmentHosts>,
 ) -> Option<Peer> {
     let guid_bytes: Vec<u8> = row.try_get("guid").ok()?;
     let id: String = row.try_get("id").ok()?;
@@ -107,11 +126,17 @@ fn row_to_peer(
         .ok()
         .flatten();
     if managed_password_status.is_none() && status == 1 {
-        if let Some(enrolled) = enrolled_uuids {
-            if let Ok(uuid) = row.try_get::<Vec<u8>, _>("uuid") {
-                if enrolled.contains(&uuid) {
-                    managed_password_status = Some("pending".to_string());
+        if let Some((peer, team)) =
+            hosts.and_then(|hosts| hosts.get(row.try_get::<&[u8], _>("uuid").ok()?))
+        {
+            if let Some(peer) = peer {
+                if peer == &guid_bytes {
+                    managed_password_status = Some("not_issued".to_string());
                 }
+            } else if row.get::<i64, _>("uuid_count") == 1
+                && (team.is_none() || *team == row.get::<Option<Vec<u8>>, _>("team_guid"))
+            {
+                managed_password_status = Some("unbound".to_string());
             }
         }
     }
@@ -448,24 +473,18 @@ impl ApiState {
     /// Role-scoped peer list with real `online` status.
     pub async fn get_scoped_peers(&self, principal: &AuthenticatedUserInfo) -> Vec<Peer> {
         let now_utc = Utc::now().timestamp();
-        let enrolled_uuids = if principal.role == UserRole::SystemAdmin {
-            let guids: Vec<String> = sqlx::query_scalar(
-                "SELECT e.device_guid FROM policy_enrollment e
-                 WHERE e.revoked_revision IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM policy_device_password w
-                       WHERE w.enrollment_id = e.id AND w.peer_guid IS NOT NULL
-                   )",
-            )
-            .fetch_all(&self.db.pool)
-            .await
-            .unwrap_or_default();
+        let hosts = if principal.role == UserRole::SystemAdmin {
+            let rows: Vec<UnissuedPassword> = sqlx::query_as(UNISSUED_PASSWORDS)
+                .bind(None::<&str>)
+                .fetch_all(&self.db.pool)
+                .await
+                .unwrap_or_default();
             Some(
-                guids
-                    .into_iter()
-                    .filter_map(|guid| BASE64_STANDARD.decode(guid).ok())
-                    .collect::<HashSet<Vec<u8>>>(),
+                rows.into_iter()
+                    .filter_map(|(guid, peer, team)| {
+                        Some((BASE64_STANDARD.decode(guid).ok()?, (peer, team)))
+                    })
+                    .collect::<EnrollmentHosts>(),
             )
         } else {
             None
@@ -474,6 +493,7 @@ impl ApiState {
             UserRole::SystemAdmin => {
                 sqlx::query(
                     "SELECT p.guid, p.id, p.uuid, p.status, p.info, p.last_online,
+                            count(*) OVER (PARTITION BY p.uuid) AS uuid_count,
                             p.team_guid, t.name AS team_name,
                             CASE
                                 WHEN EXISTS (
@@ -612,7 +632,7 @@ impl ApiState {
         .unwrap_or_default();
 
         rows.iter()
-            .filter_map(|r| row_to_peer(r, now_utc, enrolled_uuids.as_ref()))
+            .filter_map(|r| row_to_peer(r, now_utc, hosts.as_ref()))
             .collect()
     }
 

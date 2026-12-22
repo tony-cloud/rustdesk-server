@@ -257,7 +257,7 @@ export default {
       restartNone: 'No restart queued',
       managedPasswordField: 'Managed password',
       managedPasswordActive: 'Active',
-      managedPasswordPending: 'Setting up on next sync',
+      managedPasswordPending: 'Awaiting host confirmation. Select Load status to refresh.',
       managedPasswordExpired: 'Expired',
       managedPasswordInactive: 'Not active',
       managedPasswordExpires: 'Expires {time}',

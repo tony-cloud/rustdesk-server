@@ -173,6 +173,13 @@
                     {{ t('devices.revealPassword') }}
                   </button>
                   <span
+                    v-else-if="profileStore.loaded && profileStore.isSystemAdmin && (peer.managed_password_status === 'unbound' || peer.managed_password_status === 'not_issued')"
+                    :title="t(peer.managed_password_status === 'unbound' ? 'devices.passwordUnboundHint' : 'devices.passwordNotIssuedHint')"
+                    class="inline-flex rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-500"
+                  >
+                    {{ t(peer.managed_password_status === 'unbound' ? 'devices.passwordUnbound' : 'devices.passwordNotIssued') }}
+                  </span>
+                  <span
                     v-else-if="profileStore.loaded && profileStore.isSystemAdmin && peer.managed_password_status === 'pending'"
                     :title="t('devices.passwordPendingHint')"
                     class="inline-flex rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-500"
@@ -320,7 +327,7 @@ interface PeerRow {
   last_online: string
   team_guid?: string
   team_name?: string
-  managed_password_status?: 'active' | 'pending' | 'expired'
+  managed_password_status?: 'active' | 'unbound' | 'not_issued' | 'pending' | 'expired'
   info?: {
     hostname?: string
     username?: string

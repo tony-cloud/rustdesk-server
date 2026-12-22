@@ -268,6 +268,12 @@
                       >
                         {{ t('policy.devices.managedPasswordActive') }}
                       </span>
+                      <template v-else-if="profileStore.isSystemAdmin && (status.managed_password.state === 'unbound' || status.managed_password.state === 'not_issued')">
+                        <span class="inline-flex rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700">
+                          {{ t(status.managed_password.state === 'unbound' ? 'devices.passwordUnbound' : 'devices.passwordNotIssued') }}
+                        </span>
+                        <span class="text-xs text-gray-600">{{ t(status.managed_password.state === 'unbound' ? 'devices.passwordUnboundHint' : 'devices.passwordNotIssuedHint') }}</span>
+                      </template>
                       <span
                         v-else-if="status.managed_password.state === 'pending'"
                         class="inline-flex rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700"

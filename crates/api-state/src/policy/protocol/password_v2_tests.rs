@@ -41,6 +41,16 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
     let id = receipt["enrollment_id"].as_str().unwrap();
     let snapshot = check_snapshot(&receipt["snapshot"], &signer.public).unwrap();
 
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "not_issued"
+    );
+    assert!(state
+        .get_scoped_peers(&admin)
+        .await
+        .iter()
+        .any(|p| p.id == "host" && p.managed_password_status.as_deref() == Some("not_issued")));
+
     let group = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO policy_group(id,name) VALUES(?,'test')")
         .bind(&group)
@@ -102,6 +112,15 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
 
     let first = decode(send("sync", "0", 0).await.unwrap(), &signer);
     assert_eq!(first["password_epoch"], 1);
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "pending"
+    );
+    assert!(state
+        .get_scoped_peers(&admin)
+        .await
+        .iter()
+        .any(|p| p.id == "host" && p.managed_password_status.as_deref() == Some("pending")));
     let reveal_request = PasswordReveal {
         peer_guid: peer.to_string(),
     };

@@ -2633,7 +2633,7 @@ async fn policy_status_and_scoped_peers_report_managed_password_state_by_role() 
     }
     assert_eq!(peer_status(&state, &system).await, None);
 
-    // Enrolled without a password yet reports pending for system admins only.
+    // Only system admins see an enrollment without a host binding.
     let ticket = store
         .ticket(
             &system,
@@ -2664,11 +2664,26 @@ async fn policy_status_and_scoped_peers_report_managed_password_state_by_role() 
     let snapshot = check_snapshot(&enrolled["snapshot"], &signer.public).unwrap();
     assert_eq!(
         store.status(GUID).await.unwrap()["managed_password"]["state"],
-        "pending"
+        "unbound"
     );
-    assert_eq!(peer_status(&state, &system).await.as_deref(), Some("pending"));
+    assert_eq!(
+        peer_status(&state, &system).await.as_deref(),
+        Some("unbound")
+    );
     assert_eq!(peer_status(&state, &tenant).await, None);
     assert_eq!(peer_status(&state, &member).await, None);
+    sqlx::query(
+        "INSERT INTO peer(guid,id,uuid,pk,team_guid)
+         SELECT randomblob(16),'sibling',uuid,randomblob(32),team_guid FROM peer WHERE id='9001001'",
+    )
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(peer_status(&state, &system).await, None);
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "unbound"
+    );
 
     let enable = |tenant_guid: Option<String>| {
         let (store, signer, secret, snapshot) = (&store, &signer, &secret, &snapshot);
