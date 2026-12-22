@@ -20,14 +20,26 @@
 //! (who controls, and how) and `close` to `/api/audit/conn`; the controlling client asks for the guid of the record
 //! (`/api/audit/conn/active`) and then sets the note by guid (`PUT /api/audit`), or posts it with the session
 //! (`POST /api/audit/conn`).
-use crate::state::ApiState;
-use crate::UserId;
+use crate::{state::ApiState, UserId, PEER_ONLINE_WINDOW_SECS};
 use sqlx::Row;
 use utils::{guid_into_uuid, AuditConnEvent, AuditConnRecord};
 use uuid::Uuid;
 
 /// The longest note kept.
 const MAX_NOTE: usize = 4000;
+
+// A missing host or a heartbeat predating the connection gives no evidence beyond the start.
+pub(crate) const LAST_OBSERVATION_SQL: &str =
+    "CASE WHEN datetime(p.last_online) BETWEEN a.started_at AND current_timestamp
+          THEN datetime(p.last_online) ELSE a.started_at END";
+
+// Derive an offline end on reads. A host returning with the same live ID can still confirm it.
+pub(crate) fn offline_end_sql() -> String {
+    format!(
+        "CASE WHEN {LAST_OBSERVATION_SQL} < datetime('now', '-{PEER_ONLINE_WINDOW_SECS} seconds')
+              THEN {LAST_OBSERVATION_SQL} END"
+    )
+}
 
 fn clip(note: &str) -> String {
     note.chars().take(MAX_NOTE).collect()
@@ -287,11 +299,12 @@ impl ApiState {
         .unwrap_or(0);
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT a.guid, a.device_id, a.session_id, a.controller_id, a.controller_name, a.conn_type, a.ip, a.note,
-                      a.started_at, a.ended_at,
+                      a.started_at, COALESCE(a.ended_at, {}) AS ended_at,
                       (SELECT name FROM "user" WHERE guid = a."user") AS user_name,
-                      (SELECT json_extract(info, '$.hostname') FROM peer WHERE id = a.device_id LIMIT 1) AS device_name
-               FROM conn_history a {filter}
-               ORDER BY a.started_at DESC, a.guid DESC LIMIT ?5 OFFSET ?6"#
+                      json_extract(p.info, '$.hostname') AS device_name
+               FROM conn_history a LEFT JOIN peer p ON p.id = a.device_id {filter}
+               ORDER BY a.started_at DESC, a.guid DESC LIMIT ?5 OFFSET ?6"#,
+            offline_end_sql()
         )))
         .bind(only_user)
         .bind(&q)

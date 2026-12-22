@@ -22,7 +22,7 @@ import { basePath } from '@/utilities/api'
 export function apiRequest<T = any>(
   method: 'get' | 'post' | 'put' | 'delete',
   path: string,
-  options: { params?: object; data?: object; accept?: number[]; redirect?: 'error' } = {},
+  options: { params?: object; data?: object; accept?: number[]; redirect?: 'error'; signal?: AbortSignal } = {},
 ): Promise<AxiosResponse<T>> {
   const configuration = useUserStore().api_configuration
   return axios.request<T>({
@@ -30,6 +30,7 @@ export function apiRequest<T = any>(
     method,
     // XHR follows redirects automatically. Only callers that forbid redirects need fetch.
     ...(options.redirect === 'error' ? { adapter: 'fetch', fetchOptions: { redirect: 'error', cache: 'no-store' } } : {}),
+    signal: options.signal,
     params: options.params,
     data: options.data,
     headers: { Authorization: `Bearer ${configuration?.accessToken}` },

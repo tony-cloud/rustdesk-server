@@ -233,31 +233,26 @@ impl ApiState {
             .map(|(date, count)| DashboardConnectionDay { date, count })
             .collect();
 
-        let active_connections: i64 = match principal.role {
-            UserRole::SystemAdmin => {
-                sqlx::query_scalar("SELECT COUNT(*) FROM conn_history WHERE ended_at IS NULL")
-                    .fetch_one(&self.db.pool)
-                    .await
-                    .unwrap_or(0)
-            }
-            UserRole::TenantAdmin => sqlx::query_scalar(
-                "SELECT COUNT(*) FROM conn_history
-                     WHERE ended_at IS NULL
-                       AND (team_guid = ? OR \"user\" IN (SELECT guid FROM user WHERE team = ?))",
-            )
-            .bind(&principal.team_id)
-            .bind(&principal.team_id)
-            .fetch_one(&self.db.pool)
-            .await
-            .unwrap_or(0),
-            UserRole::Member | UserRole::External => sqlx::query_scalar(
-                "SELECT COUNT(*) FROM conn_history WHERE ended_at IS NULL AND \"user\" = ?",
-            )
-            .bind(&principal.user_id)
-            .fetch_one(&self.db.pool)
-            .await
-            .unwrap_or(0),
+        let active_count = |scope: &str| {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM conn_history a LEFT JOIN peer p ON p.id = a.device_id
+                 WHERE a.ended_at IS NULL AND ({}) IS NULL {scope}",
+                crate::audit::offline_end_sql()
+            )))
         };
+        let active_connections: i64 = match principal.role {
+            UserRole::SystemAdmin => active_count(""),
+            UserRole::TenantAdmin => active_count(
+                r#"AND (a.team_guid = ? OR a."user" IN (SELECT guid FROM user WHERE team = ?))"#,
+            )
+            .bind(&principal.team_id)
+            .bind(&principal.team_id),
+            UserRole::Member | UserRole::External => {
+                active_count(r#"AND a."user" = ?"#).bind(&principal.user_id)
+            }
+        }
+        .fetch_one(&self.db.pool)
+        .await?;
 
         let compliance = if principal.is_admin_or_tenant_admin() {
             let current_rev: i64 =

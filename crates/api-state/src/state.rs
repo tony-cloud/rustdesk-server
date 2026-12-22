@@ -1315,6 +1315,115 @@ mod session_tests {
     }
 
     #[tokio::test]
+    async fn audit_conn_heartbeat_closes_only_missing_ids_for_the_reporting_host() {
+        let state = state_with_user(&temp_db("audit-heartbeat")).await;
+        sqlx::raw_sql(
+            "INSERT INTO peer (guid, id, uuid, pk, last_online) VALUES
+               (randomblob(16), 'host', X'11', X'22', '2025-01-01 01:00:00'),
+               (randomblob(16), 'other', X'11', X'33', current_timestamp);
+             INSERT INTO conn_history (guid, device_id, conn_id, session_id, note, started_at, ended_at) VALUES
+               (randomblob(16), 'host', 7, '1', 'live', '2025-01-01 00:00:00', NULL),
+               (randomblob(16), 'host', 8, '2', 'lost', '2025-01-01 00:00:00', NULL),
+               (randomblob(16), 'host', 9, '0', 'handshake', current_timestamp, NULL),
+               (randomblob(16), 'host', 10, '4', 'closed', '2025-01-01 00:00:00', '2025-01-01 00:30:00'),
+               (randomblob(16), 'other', 8, '5', 'unrelated', '2025-01-01 00:00:00', NULL);",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+
+        let (_, offline) = state
+            .audit_conn_list(None, Some("host"), None, None, 0, 20)
+            .await;
+        assert_eq!(offline.len(), 4);
+        assert!(offline
+            .iter()
+            .any(|r| r.note == "live" && r.ended_at.as_deref() == Some("2025-01-01 01:00:00")));
+
+        let mut body = serde_json::json!({"id":"host","uuid":"Ig==","modified_at":0,"ver":1});
+        let send = |body| state.update_heartbeat(serde_json::from_value(body).unwrap());
+        assert!(send(body.clone()).await.is_none());
+        body["uuid"] = "EQ==".into();
+        body["conns"] = serde_json::json!([7]);
+        send(body.clone()).await.unwrap();
+        let (_, rows) = state.audit_conn_list(None, None, None, None, 0, 20).await;
+        assert_eq!(rows.len(), 5);
+        for row in rows {
+            let expected = match row.note.as_str() {
+                "lost" => Some("2025-01-01 01:00:00"),
+                "closed" => Some("2025-01-01 00:30:00"),
+                _ => None,
+            };
+            assert_eq!(row.ended_at.as_deref(), expected, "{}", row.note);
+        }
+
+        body.as_object_mut().unwrap().remove("conns");
+        send(body).await.unwrap();
+        let (_, rows) = state.audit_conn_list(None, None, None, None, 0, 20).await;
+        assert!(rows
+            .iter()
+            .any(|r| r.note == "live" && r.ended_at.is_some()));
+        assert!(rows
+            .iter()
+            .any(|r| r.note == "handshake" && r.ended_at.is_none()));
+    }
+
+    #[tokio::test]
+    async fn audit_conn_offline_history_agrees_with_scoped_dashboard_counts() {
+        use utils::UserRole;
+
+        let state = state_with_user(&temp_db("audit-offline")).await;
+        let mut who = state
+            .find_session(&login(&state, "pw-alice").await)
+            .await
+            .unwrap();
+        let last_seen: String = sqlx::query_scalar(
+            "INSERT INTO peer (guid, id, uuid, pk, last_online)
+             VALUES (randomblob(16), 'offline', X'11', X'22', datetime('now', '-3 hours'))
+             RETURNING last_online",
+        )
+        .fetch_one(&state.db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO conn_history (guid, device_id, conn_id, session_id, note, started_at, "user", team_guid) VALUES
+               (randomblob(16), 'offline', 1, '2', 'lost', datetime('now', '-4 hours'), ?1, NULL),
+               (randomblob(16), 'missing', 2, '6', 'deleted', datetime('now', '-3 hours'), ?1, NULL),
+               (randomblob(16), 'offline', 3, '7', 'fresh', current_timestamp, ?1, NULL),
+               (randomblob(16), 'team', 4, '8', 'team', current_timestamp, NULL, ?2),
+               (randomblob(16), 'other', 5, '9', 'other', current_timestamp, NULL, NULL)"#,
+        )
+        .bind(&who.user_id)
+        .bind(&who.team_id)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+
+        let (total, rows) = state
+            .audit_conn_list(Some(&who.user_id), None, None, None, 0, 20)
+            .await;
+        assert_eq!(total, 3);
+        for row in rows {
+            match row.note.as_str() {
+                "lost" => assert_eq!(row.ended_at.as_ref(), Some(&last_seen)),
+                "deleted" => assert_eq!(row.ended_at.as_ref(), Some(&row.started_at)),
+                "fresh" => assert!(row.ended_at.is_none()),
+                _ => panic!("unrelated session"),
+            }
+        }
+        for (role, expected) in [
+            (UserRole::Member, 1),
+            (UserRole::External, 1),
+            (UserRole::TenantAdmin, 2),
+            (UserRole::SystemAdmin, 3),
+        ] {
+            who.role = role;
+            let summary = state.dashboard_summary(&who).await.unwrap();
+            assert_eq!(summary.active_connections, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn audit_conn_merges_preliminary_handshake_into_authenticated_session() {
         let path = temp_db("audit-merge");
         let state = state_with_user(&path).await;

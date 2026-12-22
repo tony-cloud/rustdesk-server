@@ -141,7 +141,8 @@ Administrators can also purge it (a selection, or everything). A click on a devi
 
 <script setup lang="ts">
 import axios from 'axios';
-import { computed, onMounted, ref } from 'vue';
+import { useVisibleRefresh } from '@/utilities/useVisibleRefresh';
+import { computed, ref } from 'vue';
 import { useUserStore } from '@/stores/sctgDeskStore';
 import Modal from '@/components/Modal.vue';
 import IpAddressCell from '@/components/IpAddressCell.vue';
@@ -194,11 +195,12 @@ const allSelected = computed(() => visibleRecords.value.length > 0 && visibleRec
 const pages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 
 /** The connection to the API: the base path and the token of the session of the console. */
-function request(path: string, method: 'get' | 'put' | 'delete', params?: object, data?: object) {
+function request(path: string, method: 'get' | 'put' | 'delete', params?: object, data?: object, signal?: AbortSignal) {
   const configuration = userStore.api_configuration;
   return axios.request({
     url: `${configuration.basePath || ''}${path}`,
     method,
+    signal,
     params,
     data,
     headers: { Authorization: `Bearer ${configuration.accessToken}` },
@@ -209,18 +211,47 @@ function filters(current: number, pageSize: number) {
   return { current, pageSize, q: q.value || undefined, from: from.value || undefined, to: to.value || undefined };
 }
 
-async function load() {
+let appliedFilters = filters(page.value, PAGE_SIZE);
+let purging = false;
+let saving = 0;
+
+function busy() {
+  return purgeMode.value || purging;
+}
+
+const load = useVisibleRefresh(async (signal, background) => {
+  if (background && busy()) return;
+  if (!background) appliedFilters = filters(page.value, PAGE_SIZE);
   try {
-    const response = await request('/api/audit/conn', 'get', filters(page.value, PAGE_SIZE));
+    const response = await request('/api/audit/conn', 'get', appliedFilters, undefined, signal);
+    if (signal.aborted || (background && busy())) return;
+    if (background && (document.activeElement instanceof HTMLTextAreaElement || saving || failed.value)) {
+      // Keep the rows stable while notes are edited, saved or awaiting a retry.
+      const rows = new Map<string, Connection>(response.data.data.map((r: Connection) => [r.guid, r]));
+      for (const record of records.value) {
+        const updated = rows.get(record.guid);
+        if (updated) record.ended_at = updated.ended_at;
+      }
+      return;
+    }
+    if (background) {
+      // A save may have completed while the refresh was in flight.
+      const notes = new Map(records.value.map((r) => [r.guid, r.note]));
+      for (const row of response.data.data as Connection[]) {
+        row.note = notes.get(row.guid) ?? row.note;
+      }
+    }
     records.value = response.data.data;
     total.value = response.data.total;
     void lookupIpGeo(records.value.map((r) => r.ip));
   } catch (error) {
+    if (signal.aborted) return;
     console.error(error);
+    if (background) return;
     records.value = [];
     total.value = 0;
   }
-}
+});
 
 function search() {
   page.value = 1;
@@ -260,6 +291,7 @@ function askPurge(mode: 'selected' | 'all') {
 async function purge() {
   const mode = purgeMode.value;
   purgeMode.value = null;
+  purging = true;
   try {
     const body = mode === 'all' ? { all: true, guids: [] } : { all: false, guids: [...selected.value] };
     const response = await request('/api/audit/conn', 'delete', undefined, body);
@@ -272,10 +304,13 @@ async function purge() {
     console.error(error);
     purgeFailed.value = true;
     purgeMessage.value = t('connections.purgeFailed');
+  } finally {
+    purging = false;
   }
 }
 
 async function saveNote(record: Connection) {
+  saving++;
   saved.value = failed.value = '';
   try {
     await request('/api/audit', 'put', undefined, { guid: record.guid, note: record.note });
@@ -283,6 +318,8 @@ async function saveNote(record: Connection) {
   } catch (error) {
     console.error(error);
     failed.value = record.guid;
+  } finally {
+    saving--;
   }
 }
 
@@ -362,6 +399,4 @@ async function exportCsv() {
   link.click();
   URL.revokeObjectURL(url);
 }
-
-onMounted(load);
 </script>

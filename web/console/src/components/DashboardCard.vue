@@ -237,7 +237,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   ComputerDesktopIcon,
   KeyIcon,
@@ -248,6 +248,7 @@ import {
 import { Chart, registerables } from 'chart.js'
 import { t } from '@/i18n'
 import { formatLastSeen, timestampMs } from '@/utilities/dateTime'
+import { useVisibleRefresh } from '@/utilities/useVisibleRefresh'
 import { apiRequest } from '@/utilities/http'
 import { useBrandingStore } from '@/stores/brandingStore'
 import { useProfileStore } from '@/stores/profileStore'
@@ -391,12 +392,27 @@ function renderCharts(): void {
   }
 }
 
-async function loadDashboard(): Promise<void> {
+useVisibleRefresh(async (signal, background) => {
   try {
+    if (background && summary.value) {
+      const response = await apiRequest<DashboardSummary>('get', '/api/dashboard/summary', { signal })
+      if (signal.aborted) return
+      const days = response.data.connections
+      summary.value.active_connections = response.data.active_connections
+      summary.value.connections_14d_total = response.data.connections_14d_total
+      summary.value.connections = days
+      if (activityChart) {
+        activityChart.data.labels = days.map((d) => d.date.slice(5))
+        activityChart.data.datasets[0].data = days.map((d) => d.count)
+        activityChart.update('none')
+      }
+      return
+    }
     const [sumRes, peersRes] = await Promise.all([
-      apiRequest<DashboardSummary>('get', '/api/dashboard/summary'),
-      apiRequest<{ data: PeerRow[] }>('get', '/api/peers'),
+      apiRequest<DashboardSummary>('get', '/api/dashboard/summary', { signal }),
+      apiRequest<{ data: PeerRow[] }>('get', '/api/peers', { signal }),
     ])
+    if (signal.aborted) return
     summary.value = sumRes.data
     const list = Array.isArray(peersRes.data?.data) ? peersRes.data.data : []
     const time = (p: PeerRow) => timestampMs(p.last_online) || 0
@@ -404,13 +420,13 @@ async function loadDashboard(): Promise<void> {
       .sort((a, b) => Number(!!b.online) - Number(!!a.online) || time(b) - time(a))
       .slice(0, 8)
     await nextTick()
-    renderCharts()
+    if (!signal.aborted) renderCharts()
   } catch (err) {
+    if (signal.aborted) return
     console.error('Dashboard load failed:', err)
   }
-}
+})
 
-onMounted(loadDashboard)
 onBeforeUnmount(() => {
   activityChart?.destroy()
   osChart?.destroy()

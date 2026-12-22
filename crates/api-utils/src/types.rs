@@ -389,6 +389,8 @@ pub struct HeartbeatRequest {
     pub id: String,
     pub modified_at: u64,
     pub uuid: String,
+    #[serde(default)]
+    pub conns: Vec<i64>,
     pub ver: u32,
 }
 

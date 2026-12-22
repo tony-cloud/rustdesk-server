@@ -931,35 +931,51 @@ impl Database {
     }
 
     pub async fn update_heartbeat(&self, heartbeat: utils::HeartbeatRequest) -> Option<()> {
-        let uuid = heartbeat.uuid.clone();
-        let uuid_decoded = BASE64_STANDARD.decode(uuid);
-        if uuid_decoded.is_ok() {
-            let uuid_decoded = uuid_decoded.unwrap();
-            log::debug!(
-                "uuid_decoded: {:?} {:?}",
-                uuid_decoded,
-                String::from_utf8(uuid_decoded.clone())
-            );
-            let res = sqlx::query!(
-                r#"UPDATE peer SET last_online = current_timestamp WHERE uuid = ?"#,
-                uuid_decoded
-            )
-            .execute(&self.pool)
-            .await;
-            if res.is_err() {
-                log::debug!("update_heartbeat error: {:?}", res);
-                return None;
-            }
-            let res = res.unwrap().rows_affected();
-
-            if res == 0 {
-                return None;
-            } else {
-                log::debug!("update_heartbeat row affected: {:?}", res);
-                return Some(());
+        let uuid = BASE64_STANDARD.decode(&heartbeat.uuid).ok()?;
+        match self
+            .record_heartbeat(&heartbeat.id, &uuid, &heartbeat.conns)
+            .await
+        {
+            Ok(true) => Some(()),
+            Ok(false) => None,
+            Err(err) => {
+                log::debug!("update_heartbeat error: {err}");
+                None
             }
         }
-        None
+    }
+
+    async fn record_heartbeat(
+        &self,
+        id: &str,
+        uuid: &[u8],
+        conns: &[i64],
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        // Use the previous heartbeat before refreshing the host. Allow time for a new
+        // connection to appear in the live list, which idle hosts omit entirely.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE conn_history AS a SET ended_at = {}
+             FROM peer AS p
+             WHERE a.device_id = ?1 AND p.id = ?1 AND p.uuid = ?2
+               AND a.ended_at IS NULL AND a.started_at < datetime('now', '-60 seconds')
+               AND a.conn_id NOT IN (SELECT value FROM json_each(?3))",
+            crate::audit::LAST_OBSERVATION_SQL
+        )))
+        .bind(id)
+        .bind(uuid)
+        .bind(sqlx::types::Json(conns))
+        .execute(&mut *tx)
+        .await?;
+        let result = sqlx::query(
+            "UPDATE peer SET last_online = current_timestamp WHERE id = ? AND uuid = ?",
+        )
+        .bind(id)
+        .bind(uuid)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn get_user_for_oauth2(
