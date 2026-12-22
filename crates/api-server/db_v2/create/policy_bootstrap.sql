@@ -201,3 +201,34 @@ CREATE TABLE IF NOT EXISTS policy_recovery (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS policy_recovery_expiry ON policy_recovery(expires_at);
 CREATE INDEX IF NOT EXISTS policy_recovery_replacement ON policy_recovery(replacement_id) WHERE replacement_id IS NOT NULL;
+
+-- An operator's selection is conditional on a subsequent, dual-signed recovery.
+CREATE TABLE IF NOT EXISTS policy_host_verification (
+    enrollment_id TEXT PRIMARY KEY NOT NULL REFERENCES policy_enrollment(id) ON DELETE CASCADE,
+    admin_guid BLOB NOT NULL,
+    peer_guid BLOB NOT NULL,
+    selection TEXT NOT NULL,
+    signaled_at INTEGER,
+    expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS invalidate_verification_instance
+AFTER UPDATE ON policy_instance
+WHEN OLD.instance_id != NEW.instance_id OR OLD.expires_at <= unixepoch()
+BEGIN
+    DELETE FROM policy_host_verification WHERE enrollment_id = OLD.enrollment_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS invalidate_verification_peer
+AFTER UPDATE OF guid, id, uuid, pk, status, team_guid ON peer
+WHEN NEW.guid IS NOT OLD.guid OR NEW.id IS NOT OLD.id COLLATE BINARY OR NEW.uuid IS NOT OLD.uuid
+  OR NEW.pk IS NOT OLD.pk OR NEW.status IS NOT OLD.status OR NEW.team_guid IS NOT OLD.team_guid
+BEGIN
+    UPDATE policy_host_verification SET expires_at = 0 WHERE peer_guid = OLD.guid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS invalidate_verification_peer_delete
+AFTER DELETE ON peer
+BEGIN
+    UPDATE policy_host_verification SET expires_at = 0 WHERE peer_guid = OLD.guid;
+END;

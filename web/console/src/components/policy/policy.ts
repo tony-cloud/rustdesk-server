@@ -83,6 +83,11 @@ export type RecoveryRequest = {
   expires_at: number
 }
 export type DeviceStatus = {
+  host_verification?: {
+    invalid?: boolean
+    choices: { peer_id: string; peer_fingerprint: string; selection: string }[]
+    pending: { peer_id: string; expires_at: number } | null
+  } | null
   recovery_requests?: RecoveryRequest[]
   revision: string
   group_id: string | null

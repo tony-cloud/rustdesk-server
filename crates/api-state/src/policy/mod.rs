@@ -2,9 +2,9 @@ mod protocol;
 mod store;
 
 pub use protocol::{
-    BootstrapApproval, ChallengeRequest, DeviceRequest, EnrollmentRequest, PasswordChange,
-    PasswordReveal, PasswordRotation, RecoveryDecision, RememberAccount, RememberSelector, Signed,
-    Signer,
+    BootstrapApproval, ChallengeRequest, DeviceRequest, EnrollmentRequest, HostVerification,
+    PasswordChange, PasswordReveal, PasswordRotation, RecoveryDecision, RememberAccount,
+    RememberSelector, Signed, Signer,
 };
 pub use store::{
     Assignment, GroupChange, RevisionChange, ScopeChange, TemplateAssignment, TemplateChange,

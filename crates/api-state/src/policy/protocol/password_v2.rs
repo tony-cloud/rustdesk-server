@@ -457,6 +457,21 @@ pub(super) struct LiveHost {
     pub(super) password_ready: bool,
 }
 
+pub(super) async fn valid_binding(
+    conn: &mut SqliteConnection,
+    authority: &str,
+    fingerprint: &str,
+    id: &str,
+) -> Result<bool, PolicyError> {
+    Ok(sqlx::query_as::<_, Host>(hosts!(" AND e.id = ?"))
+        .bind(authority)
+        .bind(fingerprint)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?
+        .is_some_and(|host| host.valid()))
+}
+
 pub(super) async fn live_host(
     conn: &mut SqliteConnection,
     signer: &Signer,

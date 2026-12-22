@@ -130,7 +130,7 @@ export default {
     revealPasswordFor: '查看设备 {id} 的密码',
     passwordUnbound: '未绑定已验证的主机 ID',
     passwordNotIssued: '密码尚未签发',
-    passwordUnboundHint: '激活密码策略前，需先验证主机 ID 并绑定主机。对于早期注册的设备，请联系本地设备管理员核实 ID 并完成绑定。',
+    passwordUnboundHint: '请在“受管配置”的“设备与策略分组”中选择此设备，验证主机 ID。',
     passwordNotIssuedHint: '请在“受管配置 > 受管密码”中确认已绑定的主机 ID 有已启用且设为“允许”的策略。',
     passwordPending: '等待主机确认密码',
     passwordPendingHint: '服务器已签发密码。点击“刷新”查看主机是否已确认。',

@@ -326,6 +326,31 @@ continues with the signing key.
 
 ### Managed device passwords
 
+#### Troubleshoot managed passwords in the console
+
+Sign in as a system administrator over HTTPS and check the device list. A successful settings
+sync alone does not confirm password delivery.
+
+* **No verified host ID**. An older enrollment can lack a verified binding, especially when several
+  registered IDs share a GUID. In **Managed settings** > **Devices and groups**, select the device
+  and choose **Verify host**. Select the exact **Registered host ID** and check its fingerprint
+  against a trusted record. If either is uncertain, stop. Choose **Request verification** and
+  confirm. The installed TcDesk 1.5.11 service automatically signs a challenge with both the host
+  and enrollment keys. After the next sync, choose **Load status** and check for **Host verified**.
+  This keeps the existing enrollment and requires no command on the host. Verification alone grants
+  no access.
+* **Password not issued**. After binding, open **Managed settings** > **Managed passwords** and
+  check the host's effective policy. An active policy group or tenant must explicitly **Allow**
+  managed passwords. **Deny** in either active scope takes precedence. If authorized to change
+  the policy, select the intended scope, choose **Allow** and **Activate this scope**, then use
+  **Preview changes**. Verify the affected hosts, deadlines and revocations before choosing
+  **Apply active policy**.
+* **Awaiting host confirmation**. The server issued a password. Wait for the service to acknowledge
+  the current password and refresh the device list. **Show password** requires that acknowledgment,
+  a valid lease and permission to view the password.
+
+#### Legacy password setup and manual grants
+
 Serve the API and console over HTTPS. Automatic password setup is off by default. Before the first
 automatic enrollment attempt, the device administrator can set `ManagedDevicePasswordAuthority` to
 the exact HTTPS origin in `POLICY_AUTHORITY`, without a trailing slash. Use a 64-bit Windows

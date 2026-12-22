@@ -369,3 +369,313 @@ async fn policy_recovery_clone_stays_blocked_until_replacement_and_restored_sync
         .unwrap();
     assert_eq!(retired["state"], "pending");
 }
+
+async fn unbound(
+    state: &ApiState,
+    signer: &Signer,
+    key: &Pair,
+    host: &Pair,
+    instance: &str,
+) -> (crate::AuthenticatedUserInfo, String, Value) {
+    let store = state.policy();
+    let admin = bootstrap_admin(state).await;
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk,team_guid) VALUES(randomblob(16),'Host',?,?,?)")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(host.0.as_ref())
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let ticket = store
+        .ticket(
+            &admin,
+            signer,
+            GUID,
+            serde_json::from_value(json!({
+                "base_revision":"0", "public_key":BASE64_STANDARD.encode(key.0.as_ref()),
+                "fingerprint":sha256_hex(key.0.as_ref())
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let enrollment = device_proof(
+        &key.0,
+        &key.1,
+        &challenge(signer, "enroll", None),
+        ticket["ticket"].as_str(),
+        None,
+        None,
+        "enrolling",
+    );
+    let receipt = store
+        .enroll(signer, serde_json::from_value(enrollment).unwrap())
+        .await
+        .unwrap();
+    let id = receipt["enrollment_id"].as_str().unwrap();
+    store
+        .sync(
+            signer,
+            request(signer, key, None, Some(id), instance, Some("1")),
+        )
+        .await
+        .unwrap();
+    let status = store.status(GUID).await.unwrap();
+    let choice = &status["host_verification"]["choices"][0];
+    assert_eq!(choice["peer_fingerprint"], sha256_hex(host.0.as_ref()));
+    (
+        admin,
+        id.to_owned(),
+        json!({
+            "base_revision":status["revision"],"peer_id":"Host","selection":choice["selection"]
+        }),
+    )
+}
+
+#[tokio::test]
+async fn policy_verify_host_requests_one_proof_and_leaves_password_delivery_to_policy() {
+    for allow in [false, true] {
+        let temp = Sandbox::new();
+        let state = temp.state().await;
+        let mut signer = fixture_signer();
+        signer.password_key = Some(hmacsha256::gen_key());
+        let store = state.policy();
+        let (key, host) = (sign::gen_keypair(), sign::gen_keypair());
+        let owner = Uuid::new_v4().to_string();
+        if allow {
+            sqlx::query("INSERT INTO policy_password_scope VALUES('tenant',?,'allow',7200,1)")
+                .bind(Uuid::from_bytes(crate::DEFAULT_TEAM_GUID_BYTES).to_string())
+                .execute(&state.db.pool)
+                .await
+                .unwrap();
+        }
+        let (admin, id, body) = unbound(&state, &signer, &key, &host, &owner).await;
+        let verify = || serde_json::from_value(body.clone()).unwrap();
+        let mut token = admin.clone();
+        token.api_key_id = Some(vec![1; 16]);
+        assert!(matches!(
+            store.verify_host(&token, &signer, GUID, verify()).await,
+            Err(PolicyError::Forbidden)
+        ));
+        store
+            .verify_host(&admin, &signer, GUID, verify())
+            .await
+            .unwrap();
+        let manual = device_proof(
+            &key.0,
+            &key.1,
+            &challenge(&signer, "sync", Some(&id)),
+            None,
+            Some(&id),
+            Some(("1", None)),
+            "applied",
+        );
+        store
+            .sync(&signer, serde_json::from_value(manual).unwrap())
+            .await
+            .unwrap();
+        let sync = || {
+            store.sync(
+                &signer,
+                request(&signer, &key, None, Some(&id), &owner, Some("1")),
+            )
+        };
+        assert!(matches!(sync().await, Err(PolicyError::InstanceConflict)));
+        if !allow {
+            sync().await.unwrap();
+        }
+        assert_eq!(
+            store.password_inventory(&signer, &admin).await.unwrap()["hosts"],
+            json!([])
+        );
+        let proof = request(
+            &signer,
+            &key,
+            Some(("Host", &host)),
+            Some(&id),
+            &owner,
+            Some(if allow { "1" } else { "2" }),
+        );
+        let result = store.recover(&signer, proof).await.unwrap();
+        assert_eq!(result["enrollment_id"], id);
+        assert!(store.status(GUID).await.unwrap()["host_verification"].is_null());
+        let hosts = store.password_inventory(&signer, &admin).await.unwrap();
+        let bound = &hosts["hosts"][0];
+        assert_eq!(bound["peer_id"], "Host");
+        assert_eq!(bound["enabled"], allow);
+        assert_eq!(bound["can_reveal"], false);
+        let revision =
+            check_snapshot(&result["snapshot"], &signer.public).unwrap()["revision"].clone();
+        let nonce = challenge(&signer, "password_v2", Some(&id));
+        let payload = serde_json::to_vec(&json!({
+            "schema_version":1,"operation":"password_v2","authority":ORIGIN,"device_guid":GUID,
+            "enrollment_id":id,"platform":"linux","nonce":nonce["nonce"],"status":"sync",
+            "catalog_sha256":catalog().unwrap().sha256,"public_key":BASE64_STANDARD.encode(key.0.as_ref()),
+            "applied_revision":revision,"password_v2":{"peer_id":"Host","peer_public_key":BASE64_STANDARD.encode(host.0.as_ref()),
+            "delivery_revision":"0","password_epoch":0}
+        })).unwrap();
+        let reply = store
+            .device_password_v2(
+                &signer,
+                DeviceRequest {
+                    payload: BASE64_STANDARD.encode(&payload),
+                    signature: BASE64_STANDARD.encode(
+                        sign::sign_detached(&signed_bytes(PROOF_PREFIX, &payload), &key.1)
+                            .to_bytes(),
+                    ),
+                    challenge: serde_json::from_value(nonce["challenge"].clone()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        let delivery: Value = serde_json::from_slice(&reply.decode(4096).unwrap().0).unwrap();
+        assert_eq!(delivery["enabled"], allow);
+        assert_eq!(delivery["sealed_password"].is_string(), allow);
+    }
+}
+
+#[tokio::test]
+async fn policy_verify_host_rejects_stale_selection_wrong_key_and_clone() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let signer = fixture_signer();
+    let store = state.policy();
+    let (key, host, wrong) = (
+        sign::gen_keypair(),
+        sign::gen_keypair(),
+        sign::gen_keypair(),
+    );
+    let owner = Uuid::new_v4().to_string();
+    let (admin, id, body) = unbound(&state, &signer, &key, &host, &owner).await;
+    let mut stale = body.clone();
+    stale["selection"] = json!("old");
+    assert!(store
+        .verify_host(
+            &admin,
+            &signer,
+            GUID,
+            serde_json::from_value(stale).unwrap()
+        )
+        .await
+        .is_err());
+    store
+        .verify_host(&admin, &signer, GUID, serde_json::from_value(body).unwrap())
+        .await
+        .unwrap();
+    let sync = || {
+        store.sync(
+            &signer,
+            request(&signer, &key, None, Some(&id), &owner, Some("1")),
+        )
+    };
+    assert!(matches!(sync().await, Err(PolicyError::InstanceConflict)));
+    let clone = Uuid::new_v4().to_string();
+    let proof = request(
+        &signer,
+        &key,
+        Some(("Host", &host)),
+        Some(&id),
+        &clone,
+        Some("1"),
+    );
+    assert_eq!(
+        store.recover(&signer, proof).await.unwrap()["state"],
+        "pending"
+    );
+    let proof = request(
+        &signer,
+        &key,
+        Some(("Host", &wrong)),
+        Some(&id),
+        &owner,
+        Some("1"),
+    );
+    assert!(matches!(
+        store.recover(&signer, proof).await,
+        Err(PolicyError::Forbidden)
+    ));
+    sync().await.unwrap();
+    assert_eq!(
+        store.password_inventory(&signer, &admin).await.unwrap()["hosts"],
+        json!([])
+    );
+    assert_eq!(
+        store.status(GUID).await.unwrap()["host_verification"]["choices"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn policy_verify_host_rejects_another_registered_alias_without_requesting_replacement() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let signer = fixture_signer();
+    let store = state.policy();
+    let (key, host, alias) = (
+        sign::gen_keypair(),
+        sign::gen_keypair(),
+        sign::gen_keypair(),
+    );
+    let owner = Uuid::new_v4().to_string();
+    let (admin, id, body) = unbound(&state, &signer, &key, &host, &owner).await;
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk,team_guid) SELECT randomblob(16),'Alias',uuid,?,team_guid FROM peer WHERE id = 'Host'")
+        .bind(alias.0.as_ref()).execute(&state.db.pool).await.unwrap();
+    let verify =
+        |body| store.verify_host(&admin, &signer, GUID, serde_json::from_value(body).unwrap());
+    let sync = || {
+        store.sync(
+            &signer,
+            request(&signer, &key, None, Some(&id), &owner, Some("1")),
+        )
+    };
+    let recover = || {
+        request(
+            &signer,
+            &key,
+            Some(("Alias", &alias)),
+            Some(&id),
+            &owner,
+            Some("1"),
+        )
+    };
+    verify(body).await.unwrap();
+    assert!(matches!(sync().await, Err(PolicyError::InstanceConflict)));
+    let original = recover();
+    let replay = serde_json::to_value(&original).unwrap();
+    assert!(matches!(
+        store.recover(&signer, original).await,
+        Err(PolicyError::Forbidden)
+    ));
+    sync().await.unwrap();
+    let status = store.status(GUID).await.unwrap();
+    assert_eq!(status["recovery_requests"], json!([]));
+    assert!(status["host_verification"]["pending"].is_null());
+    let choice = &status["host_verification"]["choices"][0];
+    assert_eq!(choice["peer_id"], "Alias");
+    verify(json!({"base_revision":status["revision"],"peer_id":"Alias","selection":choice["selection"]})).await.unwrap();
+    assert!(matches!(sync().await, Err(PolicyError::InstanceConflict)));
+    assert!(store
+        .recover(&signer, serde_json::from_value(replay).unwrap())
+        .await
+        .is_err());
+    assert_eq!(
+        store.password_inventory(&signer, &admin).await.unwrap()["hosts"],
+        json!([])
+    );
+    assert_eq!(
+        store.recover(&signer, recover()).await.unwrap()["enrollment_id"],
+        id
+    );
+    assert_eq!(
+        store.password_inventory(&signer, &admin).await.unwrap()["hosts"][0]["peer_id"],
+        "Alias"
+    );
+    sqlx::query("UPDATE peer SET status = 0 WHERE id = 'Alias'")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.status(GUID).await.unwrap()["host_verification"]["invalid"],
+        true
+    );
+}

@@ -1247,6 +1247,7 @@ impl PolicyStore<'_> {
         };
         let registrations = Self::registration_status(&mut tx, guid).await?;
         let recovery_requests = Self::recovery_status(&mut tx, guid).await?;
+        let host_verification = Self::verification_status(&mut tx, guid).await?;
         let managed_password = Self::managed_password_status(&mut tx, guid).await?;
         let bootstrap_requests = sqlx::query(
             "SELECT b.request_id, b.fingerprint, b.platform, b.approved, b.expires_at,
@@ -1370,6 +1371,7 @@ impl PolicyStore<'_> {
             json!({ "revision": revision.to_string(), "group_id": group_id,
             "template_id": template_id, "effective_template_id": effective_template_id,
             "registrations": registrations, "recovery_requests": recovery_requests,
+            "host_verification": host_verification,
             "bootstrap_requests": bootstrap_requests, "managed_password": managed_password,
             "ticket_pending": ticket_pending, "enrollment": enrollment }),
         )

@@ -124,7 +124,7 @@ export default {
     revealPasswordFor: 'Show password for device {id}',
     passwordUnbound: 'No verified host ID',
     passwordNotIssued: 'Password not issued',
-    passwordUnboundHint: 'Verify the host ID and link the host before activating the password policy. For older enrollments, ask the local device administrator to verify the ID and link the host first.',
+    passwordUnboundHint: 'In Managed Settings, open Devices and groups and select this device to verify its host ID.',
     passwordNotIssuedHint: 'Under Managed settings > Managed passwords, check that an active policy for the bound host ID is set to Allow.',
     passwordPending: 'Awaiting host confirmation',
     passwordPendingHint: 'The server issued a password. Select Refresh to check whether the host has confirmed it.',

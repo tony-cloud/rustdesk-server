@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use state::{
     policy::{
         self, Assignment, BootstrapApproval, ChallengeRequest, DeviceRequest, EnrollmentRequest,
-        GroupChange, PasswordReveal, PolicyError, RecoveryDecision, RevisionChange, Scope,
-        ScopeChange, Signed, Signer, TemplateAssignment, TemplateChange, TicketRequest,
+        GroupChange, HostVerification, PasswordReveal, PolicyError, RecoveryDecision,
+        RevisionChange, Scope, ScopeChange, Signed, Signer, TemplateAssignment, TemplateChange,
+        TicketRequest,
     },
     ApiState,
 };
@@ -61,6 +62,7 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             assign_template,
             approve_bootstrap,
             decide_recovery,
+            verify_host,
             recover,
             ticket,
             revoke,
@@ -456,6 +458,7 @@ async fn device_status(admin: AuthenticatedAdmin, state: &State<ApiState>, guid:
         if let Some(status) = result.as_object_mut() {
             status.remove("registrations");
             status.remove("recovery_requests");
+            status.remove("host_verification");
         }
         if let Some(requests) = result["bootstrap_requests"].as_array_mut() {
             requests.retain(|request| {
@@ -503,6 +506,23 @@ async fn recover(
 ) -> Reply {
     let signer = delivery.signer().map_err(error_response)?;
     reply(state.policy().recover(signer, request.into_inner()).await)
+}
+
+#[post("/devices/<guid>/verify-host", format = "json", data = "<request>")]
+async fn verify_host(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    guid: &str,
+    request: Json<HostVerification>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .verify_host(&admin.info, signer, guid, request.into_inner())
+            .await,
+    )
 }
 
 #[post("/devices/<guid>/recovery", format = "json", data = "<request>")]

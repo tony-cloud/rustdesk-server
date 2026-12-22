@@ -419,6 +419,7 @@ impl PolicyStore<'_> {
             .fetch_one(&mut *tx)
             .await?;
         let trusted = peer.trusted && peer.pk == peer_pk.as_ref() && !ambiguous;
+        let challenge_at = challenge.expires_at - CHALLENGE_TTL;
         challenge.consume(&mut tx).await?;
         if proof.catalog_sha256 != catalog()?.sha256 {
             tx.commit().await?;
@@ -461,6 +462,34 @@ impl PolicyStore<'_> {
         let contested: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM policy_recovery WHERE enrollment_id = ? AND state = 'conflict')",
         ).bind(&id).fetch_one(&mut *tx).await?;
+        let mut verified = false;
+        if !peer.bound && same_key && proof.enrollment_id.as_deref() == Some(id.as_str()) {
+            if let Some(selection) =
+                verification::take_signal(&mut tx, &id, instance, challenge_at).await?
+            {
+                let applied = proof
+                    .applied_revision
+                    .as_deref()
+                    .and_then(|r| revision(r).ok());
+                if let Some(applied) = applied.filter(|r| {
+                    current.delivered_revision.is_some_and(|last| *r <= last)
+                        && current.applied_revision.is_none_or(|last| *r >= last)
+                }) {
+                    verified = !busy
+                        && !contested
+                        && peer.pk == peer_pk.as_ref()
+                        && verification::matches(
+                            &mut tx, &target.id, &selection, &peer.guid, applied,
+                        )
+                        .await?;
+                }
+                if !verified {
+                    tx.commit().await?;
+                    return Err(PolicyError::Forbidden);
+                }
+                bind_host(&mut tx, &id, &peer.guid).await?;
+            }
+        }
         let waiting = busy && (trusted || same_key);
         let reason = if waiting {
             "instance_overlap"
@@ -514,7 +543,7 @@ impl PolicyStore<'_> {
         };
         if busy
             || contested
-            || !trusted
+            || !(trusted || verified)
             || !matches!(candidate.state.as_str(), "pending" | "waiting")
         {
             tx.commit().await?;
@@ -531,7 +560,11 @@ impl PolicyStore<'_> {
                 .execute(&mut *tx)
                 .await?;
             claim(&mut tx, &id, instance).await?;
-            (current_revision(&mut tx).await?, "restored")
+            if verified {
+                (bump(&mut tx).await?, "host_verified")
+            } else {
+                (current_revision(&mut tx).await?, "restored")
+            }
         } else {
             let revision = bump(&mut tx).await?;
             id = candidate.replace(&mut tx, &target, revision).await?;

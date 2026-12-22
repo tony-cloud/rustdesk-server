@@ -29,11 +29,13 @@ mod password;
 mod password_v2;
 mod recovery;
 mod remembered;
+mod verification;
 pub use bootstrap::BootstrapApproval;
 pub use password::PasswordReveal;
 pub use password_v2::{PasswordChange, PasswordRotation};
 pub use recovery::RecoveryDecision;
 pub use remembered::{RememberAccount, RememberSelector};
+pub use verification::HostVerification;
 
 const PREDECESSOR_CATALOG_SHA256: &str =
     "712b950634b3f917956a40e606255de739e0d81f1de60dbe3c04d556986db2ee";
@@ -679,6 +681,16 @@ impl PolicyStore<'_> {
         } else {
             None
         };
+        if enrollment.revoked_revision.is_none() && applied == high_water {
+            if let Some(instance) = proof.instance_id.as_deref() {
+                if verification::signal(&mut tx, &target.id, id, instance, applied).await? {
+                    // The service clears a provisional attempt on its next healthy
+                    // sync, even if it could not reach the desktop for proof.
+                    tx.commit().await?;
+                    return Err(PolicyError::InstanceConflict);
+                }
+            }
+        }
         let (revision, snapshot, omitted) = if let Some(revoked) = enrollment.revoked_revision {
             (
                 revoked,

@@ -272,7 +272,7 @@
                         <span class="inline-flex rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700">
                           {{ t(status.managed_password.state === 'unbound' ? 'devices.passwordUnbound' : 'devices.passwordNotIssued') }}
                         </span>
-                        <span class="text-xs text-gray-600">{{ t(status.managed_password.state === 'unbound' ? 'devices.passwordUnboundHint' : 'devices.passwordNotIssuedHint') }}</span>
+                        <span v-if="!hostVerification?.invalid" class="text-xs text-gray-600">{{ t(status.managed_password.state === 'unbound' ? 'devices.passwordUnboundHint' : 'devices.passwordNotIssuedHint') }}</span>
                       </template>
                       <span
                         v-else-if="status.managed_password.state === 'pending'"
@@ -308,6 +308,34 @@
                 </template>
               </dl>
             </div>
+            <section v-if="hostVerification" class="space-y-2 rounded-md bg-indigo-50 p-3 text-sm">
+              <h3 class="font-semibold">{{ t('policy.devices.verifyHost') }}</h3>
+              <p v-if="hostVerification.invalid" class="text-amber-800">{{ t('policy.devices.invalidBinding') }}</p>
+              <p v-else-if="hostVerification.pending" role="status">
+                {{ t('policy.devices.verificationPending', { id: hostVerification.pending.peer_id, time: time(hostVerification.pending.expires_at) }) }}
+              </p>
+              <template v-else-if="hostVerification.choices.length">
+                <label class="grid gap-1">{{ t('policy.devices.registeredHost') }}
+                  <select v-model="hostSelection" class="field" :disabled="busy || conflict">
+                    <option value="" disabled>{{ t('policy.devices.selectId') }}</option>
+                    <option v-for="choice in hostVerification.choices" :key="choice.selection" :value="choice.selection">
+                      {{ choice.peer_id }}
+                    </option>
+                  </select>
+                </label>
+                <div v-if="selectedHost" class="space-y-1">
+                  <p>{{ t('policy.devices.recovery.host') }} <code class="select-all break-all text-xs">{{ selectedHost.peer_fingerprint }}</code></p>
+                  <button type="button" class="secondary" :disabled="busy" @click="copyHostFingerprint">{{ t('common.copy') }}</button>
+                </div>
+                <button type="button" class="primary" :disabled="busy || conflict || !selectedHost" @click="verifyHost">
+                  {{ t('policy.devices.requestVerification') }}
+                </button>
+              </template>
+              <p v-else>{{ t('policy.devices.noVerificationChoice') }}</p>
+              <p v-if="!hostVerification.invalid">{{ t('policy.devices.verificationHint') }}</p>
+              <button type="button" class="secondary" :disabled="busy" @click="loadDevice">{{ t('policy.devices.loadStatus') }}</button>
+            </section>
+            <p v-else-if="hostVerification === null" class="text-sm font-medium text-green-800">{{ t('policy.devices.hostVerified') }}</p>
             <section v-if="registrations && registrations.peers.length > 1" class="space-y-1 rounded-md bg-amber-50 p-3 text-sm">
               <h3 class="font-semibold">{{ t('policy.devices.sharedGuid', { count: registrations.peers.length }) }}</h3>
               <ul>
@@ -605,8 +633,14 @@ const registrations = computed(() => profileStore.isSystemAdmin ? status.value?.
 const legacyPeers = computed(() => registrations.value?.peers.filter(peer =>
   peer.enabled && peer.selectable === true && peer.host_check,
 ) ?? [])
+const hostVerification = computed(() => profileStore.loaded && profileStore.isSystemAdmin &&
+  status.value?.enrollment?.disposition === 'active' ? status.value.host_verification : undefined)
+const hostSelection = ref('')
+const selectedHost = computed(() => hostSelection.value && !hostVerification.value?.invalid && !hostVerification.value?.pending
+  ? hostVerification.value?.choices.find(choice => choice.selection === hostSelection.value) : undefined)
 const confirmedIds = ref<Record<string, string>>({})
 watch([deviceInput, status], () => {
+  hostSelection.value = ''
   confirmedIds.value = Object.fromEntries(bootstrapRequests.value.map(item => [item.request_id, '']))
 })
 function approvalIds(item: BootstrapRequest): string[] {
@@ -923,6 +957,30 @@ async function assign(): Promise<void> {
     await readTargets()
     await readDevice()
     notice.value = t('policy.devices.assignmentSaved')
+  })
+}
+
+async function copyHostFingerprint(): Promise<void> {
+  if (!selectedHost.value) return
+  try {
+    await navigator.clipboard.writeText(selectedHost.value.peer_fingerprint)
+    notice.value = t('common.copied')
+  } catch {
+    error.value = t('policy.devices.copyFingerprintFailed')
+  }
+}
+
+async function verifyHost(): Promise<void> {
+  const host = selectedHost.value
+  const current = status.value
+  if (!host || !current || conflict.value || selectedGuid.value !== deviceInput.value) return
+  if (!window.confirm(t('policy.devices.confirmVerification', { id: host.peer_id, fingerprint: host.peer_fingerprint }))) return
+  await run(async () => {
+    await request('post', `${devicePath(selectedGuid.value)}/verify-host`, {
+      base_revision: current.revision, peer_id: host.peer_id, selection: host.selection,
+    })
+    status.value = null
+    await readDevice()
   })
 }
 
