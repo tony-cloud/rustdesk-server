@@ -22,6 +22,9 @@ use state::{
 };
 use std::path::Path;
 
+mod password_v2;
+mod remembered;
+
 struct Delivery {
     signer: Option<Signer>,
 }
@@ -33,6 +36,11 @@ impl Delivery {
 }
 
 pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Build> {
+    let mut v2 = password_v2::routes();
+    v2.extend(remembered::routes());
+    let rocket = rocket
+        .attach(password_v2::scheduler())
+        .mount("/api/policy/v2", v2);
     rocket.manage(Delivery { signer }).attach(NoCache).mount(
         "/api/policy/v1",
         routes![
@@ -121,7 +129,7 @@ impl Fairing for NoCache {
     }
 
     async fn on_response<'r>(&self, request: &'r Request<'_>, response: &mut Response<'r>) {
-        if request.uri().path().as_str().starts_with("/api/policy/v1/") {
+        if request.uri().path().as_str().starts_with("/api/policy/") {
             response.set_header(Header::new("Cache-Control", "no-store"));
         }
     }

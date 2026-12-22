@@ -25,10 +25,14 @@ use uuid::Uuid;
 
 mod bootstrap;
 mod password;
+mod password_v2;
 mod recovery;
+mod remembered;
 pub use bootstrap::BootstrapApproval;
 pub use password::PasswordReveal;
+pub use password_v2::{PasswordChange, PasswordRotation};
 pub use recovery::RecoveryDecision;
+pub use remembered::{RememberAccount, RememberSelector};
 
 const PREDECESSOR_CATALOG_SHA256: &str =
     "712b950634b3f917956a40e606255de739e0d81f1de60dbe3c04d556986db2ee";
@@ -180,6 +184,8 @@ enum Operation {
     Enroll,
     Sync,
     Password,
+    #[serde(rename = "password_v2")]
+    PasswordV2,
 }
 
 impl Operation {
@@ -187,7 +193,7 @@ impl Operation {
         match self {
             Self::Bootstrap | Self::Enroll => enrollment_id.is_none(),
             Self::Recover if enrollment_id.is_none() => true,
-            Self::Sync | Self::Password | Self::Recover => enrollment_id
+            Self::Sync | Self::Password | Self::PasswordV2 | Self::Recover => enrollment_id
                 .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)),
         }
     }
@@ -252,6 +258,8 @@ struct Proof {
     platform: String,
     effective_sources: Option<BTreeMap<String, EffectiveSource>>,
     device_password: Option<password::Consent>,
+    #[serde(default, deserialize_with = "present")]
+    password_v2: Option<password_v2::DeliveryProof>,
     #[serde(default, deserialize_with = "present")]
     bootstrap_host: Option<bootstrap::HostProof>,
     #[serde(default, deserialize_with = "present")]
@@ -444,6 +452,7 @@ impl Proof {
                     || !Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
             })
             || (operation == Operation::Password) != self.device_password.is_some()
+            || (operation == Operation::PasswordV2) != self.password_v2.is_some()
             || self.authority != signer.authority
             || !valid_device_guid(&self.device_guid)
             || !self.operation.valid_id(self.enrollment_id.as_deref())

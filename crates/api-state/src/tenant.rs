@@ -452,6 +452,7 @@ impl ApiState {
             let guids: Vec<String> = sqlx::query_scalar(
                 "SELECT e.device_guid FROM policy_enrollment e
                  WHERE e.revoked_revision IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
                    AND NOT EXISTS (
                        SELECT 1 FROM policy_device_password w
                        WHERE w.enrollment_id = e.id AND w.peer_guid IS NOT NULL
@@ -481,6 +482,7 @@ impl ApiState {
                                     JOIN policy_enrollment e ON e.id = w.enrollment_id
                                     JOIN policy_device d ON d.guid = e.device_guid
                                     WHERE w.peer_guid = p.guid AND p.status = 1
+                                      AND NOT EXISTS (SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
                                       AND p.id = w.peer_id AND p.pk = w.peer_pk
                                       AND p.uuid = w.device_uuid AND p.team_guid IS w.peer_team
                                       AND (w.approved_team IS NULL OR w.approved_team = p.team_guid)
@@ -495,7 +497,8 @@ impl ApiState {
                                     WHERE w.peer_guid = p.guid AND e.revoked_revision IS NULL
                                       AND w.expires_at IS NOT NULL AND w.expires_at <= unixepoch()
                                 ) THEN 'expired'
-                                ELSE NULL
+                                ELSE (SELECT state FROM policy_password_status_v2 v
+                                      WHERE v.peer_guid = p.guid)
                             END AS managed_password_status
                      FROM peer p
                      LEFT JOIN team t ON t.guid = p.team_guid
@@ -509,15 +512,19 @@ impl ApiState {
                     "SELECT p.guid, p.id, p.status, p.info, p.last_online,
                             p.team_guid, t.name AS team_name,
                             CASE
+                                WHEN EXISTS (SELECT 1 FROM policy_password_status_v2 v
+                                    WHERE v.peer_guid = p.guid AND v.state = 'active'
+                                      AND v.approved_team = p.team_guid AND v.approved_team = ?1) THEN 'active'
                                 WHEN EXISTS (
                                     SELECT 1
                                     FROM policy_device_password w
                                     JOIN policy_enrollment e ON e.id = w.enrollment_id
                                     JOIN policy_device d ON d.guid = e.device_guid
                                     WHERE w.peer_guid = p.guid AND p.status = 1
+                                      AND NOT EXISTS (SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
                                       AND p.id = w.peer_id AND p.pk = w.peer_pk
                                       AND p.uuid = w.device_uuid AND p.team_guid IS w.peer_team
-                                      AND w.approved_team = ?
+                                      AND w.approved_team = ?1
                                       AND w.approved_team = p.team_guid
                                       AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)
                                       AND e.revoked_revision IS NULL

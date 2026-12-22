@@ -86,6 +86,7 @@ async fn active_binding(
            AND (w.approved_team IS NULL OR w.approved_team = p.team_guid)
            AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)
            AND e.authority = ? AND e.signer_sha256 = ? AND e.revoked_revision IS NULL
+           AND NOT EXISTS(SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
            AND w.expires_at > unixepoch()",
     )
     .bind(peer_guid)
@@ -100,6 +101,19 @@ impl PolicyStore<'_> {
         conn: &mut SqliteConnection,
         guid: &str,
     ) -> Result<Value, PolicyError> {
+        let v2: Option<(String, String, i64, bool)> = sqlx::query_as(
+            "SELECT state, peer_id, expires_at, approved_team IS NOT NULL
+             FROM policy_password_status_v2 WHERE device_guid = ?",
+        )
+        .bind(guid)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((state, peer_id, expires_at, tenant_access)) = v2 {
+            return Ok(json!({
+                "state": state, "peer_id": peer_id, "expires_at": expires_at,
+                "tenant_access": tenant_access,
+            }));
+        }
         let row: Option<(Option<String>, Option<i64>, bool, bool, bool)> = sqlx::query_as(
             "SELECT w.peer_id, w.expires_at, w.approved_team IS NOT NULL,
                     (p.guid IS NOT NULL AND p.status = 1 AND p.id = w.peer_id AND p.pk = w.peer_pk
@@ -112,6 +126,7 @@ impl PolicyStore<'_> {
              LEFT JOIN policy_device_password w ON w.enrollment_id = e.id
              LEFT JOIN peer p ON p.guid = w.peer_guid
              WHERE e.device_guid = ? AND e.revoked_revision IS NULL
+               AND NOT EXISTS (SELECT 1 FROM policy_password_pins WHERE enrollment_id = e.id)
              LIMIT 1",
         )
         .bind(guid)
@@ -272,11 +287,13 @@ impl PolicyStore<'_> {
         {
             return Err(PolicyError::Forbidden);
         }
-        let epoch: Option<String> =
-            sqlx::query_scalar("SELECT epoch FROM policy_device_password WHERE enrollment_id = ?")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let epoch: Option<String> = sqlx::query_scalar(
+            "SELECT epoch FROM policy_device_password WHERE enrollment_id = ?1
+                 AND NOT EXISTS(SELECT 1 FROM policy_password_pins WHERE enrollment_id = ?1)",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
         if epoch.is_none() || epoch != challenge.password_epoch {
             return Err(PolicyError::Forbidden);
         }
@@ -314,6 +331,26 @@ impl PolicyStore<'_> {
             .await?;
         } else if let Some((guid, team)) = peer {
             if proof.status == "enable" {
+                let verified = password_v2::legacy_peer(
+                    &mut tx,
+                    id,
+                    &proof.device_guid,
+                    &consent.peer_id,
+                    peer_key.as_ref(),
+                )
+                .await?;
+                if verified != guid {
+                    return Err(PolicyError::Forbidden);
+                }
+                let bound: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM policy_enrollment_host WHERE enrollment_id = ?)",
+                )
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !bound {
+                    recovery::bind_host(&mut tx, id, &guid).await?;
+                }
                 sqlx::query(
                     "UPDATE policy_device_password SET epoch = hex(randomblob(32)), peer_guid = ?,
                      peer_id = ?, peer_pk = ?, peer_team = ?, approved_team = ?, consent_id = ?,
@@ -417,6 +454,16 @@ impl PolicyStore<'_> {
             return Err(PolicyError::Forbidden);
         }
         let peer = canonical_uuid(&request.peer_guid)?;
+        let pinned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+            SELECT 1 FROM policy_password_v2 WHERE peer_guid = ? AND activated)",
+        )
+        .bind(peer.as_bytes().as_slice())
+        .fetch_one(&self.db.pool)
+        .await?;
+        if pinned {
+            return self.reveal_password_v2(signer, actor, &request).await;
+        }
         let lifetime = self.db.session_lifetime_hours().await;
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
         let binding = active_binding(&mut tx, signer, peer.as_bytes())

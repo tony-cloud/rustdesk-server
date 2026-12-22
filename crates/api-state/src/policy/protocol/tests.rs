@@ -9,6 +9,12 @@ mod legacy_selection;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
 
+#[path = "password_v2_tests.rs"]
+mod password_v2_tests;
+
+#[path = "remembered/tests.rs"]
+mod remembered_tests;
+
 const GUID: &str = "Zml4dHVyZS1tYWNoaW5lLWd1aWQ=";
 const ORIGIN: &str = "https://policy.example.invalid";
 

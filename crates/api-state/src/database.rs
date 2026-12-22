@@ -288,6 +288,10 @@ impl Database {
         let schema = include_str!("../../api-server/db_v2/create/policy_bootstrap.sql");
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(schema).execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("../../api-server/db_v2/create/20261212090000_password_v2.sql"))
+            .execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!("../../api-server/db_v2/create/remembered.sql"))
+            .execute(&mut *tx).await?;
         tx.commit().await
     }
 
@@ -1618,8 +1622,7 @@ impl Database {
         let ab_peer_json = rocket::serde::json::to_string(&ab_peer).unwrap();
         let res = sqlx::query!(
             r#"
-            -- must be improved !
-            DELETE FROM ab_peer WHERE ab = ? AND id = ?;
+            -- Deleting the entry would revoke account access on alias or tag edits.
             INSERT OR IGNORE INTO ab_peer (
                 guid,
                 ab,
@@ -1630,9 +1633,9 @@ impl Database {
                 info
                 )
                 VALUES (?, ?, (select guid from peer where id = ?), ?, ?, current_timestamp, ?)
+            ON CONFLICT(ab, id) DO UPDATE SET
+                peer = excluded.peer, info = excluded.info, deleted_at = NULL
         "#,
-            ab_guid,
-            ab_peer.id,
             ab_peer_guid,
             ab_guid,
             ab_peer.id,
