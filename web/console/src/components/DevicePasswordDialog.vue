@@ -30,7 +30,7 @@ import { useUserStore } from '@/stores/sctgDeskStore'
 import { basePath } from '@/utilities/api'
 import { apiRequest } from '@/utilities/http'
 
-const props = defineProps<{ peer: { id: string; guid: string } }>()
+const props = defineProps<{ peer: { id: string; guid: string }; v2?: boolean }>()
 const emit = defineEmits(['close'])
 const user = useUserStore()
 const profile = useProfileStore()
@@ -77,7 +77,7 @@ onMounted(async () => {
   window.addEventListener('storage', onStorage)
   timer = window.setTimeout(close, 30_000)
   try {
-    const path = '/api/policy/v1/device-password/reveal'
+    const path = props.v2 ? '/api/policy/v2/passwords/reveal' : '/api/policy/v1/device-password/reveal'
     const endpoint = new URL(`${user.api_configuration.basePath || basePath}${path}`, document.baseURI)
     if (!window.isSecureContext || window.location.protocol !== 'https:' || endpoint.protocol !== 'https:') {
       error.value = 'devices.passwordHttps'

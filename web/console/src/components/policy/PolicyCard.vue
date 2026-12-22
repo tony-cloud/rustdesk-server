@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-5 text-gray-900">
     <div class="flex flex-wrap gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1" :aria-label="t('policy.viewsLabel')">
-      <button v-for="item in tabs" :key="item.id" type="button" :disabled="busy"
+      <button v-for="item in visibleTabs" :key="item.id" type="button" :disabled="busy"
         :aria-pressed="tab === item.id"
         :class="tab === item.id ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600 hover:bg-white'"
         class="rounded-md px-4 py-2 text-sm font-medium"
@@ -17,7 +17,11 @@
     <p v-if="!metadata && busy" role="status" class="text-sm text-gray-600">{{ t('policy.loading') }}</p>
     <button v-if="!metadata && error && !busy" class="secondary" type="button" @click="refresh">{{ t('policy.retry') }}</button>
 
-    <template v-if="metadata">
+    <PasswordPolicy v-if="tab === 'passwords'" />
+    <template v-else-if="tab === 'remembered'">
+      <RememberedTokens v-if="canManageTokens" />
+    </template>
+    <template v-else-if="metadata">
       <div v-if="tab === 'editor'" class="space-y-5">
         <div class="flex flex-wrap items-end gap-3 rounded-lg border border-gray-200 bg-white p-4">
           <label class="grid gap-1 text-sm font-medium">
@@ -479,6 +483,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useProfileStore } from '@/stores/profileStore'
 import { t, tMap } from '@/i18n'
 import PolicyEditor from './PolicyEditor.vue'
+import PasswordPolicy from './PasswordPolicy.vue'
+import RememberedTokens from '../RememberedTokens.vue'
 import {
   allowsValue, deviceLabel, devicePath, emptyRules, modes, platforms, PolicyRequestError, request, scopePath, showError, time,
   type AuditEvent, type BootstrapRequest, type CatalogReply, type Device, type DeviceStatus, type Group,
@@ -489,6 +495,8 @@ const tabs = [
   { id: 'editor', labelKey: 'policy.tabs.editor' },
   { id: 'templates', labelKey: 'policy.tabs.templates' },
   { id: 'devices', labelKey: 'policy.tabs.devices' },
+  { id: 'passwords', labelKey: 'policy.tabs.passwords' },
+  { id: 'remembered', labelKey: 'policy.tabs.remembered' },
   { id: 'audit', labelKey: 'policy.tabs.audit' },
 ] as const
 const auditColumns = ['time', 'actor', 'action', 'target', 'revision', 'outcome'] as const
@@ -496,6 +504,8 @@ type Tab = typeof tabs[number]['id']
 type Ticket = { ticket: string; expires_at: number; authority: string }
 
 const profileStore = useProfileStore()
+const canManageTokens = computed(() => profileStore.loaded && profileStore.isSystemAdmin)
+const visibleTabs = computed(() => tabs.filter(item => item.id !== 'remembered' || canManageTokens.value))
 const tab = ref<Tab>('editor')
 const metadata = ref<CatalogReply | null>(null)
 const busy = ref(false)
@@ -687,6 +697,11 @@ function openTab(next: Tab): void {
   if (tab.value === next) return
   tab.value = next
   ticket.value = null
+  if (next === 'passwords' || next === 'remembered') {
+    error.value = ''
+    notice.value = ''
+    return
+  }
   void refresh()
 }
 
