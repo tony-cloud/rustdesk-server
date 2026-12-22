@@ -3111,7 +3111,7 @@ async fn software_download_client(key: &str) -> Result<Redirect, status::NotFoun
     Ok(Redirect::temporary(client_download_url(key).await?))
 }
 
-const CLIENT_RELEASE_VERSION: &str = "1.5.10";
+const CLIENT_RELEASE_VERSION: &str = "1.5.11";
 const CLIENT_RELEASES: &str = "https://github.com/tony-cloud/rustdesk/releases";
 const CLIENT_DOWNLOAD_PAGE: &str = "https://github.com/tony-cloud/rustdesk/releases/latest";
 
@@ -3708,11 +3708,11 @@ mod settings_tests {
     #[rocket::async_test]
     async fn software_updates_advertise_the_companion_release() {
         let version = software_version().await;
-        assert_eq!(version.client.as_deref(), Some("1.5.10"));
+        assert_eq!(version.client.as_deref(), Some("1.5.11"));
         let latest = software_version_latest(Json(serde_json::json!({}))).await;
         assert_eq!(
             latest.url,
-            "https://github.com/tony-cloud/rustdesk/releases/tag/v1.5.10"
+            "https://github.com/tony-cloud/rustdesk/releases/tag/v1.5.11"
         );
     }
 
