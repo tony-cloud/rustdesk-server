@@ -52,7 +52,8 @@ async function download(): Promise<void> {
             throw new Error(t('backup.failed', { status: response.status }));
         }
         const disposition = response.headers.get('Content-Disposition') ?? '';
-        const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'sctgdesk-backup.tar.gz';
+        const timestamp = /filename="[^"]*-backup-(\d+)\.tar\.gz"/.exec(disposition)?.[1];
+        const filename = timestamp ? `tcdesk-backup-${timestamp}.tar.gz` : 'tcdesk-backup.tar.gz';
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = url;

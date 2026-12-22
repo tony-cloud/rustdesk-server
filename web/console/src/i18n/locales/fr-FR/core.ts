@@ -29,7 +29,7 @@ export default {
   },
   userMenu: { copyToken: "Copier le jeton Bearer", tokenCopied: "Jeton Bearer copié.", tokenCopyFailed: "Le jeton n’a pas pu être copié.", settings: 'Vos paramètres', signOut: 'Se déconnecter', unableToLogout: 'Impossible de se déconnecter' },
   update: {
-    available: 'SCTGDesk server {latest} est disponible (vous utilisez {current}). Cliquez pour voir la version sur GitHub.',
+    available: 'TcDesk Server {latest} est disponible (vous utilisez {current}). Cliquez pour voir la version sur GitHub.',
     dontShowAgain: 'Ne plus afficher',
   },
   footer: { github: 'Versions du serveur', clientReleases: 'Téléchargements du client' },

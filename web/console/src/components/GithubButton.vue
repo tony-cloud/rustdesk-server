@@ -65,11 +65,11 @@ export interface StargazersResponse {
 
 const props = withDefaults(defineProps<{
     /**
-     * The repository owner (defaults to 'sctg-development').
+     * The repository owner (defaults to 'tony-cloud').
      */
     owner?: string;
     /**
-     * The repository name (defaults to 'sctgdesk-server').
+     * The repository name (defaults to 'rustdesk-server').
      */
     repo?: string;
     /**
@@ -86,8 +86,8 @@ const props = withDefaults(defineProps<{
     target?: string;
 }>(),
     {
-        owner: 'sctg-development',
-        repo: 'sctgdesk-server',
+        owner: 'tony-cloud',
+        repo: 'rustdesk-server',
         pretext: 'Give us a star',
         posttext: 'on GitHub',
         target: '_blank'

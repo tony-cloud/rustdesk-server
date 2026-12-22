@@ -47,7 +47,7 @@ export default {
   },
   footer: {
     github: '服务端发布', clientReleases: '客户端下载',
-    line: 'TcDesk Server v{serverVersion} · 客户端 v{clientVersion} · 基于 SCTGDesk Server',
+    line: 'TcDesk Server v{serverVersion} · 客户端 v{clientVersion}',
   },
   login: {
     title: 'TcDesk Server v{version}',

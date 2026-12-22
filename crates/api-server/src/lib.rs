@@ -97,7 +97,7 @@ type AuthenticatedUser = state::AuthenticatedUser<BearerAuthToken>;
 type AuthenticatedAdmin = state::AuthenticatedAdmin<BearerAuthToken>;
 type AuthenticatedTenantAdmin = state::AuthenticatedTenantAdmin<BearerAuthToken>;
 
-use rocket_okapi::{openapi, openapi_get_routes, rapidoc::*, settings::UrlObject};
+use rocket_okapi::{openapi, openapi_get_routes_spec, rapidoc::*, settings::{OpenApiSettings, UrlObject}};
 use uuid::Uuid;
 
 use include_dir::{include_dir, Dir};
@@ -175,9 +175,9 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
 
     let rocket = rocket::custom(figment)
         .attach(BrowserCors::configured())
-        .mount(
-            "/",
-            openapi_get_routes![
+        .mount("/", {
+            let settings = OpenApiSettings::new();
+            let (mut routes, mut spec) = openapi_get_routes_spec![settings:
                 options,
                 login,
                 audit_conn,
@@ -265,8 +265,11 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
                 webconsole_index,
                 webconsole_index_html,
                 // webconsole_assets,
-            ],
-        )
+            ];
+            spec.info.title = "TcDesk Server API".to_owned();
+            routes.push(rocket_okapi::get_openapi_route(spec, &settings));
+            routes
+        })
         .mount("/",routes![
             livez,
             readyz,
@@ -282,7 +285,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
                 custom_html: Some(include_str!("../../../web/rapidoc/index.html").to_owned()),
                 slots: SlotsConfig{
                     logo: Some(include_png_as_base64!("../../../web/console/public/tcdesk.png")),
-                    footer: Some(r#"<a href="https://github.com/tony-cloud/rustdesk-server/releases">TcDesk Server releases</a> · Based on SCTGDesk Server"#.to_owned()),
+                    footer: Some(r#"<a href="https://github.com/tony-cloud/rustdesk-server/releases">TcDesk Server releases</a>"#.to_owned()),
                     ..Default::default()
                 },
                 general: GeneralConfig {
@@ -366,7 +369,7 @@ async fn login(
 /// # Get the User's Legacy Address Book
 ///
 /// This function is an API endpoint that allows an authenticated user to retrieve their legacy address book. <br>
-/// The Legacy Address Book is the address book that was used in the previous version of SCTGDesk. <br>
+/// Earlier versions of TcDesk used the legacy address book. <br>
 /// Rustdesk client uses the legacy address book if it cannot find the new one <br>
 /// It is tagged with "address book legacy" for OpenAPI documentation.
 ///
@@ -1541,7 +1544,7 @@ async fn peers_cpus(
 ///
 /// ## Limitations
 ///
-/// It needs to be completed for mapping the username and email from the OAuth2 provider to the SCTGDesk user.
+/// It needs to be completed for mapping the username and email from the OAuth2 provider to the TcDesk user.
 ///
 /// ## Parameters
 ///
@@ -3033,7 +3036,7 @@ async fn device_group_accessible(
 /// * by default the link opens the GitHub client release
 /// * to serve signed links from your own bucket, set `S3CONFIG_FILE` to the config path
 /// * a key of this file that contains `{version}` designates the newest version found in the bucket,
-///   for example `master/sctgdesk-releases/sctgdesk-{version}-x86_64.exe`; a key without it is the
+///   for example `master/tcdesk-releases/tcdesk-{version}-x86_64.exe`; a key without it is the
 ///   object itself. `ListBucket` is needed to list an Oracle Cloud bucket (see `docs/api.md`)
 ///
 /// <pre>
@@ -3878,7 +3881,7 @@ op = "github"
             let state = state::ApiState::new_with_db(self.dir.join("db.sqlite3")).await;
             let rocket = rocket::build()
                 .manage(state)
-                .mount("/", openapi_get_routes![login_options]);
+                .mount("/", rocket_okapi::openapi_get_routes![login_options]);
             Client::tracked(rocket).await.unwrap()
         }
     }

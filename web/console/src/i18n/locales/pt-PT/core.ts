@@ -29,7 +29,7 @@ export default {
   },
   userMenu: { copyToken: "Copiar o token Bearer", tokenCopied: "Token Bearer copiado.", tokenCopyFailed: "Não foi possível copiar o token.", settings: 'As suas definições', signOut: 'Terminar sessão', unableToLogout: 'Não foi possível terminar a sessão' },
   update: {
-    available: 'O SCTGDesk server {latest} está disponível (está a usar {current}). Clique para ver a versão no GitHub.',
+    available: 'O TcDesk Server {latest} está disponível (está a usar {current}). Clique para ver a versão no GitHub.',
     dontShowAgain: 'Não mostrar novamente',
   },
   footer: { github: 'Versões do servidor', clientReleases: 'Transferências do cliente' },
