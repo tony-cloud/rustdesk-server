@@ -207,6 +207,19 @@ impl Registrations {
     }
 }
 
+pub(super) async fn registered_team(
+    conn: &mut SqliteConnection,
+    guid: &str,
+) -> Result<Option<Vec<u8>>, PolicyError> {
+    let registrations = Registrations::load(conn, guid).await?;
+    Ok(registrations.team.filter(|_| {
+        registrations
+            .peers
+            .iter()
+            .any(|p| p.selectable && !p.id.is_empty() && p.pk.len() == 32)
+    }))
+}
+
 async fn expire_requests(conn: &mut SqliteConnection) -> Result<(), PolicyError> {
     sqlx::query(
         "DELETE FROM policy_bootstrap WHERE enrollment_id IS NULL AND expires_at <= unixepoch()",

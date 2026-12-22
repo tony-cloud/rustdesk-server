@@ -1054,11 +1054,11 @@ function auditScope(event: AuditEvent): string {
   font-weight: 500;
 }
 .primary {
-  background: #4338ca;
-  color: white;
+  background: var(--brand);
+  color: var(--brand-on);
 }
 .primary:hover:not(:disabled) {
-  background: #3730a3;
+  background: var(--brand-hover); color: var(--brand-on-hover);
 }
 .secondary {
   border-color: #d1d5db;

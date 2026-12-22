@@ -237,7 +237,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ComputerDesktopIcon,
   KeyIcon,
@@ -249,6 +249,7 @@ import { Chart, registerables } from 'chart.js'
 import { t } from '@/i18n'
 import { formatLastSeen, timestampMs } from '@/utilities/dateTime'
 import { apiRequest } from '@/utilities/http'
+import { useBrandingStore } from '@/stores/brandingStore'
 import { useProfileStore } from '@/stores/profileStore'
 import ConnectButtons from '@/components/ConnectButtons.vue'
 
@@ -305,7 +306,10 @@ const osCanvas = ref<HTMLCanvasElement | null>(null)
 let activityChart: Chart | null = null
 let osChart: Chart | null = null
 
-const PALETTE = ['#4f46e5', '#10b981', '#0ea5e9', '#f59e0b', '#ec4899', '#8b5cf6', '#94a3b8']
+const branding = useBrandingStore()
+const chartColor = computed(() => branding.colors['--brand-chart'])
+watch(chartColor, renderCharts)
+const PALETTE = [null, '#10b981', '#0ea5e9', '#f59e0b', '#ec4899', '#8b5cf6', '#94a3b8']
 
 const compliancePercent = computed(() => {
   const c = summary.value?.compliance
@@ -334,7 +338,7 @@ function renderCharts(): void {
         datasets: [
           {
             data: days.map((d) => d.count),
-            backgroundColor: '#6366f1',
+            backgroundColor: chartColor.value,
             borderRadius: 6,
             maxBarThickness: 22,
           },
@@ -366,7 +370,7 @@ function renderCharts(): void {
         datasets: [
           {
             data: summary.value.os.map((b) => b.count),
-            backgroundColor: summary.value.os.map((_, idx) => PALETTE[idx % PALETTE.length]),
+            backgroundColor: summary.value.os.map((_, idx) => PALETTE[idx % PALETTE.length] ?? chartColor.value),
             borderWidth: 2,
             borderColor: '#ffffff',
           },

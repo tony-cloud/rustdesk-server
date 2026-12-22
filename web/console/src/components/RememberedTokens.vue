@@ -265,7 +265,7 @@ input, select, button {
 }
 button { padding: 0.45rem 0.75rem; font-weight: 500; }
 button:not([aria-pressed="true"]):hover:enabled { background: #f9fafb; }
-button[aria-pressed="true"] { background: #4338ca; border-color: #4338ca; color: white; }
+button[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: var(--brand-on); }
 button.danger { color: #991b1b; border-color: #fecaca; }
 button.danger:not([aria-pressed]):hover:enabled { background: #fef2f2; }
 button:disabled { opacity: 0.5; }

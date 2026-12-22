@@ -21,11 +21,12 @@
       ]"
     >
       <!-- Brand + Workspace Badge -->
-      <div class="flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-4">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <img class="h-8 w-8 shrink-0 rounded-lg" :src="tcDeskLogo" alt="TcDesk" />
+      <div class="flex shrink-0 items-start justify-between border-b border-slate-100 px-4 py-4">
+        <div class="min-w-0 flex-1">
+          <img class="mb-2 aspect-[4/1] w-40 max-w-full object-contain" :src="logoUrl(branding.brand?.logo_png)"
+            :alt="branding.brand?.logo_png ? branding.title : 'Tonycloud'" />
           <div class="min-w-0">
-            <div class="truncate text-sm font-semibold tracking-tight text-slate-900">TcDesk</div>
+            <div class="truncate text-sm font-semibold tracking-tight text-slate-900" :title="branding.title">{{ branding.title }}</div>
             <div class="flex items-center gap-1.5">
               <span class="truncate text-xs text-slate-500">{{ profileStore.teamName }}</span>
               <span
@@ -183,7 +184,10 @@
             <span class="sr-only">{{ t('nav.openMenu') }}</span>
             <Bars3Icon class="h-5 w-5" />
           </button>
-          <h1 class="truncate text-lg font-semibold tracking-tight text-slate-900">{{ pageTitle }}</h1>
+          <div class="min-w-0">
+            <p class="truncate text-xs font-medium text-indigo-700 lg:hidden">{{ branding.title }}</p>
+            <h1 class="truncate text-lg font-semibold tracking-tight text-slate-900">{{ pageTitle }}</h1>
+          </div>
         </div>
 
         <div class="flex items-center gap-2.5">
@@ -216,6 +220,7 @@
       <main class="flex-1 px-4 py-6 sm:px-6 lg:px-8">
         <div class="mx-auto w-full max-w-7xl min-w-0">
           <DashboardCard v-if="currentPage === 'dashboard'" @navigate="selectPage" />
+          <AppearanceCard v-else-if="currentPage === 'appearance'" :key="branding.scope" />
           <DevicesCard v-else-if="currentPage === 'devices'" />
           <UsersCard v-else-if="currentPage === 'users' && profileStore.hasCapability('users')" />
           <GroupsCard v-else-if="currentPage === 'groups' && profileStore.hasCapability('groups')" />
@@ -248,13 +253,15 @@
 </template>
 
 <script setup lang="ts">
-import { tcDeskLogo } from '@/utilities/viteHelper.js'
+import { logoUrl } from '@/utilities/branding'
+import { useBrandingStore } from '@/stores/brandingStore'
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import {
   ArrowRightOnRectangleIcon,
   ArrowTopRightOnSquareIcon,
   Bars3Icon,
   BookOpenIcon,
+  PaintBrushIcon,
   BuildingOffice2Icon,
   ChevronUpDownIcon,
   ClipboardDocumentIcon,
@@ -293,6 +300,8 @@ import TenantsCard from '@/components/TenantsCard.vue'
 import ApiKeysCard from '@/components/ApiKeysCard.vue'
 import { openWebClient, webClientAvailable } from '@/utilities/webclient'
 
+const AppearanceCard = defineAsyncComponent(() => import('@/components/AppearanceCard.vue'))
+const branding = useBrandingStore()
 const PolicyCard = defineAsyncComponent(() => import('@/components/policy/PolicyCard.vue'))
 const userStore = useUserStore()
 const router = useRouter()
@@ -301,6 +310,7 @@ const { locale, locales } = useI18n()
 
 const VALID_PAGES = new Set([
   'dashboard',
+  'appearance',
   'devices',
   'addressBooks',
   'connections',
@@ -366,6 +376,7 @@ const navSections = computed(() => {
         { key: 'devices', icon: ComputerDesktopIcon, show: true },
         { key: 'addressBooks', icon: RectangleGroupIcon, show: true },
         { key: 'connections', icon: LinkIcon, show: true },
+        { key: 'appearance', icon: PaintBrushIcon, show: true },
       ],
     },
     {

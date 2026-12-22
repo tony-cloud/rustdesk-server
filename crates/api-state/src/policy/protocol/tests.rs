@@ -3,6 +3,9 @@ use crate::{ApiState, UserPasswordInfo};
 use std::path::PathBuf;
 use utils::AddUserRequest;
 
+#[path = "branding_tests.rs"]
+mod branding_tests;
+
 #[path = "legacy_selection.rs"]
 mod legacy_selection;
 

@@ -71,6 +71,7 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
             bootstrap,
             enroll,
             sync,
+            branding,
             device_password,
             reveal_device_password,
         ],
@@ -539,6 +540,22 @@ async fn sync(
 ) -> Reply<Signed> {
     let signer = delivery.signer().map_err(error_response)?;
     reply(state.policy().sync(signer, request.into_inner()).await)
+}
+
+#[post("/branding?<logo_sha256>", format = "json", data = "<request>")]
+async fn branding(
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<DeviceRequest>,
+    logo_sha256: Option<&str>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .branding(signer, request.into_inner(), logo_sha256)
+            .await,
+    )
 }
 
 #[post("/device-password", format = "json", data = "<request>")]

@@ -28,3 +28,50 @@
     appearance: auto;
   }
 }
+
+/* Existing Tailwind utilities share the accent with forms and teleported dialogs. */
+:root {
+  --brand: #007ACC;
+  --brand-on: white;
+  --brand-hover: #0068ad;
+  --brand-on-hover: white;
+  --brand-link: #0065a9;
+  --color-indigo-50: color-mix(in srgb, var(--brand) 6%, white);
+  --color-indigo-100: color-mix(in srgb, var(--brand) 11%, white);
+  --color-indigo-200: color-mix(in srgb, var(--brand) 23%, white);
+  --color-indigo-400: var(--brand-link);
+  --color-indigo-500: color-mix(in srgb, var(--brand-link) 82%, black);
+  --color-indigo-600: var(--brand-link);
+  --color-indigo-700: color-mix(in srgb, var(--brand-link) 86%, black);
+  --color-indigo-800: color-mix(in srgb, var(--brand-link) 74%, black);
+  --color-blue-100: var(--color-indigo-100);
+  --color-blue-200: var(--color-indigo-200);
+  --color-blue-500: var(--brand-link);
+  --color-blue-900: var(--color-indigo-800);
+  accent-color: var(--brand-link);
+}
+
+.bg-indigo-600.text-white {
+  background-color: var(--brand);
+  color: var(--brand-on);
+  box-shadow: inset 0 0 0 1px rgb(15 23 42 / 15%);
+}
+
+.bg-indigo-600.text-white:hover {
+  background-color: var(--brand-hover);
+  color: var(--brand-on-hover);
+}
+
+@layer base {
+  :is(input, textarea, select):focus {
+    --tw-ring-color: var(--brand-link);
+    border-color: var(--brand-link);
+  }
+  input:is([type="checkbox"], [type="radio"]) {
+    color: var(--brand-link);
+  }
+  :focus-visible {
+    outline: 2px solid var(--brand-link);
+    outline-offset: 2px;
+  }
+}

@@ -12,6 +12,7 @@ s3 = ["s3software/aws"]
 [dependencies]
 log = "0.4"
 include_dir = "0.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tokio = { version = "1", features = ["full"] }
 bcrypt = "0.15"
 rand = "0.8"

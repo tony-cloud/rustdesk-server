@@ -604,3 +604,22 @@ async fn policy_password_reveal_rejects_regular_users_and_programmatic_keys() {
     )
     .await;
 }
+
+#[cfg(unix)]
+#[rocket::async_test]
+async fn policy_branding_requires_device_proof_and_disables_caching() {
+    let temp = Sandbox::new();
+    let state = ApiState::new_with_db(temp.0.join("db.sqlite3")).await;
+    let signer = Signer::open("https://policy.example.invalid", &temp.0.join("key"), true).unwrap();
+    let client = Client::tracked(mount(rocket::build().manage(state), Some(signer)))
+        .await
+        .unwrap();
+    let response = client
+        .post(format!("{ROOT}/branding?logo_sha256={}", "0".repeat(64)))
+        .header(ContentType::JSON)
+        .body(r#"{"payload":"","signature":"","challenge":{"payload":"","signature":""}}"#)
+        .dispatch()
+        .await;
+    assert_eq!(response.status(), Status::Unauthorized);
+    assert_eq!(response.headers().get_one("Cache-Control"), Some("no-store"));
+}

@@ -11,7 +11,7 @@ This website use:
         <div class="sm:mx-auto sm:w-full sm:max-w-md">
             <div class="rounded-2xl border border-slate-200/80 bg-white p-8 shadow-sm">
                 <div class="text-center">
-                    <img class="mx-auto h-12 w-12 rounded-xl" :src="tcDeskLogo" alt="TcDesk" />
+                    <img class="mx-auto aspect-[4/1] w-52 max-w-full object-contain" :src="DEFAULT_LOGO" alt="Tonycloud" />
                     <h2 class="mt-4 text-xl font-semibold tracking-tight text-slate-900">{{ t('login.title', { version: serverVersion }) }}</h2>
                 </div>
 
@@ -79,7 +79,8 @@ This website use:
     </div>
 </template>
 <script setup lang="ts">
-import { tcDeskLogo, generateUUIDBase64Encoded } from '@/utilities/viteHelper.js'
+import { DEFAULT_LOGO } from '@/utilities/branding'
+import { generateUUIDBase64Encoded } from '@/utilities/viteHelper.js'
 import { useUserStore } from '@/stores/sctgDeskStore';
 import { useRouter } from 'vue-router';
 import { onBeforeUnmount, onMounted, ref } from 'vue';

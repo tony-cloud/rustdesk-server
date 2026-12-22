@@ -311,8 +311,8 @@ button {
   padding: 0.45rem 0.75rem;
   font-weight: 500;
 }
-.primary { background: #4338ca; border-color: #4338ca; color: white; }
-.primary:hover:enabled { background: #3730a3; }
+.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-on); }
+.primary:hover:enabled { background: var(--brand-hover); color: var(--brand-on-hover); }
 .secondary:hover:enabled { background: #f9fafb; }
 .danger { color: #991b1b; border-color: #fecaca; }
 .danger:hover:enabled { background: #fef2f2; }

@@ -16,6 +16,7 @@
 mod api_keys;
 mod audit;
 mod bearer;
+pub mod branding;
 mod dashboard;
 mod database;
 pub mod ip_geo;

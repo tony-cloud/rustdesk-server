@@ -24,6 +24,7 @@ use utils::Token;
 use uuid::Uuid;
 
 mod bootstrap;
+mod branding;
 mod password;
 mod password_v2;
 mod recovery;
@@ -183,6 +184,7 @@ enum Operation {
     Recover,
     Enroll,
     Sync,
+    Branding,
     Password,
     #[serde(rename = "password_v2")]
     PasswordV2,
@@ -193,8 +195,10 @@ impl Operation {
         match self {
             Self::Bootstrap | Self::Enroll => enrollment_id.is_none(),
             Self::Recover if enrollment_id.is_none() => true,
-            Self::Sync | Self::Password | Self::PasswordV2 | Self::Recover => enrollment_id
-                .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)),
+            Self::Sync | Self::Branding | Self::Password | Self::PasswordV2 | Self::Recover => {
+                enrollment_id
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id))
+            }
         }
     }
 }

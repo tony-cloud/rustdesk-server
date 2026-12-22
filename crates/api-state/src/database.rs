@@ -128,6 +128,7 @@ impl Database {
                 user blob not null, \
                 created_at datetime not null default(current_timestamp)) without rowid",
             "CREATE INDEX IF NOT EXISTS index_api_session_user ON api_session (user)",
+            crate::branding::SCHEMA,
             "CREATE TRIGGER IF NOT EXISTS revoke_sessions_on_user_change
              AFTER UPDATE OF password, status, role, grp, team, tfa ON user
              WHEN NEW.password IS NOT OLD.password OR NEW.status IS NOT OLD.status
