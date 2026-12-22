@@ -2558,3 +2558,188 @@ async fn policy_fleet_password_requires_approved_host_and_only_provisions_once()
         assert!(reveal(&admin).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn policy_status_and_scoped_peers_report_managed_password_state_by_role() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let mut signer = fixture_signer();
+    signer.password_key = Some(hmacsha256::gen_key());
+    let team = Uuid::from_bytes(crate::DEFAULT_TEAM_GUID_BYTES);
+    let make_user = |name: &'static str, role: i64| {
+        let state = &state;
+        async move {
+            let guid = Uuid::new_v4().as_bytes().to_vec();
+            sqlx::query(
+                "INSERT INTO user(guid, name, password, status, grp, team, role)
+                 VALUES (?, ?, '!', 1, randomblob(16), ?, ?)",
+            )
+            .bind(&guid)
+            .bind(name)
+            .bind(team.as_bytes().as_slice())
+            .bind(role)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+            let token = Token::new_random();
+            state
+                .db
+                .save_session(&token, &guid, role == 1, None)
+                .await
+                .unwrap();
+            state.find_session(&token).await.unwrap()
+        }
+    };
+    let system = make_user("sys-status", 1).await;
+    let tenant = make_user("tenant-status", 2).await;
+    let member = make_user("member-status", 0).await;
+    let (public, secret) = sign::gen_keypair();
+    let (pk, _) = sign::gen_keypair();
+    let peer = Uuid::new_v4();
+    sqlx::query("INSERT INTO peer(guid, id, uuid, pk, team_guid) VALUES (?, '9001001', ?, ?, ?)")
+        .bind(peer.as_bytes().as_slice())
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(pk.as_ref())
+        .bind(team.as_bytes().as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+
+    // Unenrolled device reports inactive and has no peer badge.
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "inactive"
+    );
+    async fn peer_status(
+        state: &crate::ApiState,
+        actor: &crate::AuthenticatedUserInfo,
+    ) -> Option<String> {
+        state
+            .get_scoped_peers(actor)
+            .await
+            .into_iter()
+            .find(|item| item.id == "9001001")
+            .and_then(|item| item.managed_password_status)
+    }
+    assert_eq!(peer_status(&state, &system).await, None);
+
+    // Enrolled without a password yet reports pending for system admins only.
+    let ticket = store
+        .ticket(
+            &system,
+            &signer,
+            GUID,
+            serde_json::from_value(json!({
+                "base_revision":"0", "public_key":BASE64_STANDARD.encode(public.as_ref()),
+                "fingerprint":sha256_hex(public.as_ref())
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let enrollment = device_proof(
+        &public,
+        &secret,
+        &challenge(&signer, "enroll", None),
+        ticket["ticket"].as_str(),
+        None,
+        None,
+        "enrolling",
+    );
+    let enrolled = store
+        .enroll(&signer, serde_json::from_value(enrollment).unwrap())
+        .await
+        .unwrap();
+    let id = enrolled["enrollment_id"].as_str().unwrap();
+    let snapshot = check_snapshot(&enrolled["snapshot"], &signer.public).unwrap();
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "pending"
+    );
+    assert_eq!(peer_status(&state, &system).await.as_deref(), Some("pending"));
+    assert_eq!(peer_status(&state, &tenant).await, None);
+    assert_eq!(peer_status(&state, &member).await, None);
+
+    let enable = |tenant_guid: Option<String>| {
+        let (store, signer, secret, snapshot) = (&store, &signer, &secret, &snapshot);
+        async move {
+            let nonce = store
+                .challenge(
+                    signer,
+                    serde_json::from_value(json!({
+                        "operation":"password","authority":ORIGIN,"device_guid":GUID,"enrollment_id":id
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let bytes = serde_json::to_vec(&json!({
+                "schema_version":1,"operation":"password","authority":ORIGIN,"platform":"linux",
+                "device_guid":GUID,"enrollment_id":id,"nonce":nonce["nonce"],
+                "public_key":BASE64_STANDARD.encode(public.as_ref()),"catalog_sha256":catalog().unwrap().sha256,
+                "applied_revision":snapshot["revision"],"status":"enable",
+                "device_password":{
+                    "peer_id":"9001001","peer_public_key":BASE64_STANDARD.encode(pk.as_ref()),
+                    "consent_id":Uuid::new_v4().to_string(),"tenant_guid":tenant_guid
+                }
+            }))
+            .unwrap();
+            let signature = sign::sign_detached(&signed_bytes(PROOF_PREFIX, &bytes), secret);
+            store
+                .device_password(
+                    signer,
+                    serde_json::from_value(json!({
+                        "payload":BASE64_STANDARD.encode(bytes),
+                        "signature":BASE64_STANDARD.encode(signature.to_bytes()),
+                        "challenge":nonce["challenge"]
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+    };
+
+    // System-admin-only grant shows active for system admin, hidden for tenant admin/member.
+    enable(None).await;
+    let status = store.status(GUID).await.unwrap();
+    assert_eq!(status["managed_password"]["state"], "active");
+    assert_eq!(status["managed_password"]["peer_id"], "9001001");
+    assert_eq!(status["managed_password"]["tenant_access"], false);
+    assert_eq!(peer_status(&state, &system).await.as_deref(), Some("active"));
+    assert_eq!(peer_status(&state, &tenant).await, None);
+    assert_eq!(peer_status(&state, &member).await, None);
+
+    // Tenant-delegated grant also surfaces active for matching tenant admin.
+    enable(Some(team.to_string())).await;
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["tenant_access"],
+        true
+    );
+    assert_eq!(peer_status(&state, &tenant).await.as_deref(), Some("active"));
+    assert_eq!(peer_status(&state, &member).await, None);
+
+    // Expired lease reports expired to system admins and hides from tenant admins.
+    sqlx::query("UPDATE policy_device_password SET expires_at = unixepoch() - 10")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "expired"
+    );
+    assert_eq!(peer_status(&state, &system).await.as_deref(), Some("expired"));
+    assert_eq!(peer_status(&state, &tenant).await, None);
+
+    // Revoked enrollment returns inactive.
+    sqlx::query("UPDATE policy_enrollment SET revoked_revision = 2")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.status(GUID).await.unwrap()["managed_password"]["state"],
+        "inactive"
+    );
+    assert_eq!(peer_status(&state, &system).await, None);
+}

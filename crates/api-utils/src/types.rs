@@ -739,6 +739,8 @@ pub struct Peer {
     pub team_guid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_password_status: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, JsonSchema)]

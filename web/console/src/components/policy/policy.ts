@@ -90,6 +90,12 @@ export type DeviceStatus = {
   effective_template_id: string | null
   ticket_pending: boolean
   bootstrap_requests?: BootstrapRequest[]
+  managed_password?: {
+    state: 'active' | 'pending' | 'expired' | 'inactive'
+    peer_id?: string | null
+    expires_at?: number | null
+    tenant_access?: boolean
+  }
   registrations?: {
     peers: { id: string; enabled: boolean; selectable?: boolean; host_check?: string }[]
     same_team: boolean

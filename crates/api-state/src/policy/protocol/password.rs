@@ -96,6 +96,48 @@ async fn active_binding(
 }
 
 impl PolicyStore<'_> {
+    pub(in crate::policy) async fn managed_password_status(
+        conn: &mut SqliteConnection,
+        guid: &str,
+    ) -> Result<Value, PolicyError> {
+        let row: Option<(Option<String>, Option<i64>, bool, bool, bool)> = sqlx::query_as(
+            "SELECT w.peer_id, w.expires_at, w.approved_team IS NOT NULL,
+                    (p.guid IS NOT NULL AND p.status = 1 AND p.id = w.peer_id AND p.pk = w.peer_pk
+                        AND p.uuid = w.device_uuid AND p.team_guid IS w.peer_team
+                        AND (w.approved_team IS NULL OR w.approved_team = p.team_guid)
+                        AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)),
+                    (w.expires_at IS NOT NULL AND w.expires_at > unixepoch())
+             FROM policy_enrollment e
+             JOIN policy_device d ON d.guid = e.device_guid
+             LEFT JOIN policy_device_password w ON w.enrollment_id = e.id
+             LEFT JOIN peer p ON p.guid = w.peer_guid
+             WHERE e.device_guid = ? AND e.revoked_revision IS NULL
+             LIMIT 1",
+        )
+        .bind(guid)
+        .fetch_optional(conn)
+        .await?;
+        let Some((peer_id, expires_at, tenant_access, peer_valid, unexpired)) = row else {
+            return Ok(json!({ "state": "inactive" }));
+        };
+        if peer_valid && unexpired {
+            Ok(json!({
+                "state": "active",
+                "peer_id": peer_id,
+                "expires_at": expires_at,
+                "tenant_access": tenant_access,
+            }))
+        } else if expires_at.is_some() && !unexpired {
+            Ok(json!({
+                "state": "expired",
+                "peer_id": peer_id,
+                "expires_at": expires_at,
+            }))
+        } else {
+            Ok(json!({ "state": "pending" }))
+        }
+    }
+
     pub async fn configure_password_key(
         &self,
         signer: &mut Signer,

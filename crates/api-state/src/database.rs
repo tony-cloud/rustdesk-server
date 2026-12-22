@@ -2308,6 +2308,7 @@ impl Database {
                 strategy_name: "-".to_string(),
                 team_guid: None,
                 team_name: None,
+                managed_password_status: None,
             });
         }
         Some(peers)
@@ -3090,6 +3091,7 @@ impl Database {
                 strategy_name: "-".to_string(),
                 team_guid: None,
                 team_name: None,
+                managed_password_status: None,
             });
         }
         Some(peers)

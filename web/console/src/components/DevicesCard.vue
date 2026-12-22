@@ -163,7 +163,7 @@
                 <div class="inline-flex items-center gap-2">
                   <ConnectButtons :device-id="peer.id" :device-name="peer.info?.hostname" :show-labels="true" />
                   <button
-                    v-if="profileStore.loaded && profileStore.isAdminOrTenantAdmin"
+                    v-if="profileStore.loaded && profileStore.isAdminOrTenantAdmin && peer.managed_password_status === 'active'"
                     type="button"
                     aria-haspopup="dialog"
                     :aria-label="t('devices.revealPasswordFor', { id: peer.id })"
@@ -172,6 +172,20 @@
                   >
                     {{ t('devices.revealPassword') }}
                   </button>
+                  <span
+                    v-else-if="profileStore.loaded && profileStore.isSystemAdmin && peer.managed_password_status === 'pending'"
+                    :title="t('devices.passwordPendingHint')"
+                    class="inline-flex rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-500"
+                  >
+                    {{ t('devices.passwordPending') }}
+                  </span>
+                  <span
+                    v-else-if="profileStore.loaded && profileStore.isSystemAdmin && peer.managed_password_status === 'expired'"
+                    :title="t('devices.passwordExpiredHint')"
+                    class="inline-flex rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-700"
+                  >
+                    {{ t('devices.passwordExpired') }}
+                  </span>
                   <button
                     v-if="profileStore.isAdminOrTenantAdmin"
                     type="button"
@@ -306,6 +320,7 @@ interface PeerRow {
   last_online: string
   team_guid?: string
   team_name?: string
+  managed_password_status?: 'active' | 'pending' | 'expired'
   info?: {
     hostname?: string
     username?: string

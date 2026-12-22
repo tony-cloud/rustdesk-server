@@ -255,6 +255,36 @@
                     </span>
                     <span v-else class="text-gray-500">{{ t('policy.devices.restartNone') }}</span>
                   </dd>
+                  <template v-if="status.managed_password">
+                    <dt class="text-gray-600">{{ t('policy.devices.managedPasswordField') }}</dt>
+                    <dd class="flex flex-wrap items-center gap-1.5">
+                      <span
+                        v-if="status.managed_password.state === 'active'"
+                        class="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800"
+                      >
+                        {{ t('policy.devices.managedPasswordActive') }}
+                      </span>
+                      <span
+                        v-else-if="status.managed_password.state === 'pending'"
+                        class="inline-flex rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700"
+                      >
+                        {{ t('policy.devices.managedPasswordPending') }}
+                      </span>
+                      <span
+                        v-else-if="status.managed_password.state === 'expired'"
+                        class="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+                      >
+                        {{ t('policy.devices.managedPasswordExpired') }}
+                      </span>
+                      <span v-else class="text-gray-500">{{ t('policy.devices.managedPasswordInactive') }}</span>
+                      <span v-if="status.managed_password.peer_id" class="text-xs text-gray-600">
+                        {{ status.managed_password.peer_id }}
+                      </span>
+                      <span v-if="status.managed_password.expires_at" class="text-xs text-gray-500">
+                        · {{ t('policy.devices.managedPasswordExpires', { time: time(status.managed_password.expires_at) }) }}
+                      </span>
+                    </dd>
+                  </template>
                   <template v-if="status.enrollment.effective_report">
                     <dt class="text-gray-600">{{ t('policy.devices.lastReportField') }}</dt>
                     <dd>{{ t('policy.scopes.revision', { rev: status.enrollment.effective_report.revision }) }} · {{ time(status.enrollment.effective_report.at) }}</dd>

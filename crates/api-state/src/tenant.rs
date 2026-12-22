@@ -2,9 +2,10 @@
 //! and role-scoped visibility queries across the 4-tier workspace model.
 
 use crate::{bearer::AuthenticatedUserInfo, state::ApiState};
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use chrono::{NaiveDateTime, Utc};
 use sqlx::Row;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use utils::{
     guid_into_uuid, uuid_into_guid, Group, Peer, PeerGrantCreateRequest, PeerGrantItem, PeerInfo,
     TenantCreateRequest, TenantItem, TenantUpdateRequest, UserListResponse, UserRole,
@@ -81,7 +82,11 @@ pub fn capabilities_for_role(role: UserRole) -> Vec<String> {
     caps.iter().map(|s| (*s).to_string()).collect()
 }
 
-fn row_to_peer(row: &sqlx::sqlite::SqliteRow, now_utc: i64) -> Option<Peer> {
+fn row_to_peer(
+    row: &sqlx::sqlite::SqliteRow,
+    now_utc: i64,
+    enrolled_uuids: Option<&HashSet<Vec<u8>>>,
+) -> Option<Peer> {
     let guid_bytes: Vec<u8> = row.try_get("guid").ok()?;
     let id: String = row.try_get("id").ok()?;
     let status: i32 = row.try_get("status").unwrap_or(1);
@@ -97,6 +102,19 @@ fn row_to_peer(row: &sqlx::sqlite::SqliteRow, now_utc: i64) -> Option<Peer> {
         .flatten()
         .and_then(guid_into_uuid);
     let team_name = row.try_get::<Option<String>, _>("team_name").ok().flatten();
+    let mut managed_password_status = row
+        .try_get::<Option<String>, _>("managed_password_status")
+        .ok()
+        .flatten();
+    if managed_password_status.is_none() && status == 1 {
+        if let Some(enrolled) = enrolled_uuids {
+            if let Ok(uuid) = row.try_get::<Vec<u8>, _>("uuid") {
+                if enrolled.contains(&uuid) {
+                    managed_password_status = Some("pending".to_string());
+                }
+            }
+        }
+    }
     let online = is_peer_online(&last_online, now_utc);
     Some(Peer {
         guid: guid_into_uuid(guid_bytes)?,
@@ -108,6 +126,7 @@ fn row_to_peer(row: &sqlx::sqlite::SqliteRow, now_utc: i64) -> Option<Peer> {
         info,
         team_guid,
         team_name,
+        managed_password_status,
     })
 }
 
@@ -429,11 +448,55 @@ impl ApiState {
     /// Role-scoped peer list with real `online` status.
     pub async fn get_scoped_peers(&self, principal: &AuthenticatedUserInfo) -> Vec<Peer> {
         let now_utc = Utc::now().timestamp();
+        let enrolled_uuids = if principal.role == UserRole::SystemAdmin {
+            let guids: Vec<String> = sqlx::query_scalar(
+                "SELECT e.device_guid FROM policy_enrollment e
+                 WHERE e.revoked_revision IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM policy_device_password w
+                       WHERE w.enrollment_id = e.id AND w.peer_guid IS NOT NULL
+                   )",
+            )
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap_or_default();
+            Some(
+                guids
+                    .into_iter()
+                    .filter_map(|guid| BASE64_STANDARD.decode(guid).ok())
+                    .collect::<HashSet<Vec<u8>>>(),
+            )
+        } else {
+            None
+        };
         let rows = match principal.role {
             UserRole::SystemAdmin => {
                 sqlx::query(
-                    "SELECT p.guid, p.id, p.status, p.info, p.last_online,
-                            p.team_guid, t.name AS team_name
+                    "SELECT p.guid, p.id, p.uuid, p.status, p.info, p.last_online,
+                            p.team_guid, t.name AS team_name,
+                            CASE
+                                WHEN EXISTS (
+                                    SELECT 1
+                                    FROM policy_device_password w
+                                    JOIN policy_enrollment e ON e.id = w.enrollment_id
+                                    JOIN policy_device d ON d.guid = e.device_guid
+                                    WHERE w.peer_guid = p.guid AND p.status = 1
+                                      AND p.id = w.peer_id AND p.pk = w.peer_pk
+                                      AND p.uuid = w.device_uuid AND p.team_guid IS w.peer_team
+                                      AND (w.approved_team IS NULL OR w.approved_team = p.team_guid)
+                                      AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)
+                                      AND e.revoked_revision IS NULL
+                                      AND w.expires_at > unixepoch()
+                                ) THEN 'active'
+                                WHEN EXISTS (
+                                    SELECT 1
+                                    FROM policy_device_password w
+                                    JOIN policy_enrollment e ON e.id = w.enrollment_id
+                                    WHERE w.peer_guid = p.guid AND e.revoked_revision IS NULL
+                                      AND w.expires_at IS NOT NULL AND w.expires_at <= unixepoch()
+                                ) THEN 'expired'
+                                ELSE NULL
+                            END AS managed_password_status
                      FROM peer p
                      LEFT JOIN team t ON t.guid = p.team_guid
                      ORDER BY p.last_online DESC",
@@ -444,13 +507,31 @@ impl ApiState {
             UserRole::TenantAdmin => {
                 sqlx::query(
                     "SELECT p.guid, p.id, p.status, p.info, p.last_online,
-                            p.team_guid, t.name AS team_name
+                            p.team_guid, t.name AS team_name,
+                            CASE
+                                WHEN EXISTS (
+                                    SELECT 1
+                                    FROM policy_device_password w
+                                    JOIN policy_enrollment e ON e.id = w.enrollment_id
+                                    JOIN policy_device d ON d.guid = e.device_guid
+                                    WHERE w.peer_guid = p.guid AND p.status = 1
+                                      AND p.id = w.peer_id AND p.pk = w.peer_pk
+                                      AND p.uuid = w.device_uuid AND p.team_guid IS w.peer_team
+                                      AND w.approved_team = ?
+                                      AND w.approved_team = p.team_guid
+                                      AND (d.team_guid IS NULL OR d.team_guid = p.team_guid)
+                                      AND e.revoked_revision IS NULL
+                                      AND w.expires_at > unixepoch()
+                                ) THEN 'active'
+                                ELSE NULL
+                            END AS managed_password_status
                      FROM peer p
                      LEFT JOIN team t ON t.guid = p.team_guid
                      WHERE p.team_guid = ?
                         OR p.\"user\" IN (SELECT guid FROM user WHERE team = ?)
                      ORDER BY p.last_online DESC",
                 )
+                .bind(&principal.team_id)
                 .bind(&principal.team_id)
                 .bind(&principal.team_id)
                 .fetch_all(&self.db.pool)
@@ -524,7 +605,7 @@ impl ApiState {
         .unwrap_or_default();
 
         rows.iter()
-            .filter_map(|r| row_to_peer(r, now_utc))
+            .filter_map(|r| row_to_peer(r, now_utc, enrolled_uuids.as_ref()))
             .collect()
     }
 
