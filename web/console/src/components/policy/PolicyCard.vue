@@ -324,7 +324,8 @@
                   </select>
                 </label>
                 <div v-if="selectedHost" class="space-y-1">
-                  <p>{{ t('policy.devices.recovery.host') }} <code class="select-all break-all text-xs">{{ selectedHost.peer_fingerprint }}</code></p>
+                  <p v-if="selectedHostCheck">{{ t('policy.devices.aboutFingerprint') }} <code class="text-xs">{{ selectedHostCheck }}</code></p>
+                  <p>{{ t('policy.devices.hostKeyHash') }} <code class="select-all break-all text-xs">{{ selectedHost.peer_fingerprint }}</code></p>
                   <button type="button" class="secondary" :disabled="busy" @click="copyHostFingerprint">{{ t('common.copy') }}</button>
                 </div>
                 <button type="button" class="primary" :disabled="busy || conflict || !selectedHost" @click="verifyHost">
@@ -638,6 +639,7 @@ const hostVerification = computed(() => profileStore.loaded && profileStore.isSy
 const hostSelection = ref('')
 const selectedHost = computed(() => hostSelection.value && !hostVerification.value?.invalid && !hostVerification.value?.pending
   ? hostVerification.value?.choices.find(choice => choice.selection === hostSelection.value) : undefined)
+const selectedHostCheck = computed(() => registrations.value?.peers.find(peer => peer.id === selectedHost.value?.peer_id)?.host_check)
 const confirmedIds = ref<Record<string, string>>({})
 watch([deviceInput, status], () => {
   hostSelection.value = ''
@@ -974,7 +976,8 @@ async function verifyHost(): Promise<void> {
   const host = selectedHost.value
   const current = status.value
   if (!host || !current || conflict.value || selectedGuid.value !== deviceInput.value) return
-  if (!window.confirm(t('policy.devices.confirmVerification', { id: host.peer_id, fingerprint: host.peer_fingerprint }))) return
+  const about = selectedHostCheck.value ? `${t('policy.devices.aboutFingerprint')} ${selectedHostCheck.value}\n` : ''
+  if (!window.confirm(t('policy.devices.confirmVerification', { id: host.peer_id, about, fingerprint: host.peer_fingerprint }))) return
   await run(async () => {
     await request('post', `${devicePath(selectedGuid.value)}/verify-host`, {
       base_revision: current.revision, peer_id: host.peer_id, selection: host.selection,
