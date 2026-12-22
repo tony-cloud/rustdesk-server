@@ -188,6 +188,38 @@ impl WebClientHost {
         Some(canonical)
     }
 
+    async fn hosted_build(&self) -> Option<WebClientBuild> {
+        use tokio::io::AsyncReadExt;
+
+        if !self.has_index() {
+            return None;
+        }
+        let path = self.resolve_asset(Path::new("version.json"))?;
+        let file = tokio::fs::File::open(path).await.ok()?;
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() > 4096 {
+            return None;
+        }
+        let mut build: WebClientBuild = serde_json::from_slice(&bytes).ok()?;
+        let version = &build.version;
+        let core = version.split(['-', '+']).next()?;
+        if version.len() > 64
+            || !version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            || core.split('.').count() != 3
+            || !core.split('.').all(|part| part.parse::<u32>().is_ok())
+        {
+            return None;
+        }
+        build.build_id = build
+            .build_id
+            .filter(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        build.matches_baseline = version == crate::CLIENT_RELEASE_VERSION;
+        Some(build)
+    }
+
     fn resolve_public_key(&self) -> Option<String> {
         for var in ["HBBS_KEY", "WEB_CLIENT_KEY", "KEY"] {
             if let Ok(val) = env::var(var) {
@@ -389,8 +421,18 @@ impl WebClientHost {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+struct WebClientBuild {
+    version: String,
+    build_id: Option<String>,
+    #[serde(skip_deserializing)]
+    matches_baseline: bool,
+}
+
 #[derive(Serialize)]
 struct WebClientStatusResponse {
+    baseline_version: &'static str,
+    hosted_build: Option<WebClientBuild>,
     hosted: bool,
     external_url: Option<String>,
     active_url: Option<String>,
@@ -407,6 +449,8 @@ async fn admin_webclient_status(
     let hosted = host.has_index();
     let active_url = resolve_webclient_url(host, &headers.0);
     Json(WebClientStatusResponse {
+        baseline_version: crate::CLIENT_RELEASE_VERSION,
+        hosted_build: host.hosted_build().await,
         hosted,
         external_url,
         active_url,
@@ -456,6 +500,8 @@ async fn admin_webclient_upload(
     Ok(Json(json!({
         "hosted": true,
         "files": files_written,
+        "baseline_version": crate::CLIENT_RELEASE_VERSION,
+        "hosted_build": host.hosted_build().await,
         "active_url": resolve_webclient_url(host, &headers.0),
     })))
 }
@@ -979,8 +1025,8 @@ mod tests {
         assert!(net.get("key").is_none());
     }
 
-    #[test]
-    fn install_tar_gz_strips_top_dir_blocks_missing_index_and_removes_cleanly() {
+    #[rocket::async_test]
+    async fn install_tar_gz_strips_top_dir_blocks_missing_index_and_removes_cleanly() {
         use flate2::{write::GzEncoder, Compression};
         use tar::{Builder, Header as TarHeader};
 
@@ -1030,9 +1076,36 @@ mod tests {
         assert!(host.resolve_asset(Path::new("index.html")).is_some());
         assert!(host.resolve_asset(Path::new("main.dart.js")).is_some());
 
+        assert!(host.hosted_build().await.is_none());
+        let metadata = json!({
+            "version": crate::CLIENT_RELEASE_VERSION,
+            "build_id": "012345abcdef",
+        });
+        let matching = make_tar_gz(&[
+            ("web/index.html", b"index"),
+            ("web/version.json", metadata.to_string().as_bytes()),
+        ]);
+        host.install_tar_gz(&matching).unwrap();
+        let build = host.hosted_build().await.unwrap();
+        assert_eq!(build.version, crate::CLIENT_RELEASE_VERSION);
+        assert_eq!(build.build_id.as_deref(), Some("012345abcdef"));
+        assert!(build.matches_baseline);
+
+        let older = make_tar_gz(&[
+            ("index.html", b"index"),
+            ("version.json", br#"{"version":"1.5.4","matches_baseline":true}"#),
+        ]);
+        host.install_tar_gz(&older).unwrap();
+        let build = host.hosted_build().await.unwrap();
+        assert_eq!(build.version, "1.5.4");
+        assert!(!build.matches_baseline);
+        std::fs::write(target.join("version.json"), b"{}").unwrap();
+        assert!(host.hosted_build().await.is_none());
+
         // Removal clears the bundle immediately.
         assert_eq!(host.remove_installed(), Ok(()));
         assert!(!host.has_index());
+        assert!(host.hosted_build().await.is_none());
     }
 
     #[test]

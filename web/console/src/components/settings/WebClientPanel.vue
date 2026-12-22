@@ -19,6 +19,26 @@
             {{ status?.external_url ? t('settings.webClient.modeExternal') : status?.hosted ? t('settings.webClient.modeHosted') : t('settings.webClient.modeMissing') }}
           </span>
         </div>
+        <dl v-if="status" class="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+          <dt class="text-slate-500">{{ t('settings.webClient.baseline') }}</dt>
+          <dd>{{ status.baseline_version || t('settings.webClient.unknown') }}</dd>
+          <template v-if="status.hosted">
+            <dt class="text-slate-500">{{ t('settings.webClient.hostedVersion') }}</dt>
+            <dd class="break-all">
+              {{ status.hosted_build?.version || t('settings.webClient.unknown') }}
+              <span v-if="status.hosted_build?.build_id" class="font-mono text-xs text-slate-500">
+                ({{ status.hosted_build.build_id }})
+              </span>
+            </dd>
+          </template>
+        </dl>
+        <p
+          v-if="status?.hosted && status.hosted_build && status.baseline_version"
+          class="mt-1 text-xs font-medium"
+          :class="status.hosted_build.matches_baseline ? 'text-emerald-700' : 'text-amber-700'"
+        >
+          {{ status.hosted_build.matches_baseline ? t('settings.webClient.match') : t('settings.webClient.mismatch') }}
+        </p>
         <div v-if="status?.active_url" class="mt-2 text-xs text-slate-600 break-all">
           <a :href="status.active_url" target="_blank" rel="noopener" class="font-medium text-indigo-600 hover:underline">
             {{ status.active_url }}
@@ -79,6 +99,12 @@ import { useProfileStore } from '@/stores/profileStore'
 import { basePath } from '@/utilities/api'
 
 interface WebClientStatus {
+  baseline_version: string
+  hosted_build: {
+    version: string
+    build_id: string | null
+    matches_baseline: boolean
+  } | null
   hosted: boolean
   external_url: string | null
   active_url: string | null
@@ -105,10 +131,11 @@ function authHeaders(): Record<string, string> {
 async function loadStatus() {
   errorMsg.value = ''
   try {
-    const res = await fetch(`${apiBase()}/api/admin/webclient/status`, { headers: authHeaders() })
+    const res = await fetch(`${apiBase()}/api/admin/webclient/status`, { headers: authHeaders(), cache: 'no-store' })
     if (!res.ok) throw new Error(`${res.status}`)
     status.value = await res.json()
   } catch {
+    status.value = null
     errorMsg.value = t('settings.loadFailed')
   }
 }
