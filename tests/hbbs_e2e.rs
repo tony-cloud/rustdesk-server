@@ -665,6 +665,64 @@ async fn a_connection_is_recorded_with_its_note() {
 }
 
 #[test]
+fn admin_sign_out_everywhere_only_revokes_target_login_sessions() {
+    let _lock = ONE_SERVER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let server = Server::start(&[], &[]);
+    let admin = audit_login(&server, "admin", TEST_ADMIN_PASSWORD);
+    let post = |path: &str, token: &str, body: &str| server.http("POST", path, Some(token), body);
+    let (status, tenant) = post(
+        "/api/admin/tenants",
+        &admin,
+        r#"{"name":"Acme","email":"ops@acme.test"}"#,
+    );
+    assert_eq!(status, 200);
+    let team = audit_json(&tenant);
+    for (name, team_guid) in [("alice", &team["guid"]), ("bob", &serde_json::Value::Null)] {
+        let body = serde_json::json!({
+            "name": name, "password": "Password123!", "confirm-password": "Password123!",
+            "email": format!("{name}@acme.test"), "is_admin": false, "role": 2,
+            "team_guid": team_guid, "group_name": "Default"
+        });
+        assert_eq!(post("/api/user", &admin, &body.to_string()).0, 200);
+    }
+    let alice = audit_login(&server, "alice", "Password123!");
+    let second = audit_login(&server, "alice", "Password123!");
+    let bob = audit_login(&server, "bob", "Password123!");
+    let users = "/api/user-list?current=1&pageSize=50&name=alice";
+    let (_, body) = server.http("GET", users, Some(&admin), "");
+    let list = audit_json(&body);
+    let guid = list["data"][0]["guid"].as_str().unwrap();
+    let path = format!("/api/users/{guid}/sign-out-everywhere");
+    let (status, body) = post(
+        "/api/api-keys",
+        &alice,
+        r#"{"name":"test","scopes":["users:read","users:write"],"expires_in_days":1}"#,
+    );
+    assert_eq!(status, 200);
+    let key = audit_json(&body);
+    let key = key["secret"].as_str().unwrap();
+    assert_eq!(post(&path, key, "").0, 403);
+    assert_eq!(post(&path, &bob, "").0, 403);
+    for token in [&alice, &second] {
+        assert_eq!(server.post_with_bearer("/api/currentUser", token), 200);
+    }
+    for expected in [2, 0] {
+        let (status, body) = post(&path, &admin, "");
+        assert_eq!(status, 200);
+        assert_eq!(audit_json(&body)["total"], expected);
+    }
+    for token in [&alice, &second] {
+        assert_eq!(server.post_with_bearer("/api/currentUser", token), 401);
+    }
+    assert_eq!(server.http("GET", users, Some(key), "").0, 200);
+    assert_eq!(server.post_with_bearer("/api/currentUser", &bob), 200);
+    let fresh = audit_login(&server, "alice", "Password123!");
+    assert_eq!(server.post_with_bearer("/api/currentUser", &fresh), 200);
+}
+
+#[test]
 fn account_sessions_can_be_revoked_together() {
     let _lock = ONE_SERVER_AT_A_TIME
         .lock()

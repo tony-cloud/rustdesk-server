@@ -215,6 +215,7 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
                 user_add,
                 user_delete,
                 user_enable,
+                sign_out_everywhere,
                 user_update,
                 peers,
                 peers_count,
@@ -2785,6 +2786,31 @@ async fn user_delete(
     };
 
     Ok(Json(response))
+}
+
+#[openapi(tag = "user")]
+#[post("/api/users/<guid>/sign-out-everywhere")]
+async fn sign_out_everywhere(
+    state: &State<ApiState>,
+    actor: AuthenticatedTenantAdmin,
+    guid: &str,
+) -> Result<Json<serde_json::Value>, status::Custom<()>> {
+    use state::policy::PolicyError;
+
+    let target = uuid::Uuid::parse_str(guid).map_err(|_| status::Custom(Status::BadRequest, ()))?;
+    state.check_maintenance().await;
+    let total = state
+        .sign_out_everywhere(&actor.info, target)
+        .await
+        .map_err(|err| match err {
+            PolicyError::Forbidden => status::Custom(Status::Forbidden, ()),
+            PolicyError::NotFound => status::Custom(Status::NotFound, ()),
+            err => {
+                log::error!("sign-out-everywhere failed: {err:?}");
+                status::Custom(Status::InternalServerError, ())
+            }
+        })?;
+    Ok(Json(serde_json::json!({"msg": "success", "total": total})))
 }
 
 #[openapi(tag = "user")]

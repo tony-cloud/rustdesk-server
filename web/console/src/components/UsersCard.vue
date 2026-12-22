@@ -88,6 +88,14 @@
                     {{ user.status == 1 ? t('admin.users.deactivate') : t('admin.users.activate') }}
                   </button>
                   <button
+                    v-if="canSignOut(user)"
+                    type="button"
+                    @click="signOutEverywhere(user)"
+                    class="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {{ t('admin.users.signOutEverywhere') }}
+                  </button>
+                  <button
                     type="button"
                     @click="deleteUser(user.guid)"
                     class="rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
@@ -218,6 +226,25 @@ async function refreshUsers(): Promise<void> {
   } catch (err) {
     console.error('Failed to load users:', err)
   }
+}
+
+function canSignOut(user: ConsoleUserRow): boolean {
+  return profileStore.isSystemAdmin || (
+    profileStore.isTenantAdmin &&
+    user.team_guid === profileStore.teamGuid &&
+    effectiveRole(user.role, user.is_admin) !== ROLE_SYSTEM_ADMIN
+  )
+}
+
+async function signOutEverywhere(user: ConsoleUserRow): Promise<void> {
+  const params = { user: user.name }
+  if (!confirm(t('admin.users.confirmSignOutEverywhere', params))) return
+
+  const response = await apiRequest<{ msg: string }>(
+    'post', `/api/users/${encodeURIComponent(user.guid)}/sign-out-everywhere`,
+  ).catch(() => null)
+  const success = response?.data?.msg === 'success'
+  alert(t(success ? 'admin.users.signedOutEverywhere' : 'admin.users.signOutFailed', params))
 }
 
 function deleteUser(uuid: string): void {

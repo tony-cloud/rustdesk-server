@@ -426,13 +426,22 @@ impl Database {
     }
 
     pub async fn delete_user_sessions(&self, user: &UserId) -> Option<()> {
-        sqlx::query("DELETE FROM api_session WHERE user = ?")
-            .bind(user)
-            .execute(&self.pool)
+        Self::delete_user_sessions_on(&self.pool, user)
             .await
             .map_err(|e| log::error!("cannot delete the user's sessions: {e}"))
             .ok()?;
         Some(())
+    }
+
+    pub(crate) async fn delete_user_sessions_on<'a>(
+        executor: impl sqlx::Executor<'a, Database = Sqlite>,
+        user: &UserId,
+    ) -> Result<u64, sqlx::Error> {
+        Ok(sqlx::query("DELETE FROM api_session WHERE user = ?")
+            .bind(user)
+            .execute(executor)
+            .await?
+            .rows_affected())
     }
 
     pub async fn purge_old_sessions(&self) {

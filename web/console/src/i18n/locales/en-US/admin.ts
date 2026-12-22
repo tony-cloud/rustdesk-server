@@ -40,6 +40,10 @@ export default {
       "updateFailed": "Failed to update user",
       "activateFailed": "Failed to activate user {name}",
       "deactivateFailed": "Failed to deactivate user {name}",
+      "signOutEverywhere": "Sign out everywhere",
+      "confirmSignOutEverywhere": "Sign out {user} on all devices? This invalidates only their login tokens. The account will stay active. Remembered host tokens and API keys will stay unchanged. Open remote connections will continue.",
+      "signedOutEverywhere": "Signed out {user} on all devices.",
+      "signOutFailed": "Could not sign out {user} on all devices. Refresh the user list and try again.",
       "confirmDelete": "Are you sure you want to delete this user?",
       "deleted": "User deleted successfully",
       "deleteFailed": "Failed to delete user"

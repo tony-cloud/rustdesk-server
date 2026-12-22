@@ -1058,6 +1058,53 @@ impl ApiState {
             .collect()
     }
 
+    pub async fn sign_out_everywhere(
+        &self,
+        actor: &AuthenticatedUserInfo,
+        target: Uuid,
+    ) -> Result<u64, crate::policy::PolicyError> {
+        use crate::{database::Database, policy::PolicyError};
+
+        let guid = target.as_bytes().to_vec();
+        let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let row = sqlx::query(r#"SELECT team, role FROM "user" WHERE guid = ?"#)
+            .bind(&guid)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let result = if !actor.is_interactive() || !actor.has_scope("users:write") {
+            Err(PolicyError::Forbidden)
+        } else if let Some(row) = row {
+            let allowed = actor.is_system_admin()
+                || (actor.is_tenant_admin()
+                    && row.try_get::<Vec<u8>, _>("team")? == actor.team_id
+                    && row.try_get::<i32, _>("role")? != UserRole::SystemAdmin.as_i32());
+            if allowed {
+                Ok(Database::delete_user_sessions_on(&mut *tx, &guid).await?)
+            } else {
+                Err(PolicyError::Forbidden)
+            }
+        } else {
+            Err(PolicyError::NotFound)
+        };
+        let outcome = match &result {
+            Ok(count) => format!("success affected={count}"),
+            Err(PolicyError::NotFound) => "not_found affected=0".into(),
+            Err(_) => "forbidden affected=0".into(),
+        };
+        sqlx::query(
+            "INSERT INTO policy_audit (revision, actor, action, target_kind, target_id, outcome)
+             VALUES ((SELECT revision FROM policy_authority WHERE id = 1), ?,
+                     'sign-out-everywhere', 'user', ?, ?)",
+        )
+        .bind(&actor.username)
+        .bind(target.to_string())
+        .bind(outcome)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        result
+    }
+
     /// True if `actor` (SystemAdmin or TenantAdmin) is allowed to manage `target_guid`.
     /// Tenant admins may manage users in their own tenant except System Admins.
     pub async fn can_admin_manage_user(
