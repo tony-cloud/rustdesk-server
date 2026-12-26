@@ -32,7 +32,7 @@ mod remembered;
 mod verification;
 pub use bootstrap::BootstrapApproval;
 pub use password::PasswordReveal;
-pub use password_v2::{PasswordChange, PasswordRotation};
+pub use password_v2::{OwnerConfirmation, PasswordChange, PasswordRotation};
 pub use recovery::RecoveryDecision;
 pub use remembered::{RememberAccount, RememberSelector};
 pub use verification::HostVerification;

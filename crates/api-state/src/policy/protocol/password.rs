@@ -101,7 +101,7 @@ impl PolicyStore<'_> {
         conn: &mut SqliteConnection,
         guid: &str,
     ) -> Result<Value, PolicyError> {
-        let v2: Option<(String, String, i64, bool)> = sqlx::query_as(
+        let v2: Option<(String, String, Option<i64>, bool)> = sqlx::query_as(
             "SELECT state, peer_id, expires_at, approved_team IS NOT NULL
              FROM policy_password_status_v2 WHERE device_guid = ?",
         )

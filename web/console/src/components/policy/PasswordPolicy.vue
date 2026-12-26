@@ -125,6 +125,9 @@
                 <div v-if="host.group_id" class="text-xs font-normal text-gray-600">
                   {{ t('policy.scopes.groupShort') }} · {{ names.get('group/' + host.group_id) || host.group_id }}
                 </div>
+                <div v-if="canEdit && host.owner" class="mt-1 text-xs font-normal">
+                  {{ t(host.owner.verified ? 'policy.passwords.verifiedOwner' : 'policy.passwords.unverifiedAccount', { user: host.owner.username }) }}
+                </div>
               </th>
               <td>
                 {{ decision(host) }}
@@ -137,9 +140,13 @@
                 </div>
               </td>
               <td>
-                <span class="font-medium" :class="host.delivery_status === 'pending' && 'text-amber-800'">
+                <span v-if="host.rotation_pending" class="font-medium text-amber-800">{{ t('policy.passwords.rotationPending') }}</span>
+                <span v-else class="font-medium" :class="host.delivery_status === 'pending' && 'text-amber-800'">
                   {{ t('policy.passwords.delivery.' + host.delivery_status) }}
                 </span>
+                <div v-if="host.confirmed_epoch != null" class="text-xs text-gray-600">
+                  {{ t('policy.passwords.lastConfirmed', { epoch: host.confirmed_epoch }) }}
+                </div>
                 <div v-if="host.lease_expires_at" class="text-xs text-gray-600">{{ t('policy.passwords.lease', { time: time(host.lease_expires_at) }) }}</div>
               </td>
               <td>{{ time(host.last_contact) }}</td>
@@ -147,8 +154,18 @@
                 <div class="flex min-w-44 flex-wrap gap-1.5">
                   <button v-if="host.can_reveal && profile.loaded && profile.isAdminOrTenantAdmin"
                     type="button" class="secondary" :disabled="busy || !!review"
-                    :aria-label="t('devices.revealPasswordFor', { id: host.peer_id })" @click="reveal = host">
+                    :aria-label="t('devices.revealPasswordFor', { id: host.peer_id })" @click="reveal = { host }">
                     {{ t('devices.revealPassword') }}
+                  </button>
+                  <button v-if="host.offered_epoch && profile.loaded && profile.isAdminOrTenantAdmin"
+                    type="button" class="secondary" :disabled="busy || !!review"
+                    @click="reveal = { host, offeredEpoch: host.offered_epoch }">
+                    {{ t('policy.passwords.showOffered') }}
+                  </button>
+                  <button v-if="canEdit && host.owner" type="button" :class="host.owner.verified ? 'danger' : 'secondary'"
+                    :disabled="busy || !!review || (!host.owner.verified && (!host.enabled || host.local_blocked || !host.confirmed_epoch))"
+                    @click="changeOwner(host)">
+                    {{ t(host.owner.verified ? 'policy.passwords.revokeOwner' : 'policy.passwords.verifyOwner') }}
                   </button>
                   <template v-if="canEdit && host.enabled && host.delivery_status !== 'legacy'">
                     <button type="button" class="secondary" :disabled="busy || !!review" @click="rotate(host, false)">
@@ -166,7 +183,8 @@
         </table>
       </div>
     </template>
-    <DevicePasswordDialog v-if="reveal" v2 :peer="{ id: reveal.peer_id, guid: reveal.peer_guid }" @close="reveal = null" />
+    <DevicePasswordDialog v-if="reveal" v2 :offered-epoch="reveal.offeredEpoch"
+      :peer="{ id: reveal.host.peer_id, guid: reveal.host.peer_guid }" @close="reveal = null" />
   </section>
 </template>
 
@@ -188,7 +206,7 @@ const inventory = ref<PasswordInventory | null>(null)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const reveal = ref<PasswordHost | null>(null)
+const reveal = ref<{ host: PasswordHost; offeredEpoch?: number } | null>(null)
 const review = ref<{ change: PasswordChange; result: PasswordPreview } | null>(null)
 const kind = ref<PasswordScope['scope_kind']>('tenant')
 const scopeId = ref('')
@@ -276,6 +294,19 @@ function apply() {
   void run(async () => {
     await passwords.apply(pending.change, pending.result.preview)
     notice.value = t('policy.passwords.saved')
+    await load()
+  })
+}
+
+function changeOwner(host: PasswordHost) {
+  if (!canEdit.value || review.value || !inventory.value || !host.owner) return
+  const { user_guid, username, verified } = host.owner
+  const revision = inventory.value.revision
+  const params = { id: host.peer_id, user: username }
+  if (!window.confirm(t(verified ? 'policy.passwords.confirmRevokeOwner' : 'policy.passwords.confirmVerifyOwner', params))) return
+  void run(async () => {
+    await passwords.setOwner(host, user_guid, !verified, revision)
+    notice.value = t(verified ? 'policy.passwords.ownerRevoked' : 'policy.passwords.ownerVerified', params)
     await load()
   })
 }

@@ -151,6 +151,23 @@ impl PolicyStore<'_> {
                 .or_insert(0usize) += 1;
             ids.push(row.management_id);
         }
+        if kind == "account" {
+            let grants: Vec<(String, Vec<u8>, String)> = sqlx::query_as(
+                "SELECT g.management_id,g.peer_guid,p.id FROM remember_managed g JOIN peer p ON p.guid=g.peer_guid
+                 WHERE g.expires_at>unixepoch() AND (?1 IS NULL OR g.peer_guid=?1)
+                 AND (?2 IS NULL OR g.management_id=?2) AND (?3 IS NULL OR g.user_guid=?3)
+                 ORDER BY g.management_id",
+            )
+            .bind(&host)
+            .bind(&request.management_id)
+            .bind(request.user_guid.as_deref().map(uuid).transpose()?)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (id, peer, name) in grants {
+                *hosts.entry((guid(&peer)?, name)).or_default() += 1;
+                ids.push(format!("managed:{id}"));
+            }
+        }
         let hosts = hosts
             .into_iter()
             .map(|((id, name), count)| json!({"peer_guid":id,"peer_id":name,"count":count}))
@@ -178,6 +195,13 @@ impl PolicyStore<'_> {
             return Err(PolicyError::Conflict(current_revision(&mut tx).await?));
         }
         for id in &ids {
+            if let Some(grant) = id.strip_prefix("managed:") {
+                sqlx::query("DELETE FROM remember_managed WHERE management_id=?")
+                    .bind(grant)
+                    .execute(&mut *tx)
+                    .await?;
+                continue;
+            }
             sqlx::query("UPDATE remember_token SET revoked_at=unixepoch(),account_box=NULL WHERE management_id=?")
             .bind(id).execute(&mut *tx).await?;
         }

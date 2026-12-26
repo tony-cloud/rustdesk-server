@@ -6,6 +6,9 @@ use sodiumoxide::{
     randombytes::randombytes,
 };
 
+mod owner;
+pub use owner::OwnerConfirmation;
+
 const PREFIX: &[u8] = b"TcDesk/policy/v2/device-password\0";
 const LEASE: i64 = 7 * 86400 - 300;
 
@@ -79,6 +82,9 @@ struct Host {
     password_deadline: i64,
     lease_expires_at: i64,
     ciphertext: Option<Vec<u8>>,
+    confirmed_epoch: Option<i64>,
+    confirmed_ciphertext: Option<Vec<u8>>,
+    offered_epoch: Option<i64>,
     sealed_password: Option<Vec<u8>>,
     legacy_expires_at: Option<i64>,
     last_contact: Option<i64>,
@@ -108,6 +114,8 @@ SELECT e.id AS enrollment_id, e.device_guid, h.device_uuid, h.peer_guid, h.peer_
  coalesce(v.access_generation,0) AS access_generation, coalesce(v.delivery_revision,0) AS delivery_revision,
  coalesce(v.password_epoch,0) AS password_epoch, v.ack_revision, coalesce(v.issued_at,0) AS issued_at,
  coalesce(v.password_deadline,0) AS password_deadline, coalesce(v.lease_expires_at,0) AS lease_expires_at,
+ c.password_epoch AS confirmed_epoch, c.ciphertext AS confirmed_ciphertext,
+ o.password_epoch AS offered_epoch,
  v.ciphertext, v.sealed_password, coalesce(w.expires_at,v.legacy_expires_at) AS legacy_expires_at,
  coalesce(v.last_contact,e.last_sync_at) AS last_contact
 FROM policy_enrollment e
@@ -116,6 +124,9 @@ JOIN policy_device d ON d.guid = e.device_guid
 LEFT JOIN policy_group g ON g.id = d.group_id
 LEFT JOIN peer p ON p.guid = h.peer_guid
 LEFT JOIN policy_password_v2 v ON v.device_guid = e.device_guid
+LEFT JOIN policy_password_confirmed c ON c.device_guid = v.device_guid AND c.access_generation = v.access_generation
+LEFT JOIN policy_password_offered o ON o.device_guid = v.device_guid AND o.enrollment_id = e.id
+    AND o.peer_guid = h.peer_guid AND o.access_generation = v.access_generation AND o.password_epoch = v.password_epoch
 LEFT JOIN policy_device_password w ON w.enrollment_id = e.id
 LEFT JOIN policy_password_scope t ON t.scope_kind = 'tenant' AND t.activated
     AND replace(t.scope_id,'-','') = lower(hex(p.team_guid))
@@ -158,7 +169,7 @@ impl Authority {
             .await?)
     }
 
-    fn key(&self, host: &Host) -> Result<secretbox::Key, PolicyError> {
+    fn key(&self, host: &Host, epoch: i64) -> Result<secretbox::Key, PolicyError> {
         let context = serde_json::to_vec(&(
             "TcDesk/policy/v2/at-rest",
             &self.name,
@@ -168,7 +179,7 @@ impl Authority {
             &host.peer_guid,
             &host.peer_pk,
             &host.peer_team,
-            host.password_epoch,
+            epoch,
             host.access_generation,
         ))?;
         let tag =
@@ -231,13 +242,42 @@ impl Host {
             && self.ack_revision == Some(self.delivery_revision)
     }
 
-    fn reveal(&self, authority: &Authority) -> Result<String, PolicyError> {
-        let bytes = self.ciphertext.as_deref().ok_or(PolicyError::NotFound)?;
+    fn confirmed_epoch(&self) -> Option<i64> {
+        self.confirmed_epoch
+            .filter(|_| self.activated && self.ciphertext.is_some() && self.decision().1.is_some())
+    }
+
+    fn rotation_pending(&self, time: i64) -> bool {
+        self.confirmed_epoch()
+            .is_some_and(|epoch| epoch != self.password_epoch || self.password_deadline <= time)
+    }
+
+    fn unconfirmed(&self) -> bool {
+        self.activated
+            && self.ciphertext.is_some()
+            && self.sealed_password.is_some()
+            && self.decision().1.is_some()
+            && self.confirmed_epoch != Some(self.password_epoch)
+    }
+
+    fn offered_epoch(&self) -> Option<i64> {
+        self.offered_epoch
+            .filter(|&epoch| epoch == self.password_epoch && self.unconfirmed())
+    }
+
+    fn reveal(&self, authority: &Authority, offered: bool) -> Result<String, PolicyError> {
+        let (Some(epoch), Some(bytes)) = (if offered {
+            (self.offered_epoch(), self.ciphertext.as_deref())
+        } else {
+            (self.confirmed_epoch(), self.confirmed_ciphertext.as_deref())
+        }) else {
+            return Err(PolicyError::NotFound);
+        };
         let (nonce, cipher) = bytes
             .split_at_checked(secretbox::NONCEBYTES)
             .ok_or(PolicyError::Unavailable)?;
         let nonce = secretbox::Nonce::from_slice(nonce).ok_or(PolicyError::Unavailable)?;
-        let password = secretbox::open(cipher, &nonce, &authority.key(self)?)
+        let password = secretbox::open(cipher, &nonce, &authority.key(self, epoch)?)
             .map_err(|_| PolicyError::Unavailable)?;
         String::from_utf8(password).map_err(|_| PolicyError::Unavailable)
     }
@@ -257,7 +297,7 @@ impl Host {
         encrypted.extend(secretbox::seal(
             password.as_bytes(),
             &nonce,
-            &authority.key(self)?,
+            &authority.key(self, self.password_epoch)?,
         ));
         self.ciphertext = Some(encrypted);
         self.sealed_password = Some(sealedbox::seal(password.as_bytes(), &curve));
@@ -290,7 +330,9 @@ impl Host {
             "password_deadline": (self.password_deadline > 0).then_some(self.password_deadline),
             "delivery_status":status, "last_contact":self.last_contact, "local_blocked":self.local_blocked,
             "lease_expires_at": (self.lease_expires_at > 0).then_some(self.lease_expires_at),
-            "legacy_expires_at":self.legacy_expires_at, "can_reveal": self.ready(time)
+            "legacy_expires_at":self.legacy_expires_at, "can_reveal": self.confirmed_epoch().is_some(),
+            "confirmed_epoch":self.confirmed_epoch(), "rotation_pending":self.rotation_pending(time),
+            "offered_epoch":self.offered_epoch()
         }))
     }
 
@@ -347,10 +389,12 @@ impl Host {
             self.password_deadline = self.password_deadline.min(self.issued_at + interval);
             if matches!(action, Action::Rotate(true)) {
                 self.access_generation += 1;
+                self.confirmed_epoch = None;
             }
             if self.ciphertext.is_none()
-                || self.password_deadline <= time
-                || matches!(action, Action::Rotate(_))
+                || matches!(action, Action::Rotate(true))
+                || (self.confirmed_epoch == Some(self.password_epoch)
+                    && (self.password_deadline <= time || matches!(action, Action::Rotate(false))))
             {
                 event = Some(match action {
                     Action::Rotate(true) => "rotate_and_revoke",
@@ -360,8 +404,15 @@ impl Host {
                 });
                 self.issue(authority, time, interval)?;
             }
-            if matches!(action, Action::Sync) && self.lease_expires_at <= time + 86400 {
-                self.lease_expires_at = time + LEASE;
+            if matches!(action, Action::Sync) {
+                // A delayed retry must deliver the same unconfirmed secret, even after its deadline.
+                if self.password_deadline <= time {
+                    self.issued_at = time;
+                    self.password_deadline = time + interval;
+                }
+                if self.lease_expires_at <= time + 86400 {
+                    self.lease_expires_at = time + LEASE;
+                }
             }
         } else if self.ciphertext.is_some() || (!old.1 && self.local_blocked) {
             self.access_generation += 1;
@@ -451,6 +502,7 @@ pub(super) struct LiveHost {
     pub(super) peer_pk: Vec<u8>,
     pub(super) access_generation: i64,
     pub(super) password_epoch: i64,
+    pub(super) confirmed_epoch: Option<i64>,
     pub(super) lease_expires_at: i64,
     pub(super) password_deadline: i64,
     pub(super) managed_enabled: bool,
@@ -485,6 +537,7 @@ pub(super) async fn live_host(
     Ok(LiveHost {
         managed_enabled: host.enabled(time),
         password_ready: host.ready(time),
+        confirmed_epoch: host.confirmed_epoch(),
         peer_guid: host.peer_guid,
         peer_id: host.peer_id,
         peer_pk: host.peer_pk,
@@ -599,17 +652,27 @@ impl PolicyStore<'_> {
             _ => Action::Refresh,
         };
         host.last_contact = Some(time);
-        if proof.status == "ack" {
-            if host.ciphertext.is_some()
-                && (host.decision().1.is_none() || host.lease_expires_at <= host.issued_at)
-            {
-                return Err(PolicyError::Forbidden);
-            }
+        let confirmable = host.ciphertext.is_some()
+            && host.decision().1.is_some()
+            && host.lease_expires_at > host.issued_at;
+        if proof.status == "ack" && host.ciphertext.is_some() && !confirmable {
+            return Err(PolicyError::Forbidden);
+        }
+        // A sync reports the last persisted signed delivery. Save it before a due rotation
+        // so that losing the ACK cannot lose the installed password.
+        if proof.status == "ack"
+            || (matches!(action, Action::Sync)
+                && current
+                && confirmable
+                && host.ack_revision != Some(reported))
+        {
             if current {
                 host.ack_revision = Some(reported);
+                host.confirmed_epoch = Some(host.password_epoch);
             }
             host.save(&mut tx).await?;
-        } else {
+        }
+        if proof.status != "ack" {
             host.reconcile(&mut tx, &authority, action, "device", time)
                 .await?;
         }
@@ -627,6 +690,16 @@ impl PolicyStore<'_> {
                 "sealed_password":host.sealed_password.as_deref().map(|s| BASE64_STANDARD.encode(s)),
             }),
         )?;
+        if host.unconfirmed() && host.offered_epoch != Some(host.password_epoch) {
+            sqlx::query("INSERT OR REPLACE INTO policy_password_offered VALUES (?,?,?,?,?)")
+                .bind(&host.device_guid)
+                .bind(&host.enrollment_id)
+                .bind(&host.peer_guid)
+                .bind(host.access_generation)
+                .bind(host.password_epoch)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(reply)
     }
@@ -692,7 +765,11 @@ impl PolicyStore<'_> {
                     && host.approved_team.as_ref() == Some(&actor.team_id)
                     && host.peer_team == host.approved_team)
             {
-                hosts.push(host.status(time)?);
+                let mut status = host.status(time)?;
+                if actor.is_system_admin() {
+                    status["owner"] = owner::owner(&mut tx, &host).await?;
+                }
+                hosts.push(status);
             }
         }
         tx.commit().await?;
@@ -871,6 +948,25 @@ impl PolicyStore<'_> {
         actor: &AuthenticatedUserInfo,
         request: &PasswordReveal,
     ) -> Result<Value, PolicyError> {
+        self.reveal_password(signer, actor, request, false).await
+    }
+
+    pub async fn reveal_offered_password_v2(
+        &self,
+        signer: &Signer,
+        actor: &AuthenticatedUserInfo,
+        request: &PasswordReveal,
+    ) -> Result<Value, PolicyError> {
+        self.reveal_password(signer, actor, request, true).await
+    }
+
+    async fn reveal_password(
+        &self,
+        signer: &Signer,
+        actor: &AuthenticatedUserInfo,
+        request: &PasswordReveal,
+        offered: bool,
+    ) -> Result<Value, PolicyError> {
         let (mut tx, name) = self.password_admin(actor, false).await?;
         let peer = parse_id(&request.peer_guid)?;
         let authority = Authority::from(signer);
@@ -882,15 +978,17 @@ impl PolicyStore<'_> {
             return Err(PolicyError::NotFound);
         }
 
-        if !host.ready(now()?) {
-            return Err(PolicyError::NotFound);
-        }
-        let password = host.reveal(&authority)?;
+        let password = host.reveal(&authority, offered)?;
+        let rotation_pending = offered || host.rotation_pending(now()?);
         let revision = current_revision(&mut tx).await?;
         audit(
             &mut tx,
             &name,
-            "reveal_device_password",
+            if offered {
+                "reveal_offered_device_password"
+            } else {
+                "reveal_device_password"
+            },
             &Scope::parse("device", &host.device_guid)?,
             revision,
             "revealed",
@@ -899,7 +997,8 @@ impl PolicyStore<'_> {
         .await?;
         tx.commit().await?;
         Ok(json!({"peer_id":host.peer_id,"password":password,
-            "expires_at":host.password_deadline.min(host.lease_expires_at)}))
+            "expires_at":null, "confirmed_epoch":host.confirmed_epoch(),
+            "offered_epoch":host.offered_epoch(), "rotation_pending":rotation_pending}))
     }
 
     pub fn password_rotation_task(
@@ -939,7 +1038,10 @@ impl Authority {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT v.enrollment_id FROM policy_password_v2 v
             JOIN policy_enrollment e ON e.id = v.enrollment_id
+            JOIN policy_password_confirmed c ON c.device_guid = v.device_guid
+                AND c.access_generation = v.access_generation AND c.password_epoch = v.password_epoch
             WHERE v.ciphertext IS NOT NULL AND v.password_deadline <= unixepoch()
+            AND v.lease_expires_at > unixepoch()
             AND e.revoked_revision IS NULL AND e.authority = ? AND e.signer_sha256 = ?",
         )
         .bind(&self.name)

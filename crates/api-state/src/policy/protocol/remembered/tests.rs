@@ -308,3 +308,229 @@ async fn remembered_connections_survive_rotation_and_revoke_independently() {
     })).unwrap()).await.unwrap();
     call(&store, &signer, &host.1, &mut password_session, false).await;
 }
+
+#[tokio::test]
+async fn managed_login_requires_live_authority_for_the_same_session() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let mut signer = fixture_signer();
+    signer.password_key = Some(hmacsha256::gen_key());
+    let admin = bootstrap_admin(&state).await;
+    let (machine, host) = (sign::gen_keypair(), sign::gen_keypair());
+    let peer = Uuid::new_v4();
+    let team = Uuid::from_bytes(crate::DEFAULT_TEAM_GUID_BYTES);
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk,team_guid) VALUES(?,'host',?,?,?)")
+        .bind(peer.as_bytes().as_slice())
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(host.0.as_ref())
+        .bind(team.as_bytes().as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let poll = || store.bootstrap(&signer, host_proof(&signer, &machine, "host", &host));
+    poll().await.unwrap();
+    let pending = &store.status(GUID).await.unwrap()["bootstrap_requests"][0];
+    store.approve_bootstrap(&admin,&signer,GUID,serde_json::from_value(json!({
+        "base_revision":"0","request_id":pending["request_id"],"platform":"linux","peer_id":"host"
+    })).unwrap()).await.unwrap();
+    let enrollment = poll().await.unwrap()["enrollment_id"].clone();
+    sqlx::query("INSERT INTO policy_password_scope(scope_kind,scope_id,effect,activated) VALUES ('tenant',?,'allow',1)")
+        .bind(team.to_string()).execute(&state.db.pool).await.unwrap();
+    store.rotate_password(&signer,&admin,serde_json::from_value(json!({
+        "peer_guid":peer.to_string(),"base_revision":"0","expected_epoch":0,"revoke_access":false
+    })).unwrap()).await.unwrap();
+
+    let mut users = Vec::new();
+    for name in ["owner", "tenant"] {
+        state
+            .add_user(AddUserRequest {
+                name: name.into(),
+                password: "test-password".into(),
+                confirm_password: "test-password".into(),
+                email: format!("{name}@example.invalid"),
+                is_admin: false,
+                group_name: "Default".into(),
+                role: None,
+                team_guid: None,
+            })
+            .await
+            .unwrap();
+        if name == "tenant" {
+            sqlx::query("UPDATE user SET role=2 WHERE name='tenant'")
+                .execute(&state.db.pool)
+                .await
+                .unwrap();
+        }
+        let (_, token) = state
+            .user_login(
+                &name.into(),
+                UserPasswordInfo::from_password("test-password"),
+                false,
+            )
+            .await
+            .unwrap();
+        users.push(state.find_session(&token).await.unwrap());
+    }
+    let (owner, tenant) = (&users[0], &users[1]);
+    let owner_id = Uuid::from_slice(&owner.user_id).unwrap();
+    let build = |action: &str| {
+        let (client, proof_key) = (sign::gen_keypair(), sign::gen_keypair());
+        let scope = Token::new_random().to_base64();
+        let challenge=format!("TC2.{}",BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({
+            "nonce":Token::new_random().to_base64(),"peer_id":"host","peer_public_key":BASE64_STANDARD.encode(host.0.as_ref()),
+            "authority":ORIGIN,"enrollment_id":enrollment,"peer_guid":peer.to_string()
+        })).unwrap()));
+        let attempt = json!({"challenge":challenge,"client_id":"web","client_public_key":BASE64_STANDARD.encode(client.0.as_ref()),
+            "proof_public_key":BASE64_STANDARD.encode(proof_key.0.as_ref()),"session_id":"42","mode":"desktop","scope":scope,
+            "action":action,"destination":"account","management_id":null});
+        let proof = json!({"attempt":signed(&proof_key.1,"controller",&attempt),
+            "registration_signature":signature(&client.1,"registration",&serde_json::to_vec(&attempt).unwrap())});
+        json!({"operation":"check","authority":ORIGIN,"enrollment_id":enrollment,
+            "peer_guid":peer.to_string(),"peer_id":"host","challenge":challenge,"session_id":"42",
+            "mode":"desktop","scope":scope,"source":"managed","password_epoch":null,
+            "access_generation":0,"reset_generation":0,"personal_generation":0,
+            "management_id":null,"proof":proof,"account_grant":null,"decision":null,"receipt":null})
+    };
+    let request = || build("use");
+    let account = |actor, operation: &str, req: &Value| {
+        store.remember_account(
+            &signer,
+            actor,
+            serde_json::from_value(json!({
+                "operation":operation,"proof":req["proof"]
+            }))
+            .unwrap(),
+        )
+    };
+    let attach = |req: &mut Value, response: Value| {
+        let grant = &response["grant"];
+        let claims: Value = serde_json::from_slice(
+            &BASE64_STANDARD
+                .decode(grant["payload"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(claims["source"], "managed");
+        assert!(claims["expires_at"].as_i64().unwrap() <= now().unwrap() + 30);
+        req["management_id"] = claims["management_id"].clone();
+        req["account_grant"] = grant.clone();
+    };
+    let mut req = request();
+    assert!(account(&admin, "managed", &req).await.unwrap()["grant"].is_null());
+    sqlx::query("UPDATE policy_password_v2 SET ack_revision=delivery_revision")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(account(tenant, "managed", &req).await.unwrap()["grant"].is_null());
+    sqlx::query(
+        "UPDATE policy_password_v2 SET approved_team=(SELECT team_guid FROM peer WHERE id='host')",
+    )
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    assert!(account(tenant, "managed", &request()).await.unwrap()["grant"].is_object());
+    assert!(account(&admin, "managed", &request()).await.unwrap()["grant"].is_object());
+    sqlx::query("INSERT INTO ab_peer(guid,ab,id,info) SELECT randomblob(16),guid,'host','{}' FROM ab WHERE owner=? AND personal=1")
+        .bind(&owner.user_id).execute(&state.db.pool).await.unwrap();
+    let eligible = store.remember_account(&signer, owner, serde_json::from_value(json!({
+        "operation":"eligible","peer_guid":peer.to_string(),"peer_id":"host",
+        "peer_public_key":BASE64_STANDARD.encode(host.0.as_ref()),"mode":"desktop","scope":req["scope"]
+    })).unwrap()).await.unwrap();
+    assert_eq!(eligible["eligible"], true);
+    assert!(account(owner, "managed", &req).await.unwrap()["grant"].is_null());
+    state.record_device_login("owner", "host").await;
+    assert!(account(owner, "managed", &req).await.unwrap()["grant"].is_null());
+    store.confirm_password_owner(&signer, &admin, serde_json::from_value(json!({
+        "base_revision":store.password_inventory(&signer,&admin).await.unwrap()["revision"],
+        "peer_guid":peer.to_string(),"user_guid":owner_id.to_string(),"enrollment_id":enrollment,"verified":true
+    })).unwrap()).await.unwrap();
+    assert!(store
+        .reveal_password_v2(
+            &signer,
+            owner,
+            &PasswordReveal {
+                peer_guid: peer.to_string()
+            }
+        )
+        .await
+        .is_err());
+    assert!(account(owner, "grant", &build("remember")).await.is_err());
+    let mut unsigned = req.clone();
+    unsigned["proof"]["registration_signature"] = Value::String(String::new());
+    assert!(account(owner, "managed", &unsigned).await.is_err());
+    let response = account(owner, "managed", &req).await.unwrap();
+    attach(&mut req, response);
+    assert!(account(owner, "managed", &req).await.is_err());
+    let mut wrong = req.clone();
+    wrong["scope"] = json!(Token::new_random().to_base64());
+    call(&store, &signer, &host.1, &mut wrong, false).await;
+    let mut replay = req.clone();
+    call(&store, &signer, &host.1, &mut req, true).await;
+    call(&store, &signer, &host.1, &mut replay, false).await;
+    req["operation"] = json!("admit");
+    call(&store, &signer, &host.1, &mut req, true).await;
+    req["proof"] = Value::Null;
+    req["account_grant"] = Value::Null;
+    req["operation"] = json!("renew");
+    let mut switched = req.clone();
+    switched["management_id"] = Value::Null;
+    call(&store, &signer, &host.1, &mut switched, false).await;
+    call(&store, &signer, &host.1, &mut req, true).await;
+    assert_eq!(
+        store.remember_tokens(&admin).await.unwrap()["tokens"],
+        json!([])
+    );
+    state.record_device_login("tenant", "host").await;
+    state.record_device_login("owner", "host").await;
+    call(&store, &signer, &host.1, &mut req, false).await;
+    assert!(account(owner, "managed", &request()).await.unwrap()["grant"].is_null());
+
+    let mut login = request();
+    let response = account(tenant, "managed", &login).await.unwrap();
+    attach(&mut login, response);
+    call(&store, &signer, &host.1, &mut login, true).await;
+    state.user_logout(tenant).await.unwrap();
+    login["operation"] = json!("admit");
+    call(&store, &signer, &host.1, &mut login, false).await;
+
+    let mut revoked = request();
+    let response = account(&admin, "managed", &revoked).await.unwrap();
+    attach(&mut revoked, response);
+    let mut selector = json!({"token_type":"account","management_id":revoked["management_id"]});
+    let revoke = |body: Value, apply| {
+        store.remember_revoke(&admin, serde_json::from_value(body).unwrap(), apply)
+    };
+    selector["preview"] = revoke(selector.clone(), false).await.unwrap()["preview"].clone();
+    assert_eq!(revoke(selector, true).await.unwrap()["revoked"], 1);
+    call(&store, &signer, &host.1, &mut revoked, false).await;
+
+    let deadline = now().unwrap() + 15;
+    sqlx::query("UPDATE policy_password_v2 SET password_deadline=?")
+        .bind(deadline)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let mut nearing = request();
+    nearing["proof"] = Value::Null;
+    nearing["password_epoch"] = json!(1);
+    let permit = call(&store, &signer, &host.1, &mut nearing, true).await;
+    assert_eq!(permit["expires_at"], deadline);
+
+    sqlx::query("UPDATE policy_password_v2 SET lease_expires_at=1,password_deadline=1")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let mut manual = request();
+    assert!(account(&admin, "managed", &manual).await.unwrap()["grant"].is_null());
+    manual["proof"] = Value::Null;
+    manual["password_epoch"] = json!(1);
+    call(&store, &signer, &host.1, &mut manual, true).await;
+    manual["operation"] = json!("admit");
+    sqlx::query("UPDATE policy_password_scope SET effect='deny'")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    call(&store, &signer, &host.1, &mut manual, false).await;
+    assert!(account(&admin, "managed", &request()).await.unwrap()["grant"].is_null());
+}

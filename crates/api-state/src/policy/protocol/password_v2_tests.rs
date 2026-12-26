@@ -125,8 +125,14 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
         peer_guid: peer.to_string(),
     };
     let reveal = || store.reveal_password_v2(&signer, &admin, &reveal_request);
+    let offered = || store.reveal_offered_password_v2(&signer, &admin, &reveal_request);
     assert!(reveal().await.is_err());
+    let initial = offered().await.unwrap();
+    assert_eq!(initial["offered_epoch"], 1);
+    assert!(initial["confirmed_epoch"].is_null());
     let ack = decode(send("ack", "1", 1).await.unwrap(), &signer);
+    assert!(offered().await.is_err());
+    assert_eq!(initial["password"], reveal().await.unwrap()["password"]);
     for field in [
         "delivery_revision",
         "issued_at",
@@ -166,6 +172,13 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
         )
         .await
         .is_ok());
+    let owner_request = |view: &Value, user: &Value, verified: bool| {
+        serde_json::from_value(json!({
+            "base_revision":view["revision"], "peer_guid":peer.to_string(),
+            "enrollment_id":id, "user_guid":user, "verified":verified
+        }))
+        .unwrap()
+    };
     for approved in [true, false] {
         let user = Uuid::new_v4();
         let tenant = if approved { team } else { Uuid::new_v4() };
@@ -214,6 +227,45 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
             )
             .await
             .is_err());
+        if approved {
+            sqlx::query("UPDATE peer SET user = ? WHERE id = 'host'")
+                .bind(&actor.user_id)
+                .execute(&state.db.pool)
+                .await
+                .unwrap();
+            let view = inventory().await.unwrap();
+            let owner = &view["hosts"][0]["owner"];
+            assert_eq!(owner["verified"], false);
+            assert_eq!(owner["username"], user.to_string());
+            assert_eq!(owner["user_guid"], user.to_string());
+            let tenant_view = store.password_inventory(&signer, &actor).await.unwrap();
+            assert!(tenant_view["hosts"][0].get("owner").is_none());
+            let verify = || owner_request(&view, &owner["user_guid"], true);
+            assert!(matches!(
+                store
+                    .confirm_password_owner(&signer, &actor, verify())
+                    .await,
+                Err(PolicyError::Forbidden)
+            ));
+            let wrong_user = owner_request(&view, &json!(Uuid::new_v4().to_string()), true);
+            assert!(store
+                .confirm_password_owner(&signer, &admin, wrong_user)
+                .await
+                .is_err());
+            store
+                .confirm_password_owner(&signer, &admin, verify())
+                .await
+                .unwrap();
+            assert_eq!(
+                inventory().await.unwrap()["hosts"][0]["owner"]["verified"],
+                true
+            );
+            let stale = owner_request(&view, &owner["user_guid"], false);
+            assert!(matches!(
+                store.confirm_password_owner(&signer, &admin, stale).await,
+                Err(PolicyError::Conflict(_))
+            ));
+        }
     }
     assert!(store
         .challenge(
@@ -248,18 +300,45 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
     };
     assert_eq!(rotate("2", 1, false).await.unwrap()["password_epoch"], 2);
     assert!(rotate("2", 1, false).await.is_err());
+    assert!(offered().await.is_err());
 
     let rotated = decode(send("ack", "1", 1).await.unwrap(), &signer);
     assert_eq!(rotated["access_generation"], first["access_generation"]);
-    assert!(reveal().await.is_err());
-    sqlx::query("UPDATE policy_password_v2 SET password_deadline=unixepoch()-1")
-        .execute(&state.db.pool)
-        .await
-        .unwrap();
+    let pending = reveal().await.unwrap();
+    assert_eq!(pending["password"].as_str().unwrap().as_bytes(), password);
+    assert_eq!(pending["confirmed_epoch"], 1);
+    assert_eq!(pending["offered_epoch"], 2);
+    let replacement = offered().await.unwrap();
+    assert_ne!(replacement["password"], pending["password"]);
+    assert_eq!(pending["rotation_pending"], true);
+    assert_eq!(rotate("3", 2, false).await.unwrap()["password_epoch"], 2);
+    sqlx::query(
+        "UPDATE policy_password_v2 SET issued_at=unixepoch()-7201,
+            password_deadline=unixepoch()-3601, lease_expires_at=unixepoch()-1",
+    )
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    let authority = password_v2::Authority::from(&signer);
+    authority.rotate_due(&state.db.pool).await.unwrap();
+    assert_eq!(reveal().await.unwrap(), pending);
+    let status = &store.status(GUID).await.unwrap()["managed_password"];
+    assert_eq!(status["state"], "active");
+    assert_eq!(status["expires_at"], Value::Null);
+    let inventory_host = &inventory().await.unwrap()["hosts"][0];
+    assert_eq!(inventory_host["can_reveal"], true);
+    assert_eq!(inventory_host["confirmed_epoch"], 1);
+    assert_eq!(inventory_host["offered_epoch"], 2);
+    assert_eq!(inventory_host["rotation_pending"], true);
     let expired = decode(send("ack", "3", 2).await.unwrap(), &signer);
     assert_eq!(expired["delivery_revision"], "3");
-    assert!(reveal().await.is_err());
-    let authority = password_v2::Authority::from(&signer);
+    let installed = reveal().await.unwrap();
+    assert_eq!(installed["password"], replacement["password"]);
+    assert!(offered().await.is_err());
+    assert_ne!(installed["password"], pending["password"]);
+    assert_eq!(installed["confirmed_epoch"], 2);
+    assert_eq!(installed["expires_at"], Value::Null);
+    assert_eq!(installed["rotation_pending"], true);
     let (task, a, b) = tokio::join!(
         authority.rotate_due(&state.db.pool),
         send("sync", "3", 2),
@@ -272,10 +351,21 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
     assert_eq!(a["sealed_password"], b["sealed_password"]);
     assert_eq!(a["delivery_revision"], "4");
     assert_eq!(a["access_generation"], first["access_generation"]);
+    assert_eq!(reveal().await.unwrap()["password"], installed["password"]);
+    // The host persisted the delivery but its ACK never arrived.
+    send("sync", "4", 3).await.unwrap();
+    let confirmed = reveal().await.unwrap();
+    assert_eq!(confirmed["confirmed_epoch"], 3);
+    assert_eq!(confirmed["rotation_pending"], false);
+    assert_ne!(confirmed["password"], installed["password"]);
     rotate("4", 3, true).await.unwrap();
+    assert!(reveal().await.is_err());
+    assert!(offered().await.is_err());
     let incident = decode(send("sync", "4", 3).await.unwrap(), &signer);
     assert_eq!(incident["access_generation"], 1);
     assert_eq!(incident["password_epoch"], 4);
+    send("ack", "5", 4).await.unwrap();
+    assert!(reveal().await.is_ok());
     let blocked = decode(send("block", "5", 4).await.unwrap(), &signer);
     assert_eq!(blocked["enabled"], false);
     assert_eq!(
@@ -297,11 +387,27 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
         )
         .await
         .is_err());
+    let view = inventory().await.unwrap();
+    let owner = &view["hosts"][0]["owner"];
+    let revoke = owner_request(&view, &owner["user_guid"], false);
+    store
+        .confirm_password_owner(&signer, &admin, revoke)
+        .await
+        .unwrap();
+    let view = inventory().await.unwrap();
+    assert_eq!(view["hosts"][0]["owner"]["verified"], false);
+    let verify = owner_request(&view, &owner["user_guid"], true);
+    assert!(store
+        .confirm_password_owner(&signer, &admin, verify)
+        .await
+        .is_err());
     assert_eq!(blocked["access_generation"], 2);
     let stale = decode(send("unblock", "5", 4).await.unwrap(), &signer);
     assert_eq!(stale["local_blocked"], true);
     let resumed = decode(send("unblock", "6", 4).await.unwrap(), &signer);
     assert_eq!(resumed["password_epoch"], 5);
+    send("ack", "7", 5).await.unwrap();
+    assert!(reveal().await.is_ok());
     body["base_revision"] = inventory().await.unwrap()["revision"].clone();
     body["effect"] = json!("deny");
     body["interval_seconds"] = Value::Null;
@@ -309,8 +415,10 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
     assert_eq!(preview["hosts"][0]["enabled"], false);
     body["preview"] = preview["preview"].clone();
     change(body, true).await.unwrap();
+    assert!(reveal().await.is_err());
     let denied = decode(send("sync", "7", 5).await.unwrap(), &signer);
     assert_eq!(denied["enabled"], false);
+    assert!(offered().await.is_err());
     assert_eq!(denied["access_generation"], 3);
     assert!(denied["sealed_password"].is_null());
 
@@ -333,6 +441,7 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
     let replaced = decode(send("sync", "10", 6).await.unwrap(), &signer);
     assert_eq!(replaced["access_generation"], 5);
     assert_eq!(replaced["password_epoch"], 7);
+    assert_eq!(offered().await.unwrap()["offered_epoch"], 7);
     sqlx::raw_sql(
         "INSERT INTO policy_recovery(request_id,enrollment_id,instance_id,public_key,
         peer_guid,peer_id,peer_pk,registered_pk,reason,state,expires_at)
@@ -344,9 +453,19 @@ async fn policy_password_v2_rotation_delivery_and_revocation() {
     .execute(&state.db.pool)
     .await
     .unwrap();
+    assert!(offered().await.is_err());
     let resolved = decode(send("sync", "12", 7).await.unwrap(), &signer);
     assert_eq!(resolved["access_generation"], 6);
     assert_eq!(resolved["password_epoch"], 8);
+    sqlx::query("UPDATE policy_password_v2 SET password_deadline=unixepoch()-1")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    authority.rotate_due(&state.db.pool).await.unwrap();
+    let retry = decode(send("sync", "12", 7).await.unwrap(), &signer);
+    assert_eq!(retry["sealed_password"], resolved["sealed_password"]);
+    assert!(retry["password_deadline"].as_i64().unwrap() > now().unwrap());
+    assert!(reveal().await.is_err());
     for status in [0, 1] {
         sqlx::query("UPDATE peer SET status = ? WHERE id = 'host'")
             .bind(status)

@@ -148,3 +148,84 @@ AFTER UPDATE OF revoked_revision ON policy_enrollment WHEN NEW.revoked_revision 
     UPDATE remember_token SET revoked_at = unixepoch(), account_box = NULL
     WHERE enrollment_id = OLD.id AND revoked_at IS NULL;
 END;
+
+-- The signed grant expires in 30 seconds. Only its admitted session can extend this binding.
+CREATE TABLE IF NOT EXISTS remember_managed (
+    management_id TEXT PRIMARY KEY NOT NULL,
+    attempt_hash TEXT NOT NULL UNIQUE,
+    user_guid BLOB NOT NULL,
+    token_hash BLOB NOT NULL,
+    enrollment_id TEXT NOT NULL,
+    peer_guid BLOB NOT NULL,
+    access_generation INTEGER NOT NULL,
+    reset_generation INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS remember_managed_expiry ON remember_managed(expires_at);
+CREATE INDEX IF NOT EXISTS remember_managed_session ON remember_managed(token_hash);
+CREATE INDEX IF NOT EXISTS remember_managed_host ON remember_managed(peer_guid);
+
+CREATE TRIGGER IF NOT EXISTS remember_managed_sign_out
+AFTER DELETE ON api_session BEGIN
+    DELETE FROM remember_managed WHERE token_hash = OLD.token_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS remember_managed_revoke
+AFTER UPDATE OF access_generation, invalidated, local_blocked, activated ON policy_password_v2
+WHEN NEW.access_generation != OLD.access_generation OR NEW.invalidated OR NEW.local_blocked OR NOT NEW.activated
+BEGIN
+    DELETE FROM remember_managed WHERE peer_guid = OLD.peer_guid;
+END;
+
+-- A login-supplied device ID may set peer.user. Only an explicit approval verifies it.
+CREATE TABLE IF NOT EXISTS policy_verified_owner (
+    peer_guid BLOB PRIMARY KEY NOT NULL,
+    user_guid BLOB NOT NULL,
+    enrollment_id TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS policy_owner_user ON policy_verified_owner(user_guid);
+CREATE INDEX IF NOT EXISTS policy_owner_enrollment ON policy_verified_owner(enrollment_id);
+
+CREATE TRIGGER IF NOT EXISTS policy_owner_peer_changed
+AFTER UPDATE OF guid, user, id, uuid, pk, status, team_guid ON peer
+WHEN NEW.guid IS NOT OLD.guid OR NEW.user IS NOT OLD.user OR NEW.id IS NOT OLD.id COLLATE BINARY
+  OR NEW.uuid IS NOT OLD.uuid OR NEW.pk IS NOT OLD.pk OR NEW.status IS NOT OLD.status
+  OR NEW.team_guid IS NOT OLD.team_guid
+BEGIN
+    DELETE FROM policy_verified_owner WHERE peer_guid = OLD.guid;
+END;
+CREATE TRIGGER IF NOT EXISTS policy_owner_peer_deleted
+AFTER DELETE ON peer BEGIN
+    DELETE FROM policy_verified_owner WHERE peer_guid = OLD.guid;
+END;
+CREATE TRIGGER IF NOT EXISTS policy_owner_user_changed
+AFTER UPDATE OF guid, status, team ON user
+WHEN NEW.guid IS NOT OLD.guid OR NEW.status IS NOT OLD.status OR NEW.team IS NOT OLD.team
+BEGIN
+    DELETE FROM policy_verified_owner WHERE user_guid = OLD.guid;
+END;
+CREATE TRIGGER IF NOT EXISTS policy_owner_user_deleted
+AFTER DELETE ON user BEGIN
+    DELETE FROM policy_verified_owner WHERE user_guid = OLD.guid;
+END;
+CREATE TRIGGER IF NOT EXISTS policy_owner_enrollment_changed
+AFTER UPDATE OF id, revoked_revision, device_guid, public_key, authority, signer_sha256, platform ON policy_enrollment
+WHEN NEW.id IS NOT OLD.id OR NEW.revoked_revision IS NOT OLD.revoked_revision OR NEW.device_guid IS NOT OLD.device_guid
+  OR NEW.public_key IS NOT OLD.public_key OR NEW.authority IS NOT OLD.authority
+  OR NEW.signer_sha256 IS NOT OLD.signer_sha256 OR NEW.platform IS NOT OLD.platform
+BEGIN
+    DELETE FROM policy_verified_owner WHERE enrollment_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS policy_owner_enrollment_deleted
+AFTER DELETE ON policy_enrollment BEGIN
+    DELETE FROM policy_verified_owner WHERE enrollment_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS remember_managed_unverified
+AFTER DELETE ON policy_verified_owner BEGIN
+    DELETE FROM remember_managed WHERE peer_guid = OLD.peer_guid AND user_guid = OLD.user_guid;
+END;
+CREATE TRIGGER IF NOT EXISTS remember_managed_transferred
+AFTER UPDATE ON policy_verified_owner
+WHEN NEW.user_guid != OLD.user_guid OR NEW.peer_guid != OLD.peer_guid OR NEW.enrollment_id != OLD.enrollment_id
+BEGIN
+    DELETE FROM remember_managed WHERE peer_guid = OLD.peer_guid AND user_guid = OLD.user_guid;
+END;

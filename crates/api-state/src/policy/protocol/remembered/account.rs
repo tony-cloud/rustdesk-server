@@ -10,6 +10,9 @@ pub enum RememberAccount {
         mode: String,
         scope: String,
     },
+    Managed {
+        proof: ControllerProof,
+    },
     Grant {
         proof: ControllerProof,
     },
@@ -142,6 +145,10 @@ impl PolicyStore<'_> {
                 .await?
                 .map(|row| row.management_id);
                 json!({"eligible":true,"saved":saved_id.is_some(),"management_id":saved_id})
+            }
+            RememberAccount::Managed { proof } => {
+                let grant = managed::issue(&mut tx, signer, actor, &proof, time).await?;
+                json!({"grant":grant})
             }
             RememberAccount::Grant { proof } => {
                 let controller = proof.authenticate(&mut tx).await?;

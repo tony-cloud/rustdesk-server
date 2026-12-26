@@ -1,8 +1,17 @@
 use super::*;
-use state::policy::{PasswordChange, PasswordRotation};
+use state::policy::{OwnerConfirmation, PasswordChange, PasswordRotation};
 
 pub(super) fn routes() -> Vec<rocket::Route> {
-    routes![device_password, inventory, preview, apply, rotate, reveal]
+    routes![
+        device_password,
+        inventory,
+        preview,
+        apply,
+        rotate,
+        reveal,
+        reveal_offered,
+        owner
+    ]
 }
 
 pub(super) fn scheduler() -> rocket::fairing::AdHoc {
@@ -111,6 +120,38 @@ async fn reveal(
         state
             .policy()
             .reveal_password_v2(signer, &admin.info, &request)
+            .await,
+    )
+}
+
+#[post("/passwords/reveal-offered", format = "json", data = "<request>")]
+async fn reveal_offered(
+    admin: AuthenticatedTenantAdmin,
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<PasswordReveal>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .reveal_offered_password_v2(signer, &admin.info, &request)
+            .await,
+    )
+}
+
+#[post("/passwords/owner", format = "json", data = "<request>")]
+async fn owner(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    delivery: &State<Delivery>,
+    request: Json<OwnerConfirmation>,
+) -> Reply {
+    let signer = delivery.signer().map_err(error_response)?;
+    reply(
+        state
+            .policy()
+            .confirm_password_owner(signer, &admin.info, request.into_inner())
             .await,
     )
 }

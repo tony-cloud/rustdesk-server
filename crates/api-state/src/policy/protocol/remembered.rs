@@ -15,6 +15,7 @@ use uuid::Uuid;
 mod account;
 mod admin;
 mod host;
+mod managed;
 pub use account::RememberAccount;
 pub use admin::RememberSelector;
 
@@ -226,7 +227,7 @@ struct Controller {
 }
 
 impl ControllerProof {
-    async fn authenticate(&self, conn: &mut SqliteConnection) -> Result<Controller> {
+    fn verify_signatures(&self) -> Result<(Attempt, String)> {
         let (bytes, signature) = self.attempt.decode(16384)?;
         let a: Attempt = decode(&bytes)?;
         fields(&a.mode, &a.scope, &a.session_id)?;
@@ -246,6 +247,13 @@ impl ControllerProof {
                 ),
         )?;
         detached(&self.registration_signature, "registration", &bytes, &pk)?;
+        Ok((a, sha256_hex(&bytes)))
+    }
+
+    async fn authenticate(&self, conn: &mut SqliteConnection) -> Result<Controller> {
+        let (a, digest) = self.verify_signatures()?;
+        let pk = key(&a.client_public_key)?;
+        let proof_key = key(&a.proof_public_key)?;
         let client_guid = sqlx::query_scalar(
             "SELECT guid FROM peer WHERE id=? COLLATE BINARY AND pk=? AND status=1",
         )
@@ -256,7 +264,7 @@ impl ControllerProof {
         .ok_or(PolicyError::Forbidden)?;
         Ok(Controller {
             attempt: a,
-            digest: sha256_hex(&bytes),
+            digest,
             client_guid,
             proof_key,
         })

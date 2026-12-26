@@ -25,6 +25,9 @@ export interface PasswordHost {
   source: string
   interval_seconds: number | null
   password_epoch: number
+  confirmed_epoch: number | null
+  offered_epoch: number | null
+  rotation_pending: boolean
   password_deadline: number | null
   delivery_revision: string
   delivery_status: 'pending' | 'acknowledged' | 'disabled' | 'legacy'
@@ -33,6 +36,7 @@ export interface PasswordHost {
   lease_expires_at: number | null
   legacy_expires_at: number | null
   can_reveal: boolean
+  owner: { user_guid: string; username: string; verified: boolean } | null
 }
 
 export interface PasswordInventory {
@@ -58,6 +62,12 @@ export const passwords = {
   },
   async apply(change: PasswordChange, preview: string) {
     await apiRequest('post', path + '/apply', { data: { ...change, preview }, redirect: 'error' })
+  },
+  async setOwner(host: PasswordHost, user_guid: string, verified: boolean, base_revision: string) {
+    await apiRequest('post', path + '/owner', {
+      data: { peer_guid: host.peer_guid, enrollment_id: host.enrollment_id, user_guid, verified, base_revision },
+      redirect: 'error',
+    })
   },
   async rotate(host: PasswordHost, revoke: boolean) {
     await apiRequest('post', path + '/rotate', {

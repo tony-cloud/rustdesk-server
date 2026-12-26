@@ -345,9 +345,48 @@ sync alone does not confirm password delivery.
   the policy, select the intended scope, choose **Allow** and **Activate this scope**, then use
   **Preview changes**. Verify the affected hosts, deadlines and revocations before choosing
   **Apply active policy**.
-* **Awaiting host confirmation**. The server issued a password. Wait for the service to acknowledge
-  the current password and refresh the device list. **Show password** requires that acknowledgment,
-  a valid lease and permission to view the password.
+* **Awaiting host confirmation**. Wait for the first acknowledgment before using **Show password**.
+  When available, **Show unconfirmed password** displays a separate candidate. The host may
+  still be using the previous password.
+* **Rotation pending**. Compare **Rotation due**, last contact and the last confirmed password version.
+  **Rotate password** preserves remembered access and open sessions. The host switches when it applies
+  the signed replacement. If the acknowledgment is delayed, the console can still show the previous
+  password after it stops working. Refresh after the next sync.
+
+#### Roll out managed password v2
+
+Upgrade the API and console together, then the installed hosts and controllers. The migration preserves
+the current password if its delivery was acknowledged. If an older server already replaced it without
+confirmation, wait for the host to sync. Older hosts can still enforce their previous expiry rules.
+Use manual password entry with older controllers. The v1 consent requirements below still apply to
+legacy grants.
+
+The rotation date schedules replacement. The online lease lasts seven days minus five minutes and
+renews during sync when at most one day remains. An upgraded v2 host can still check the installed
+password locally after both dates pass. While policy allows, a signed-in system administrator or
+administrator of the approved matching tenant can still reveal the last confirmed version over HTTPS.
+The console hides it after at most 30 seconds. A verified owner has no additional reveal rights.
+
+**Rotate and revoke access** revokes managed tokens, blocks renewal of existing online managed
+sessions and clears the previous confirmation. It leaves personal passwords and personal tokens
+alone. To prevent new managed grants, activate **Deny**. A disconnected host can keep accepting
+its installed password until it applies a replacement or disable order. To block it immediately,
+an OS administrator can run `tcdesk --policy disable-device-password` on that host while offline.
+Check the host’s status and sync after reconnecting.
+
+#### Authorize automatic account login
+
+For a verified host with a confirmed password, enabled access and a valid online lease, supported
+clients can connect by ID using a signed-in account. System administrators and administrators of the
+approved matching tenant qualify. To authorize the host’s assigned same-tenant account, sign in as
+a system administrator, open **Managed settings** > **Managed passwords**, independently check
+the account holder and device ownership, then choose **Verify owner**. Use **Revoke owner access**
+to withdraw this permission. Assignment or address-book membership alone does not qualify.
+
+The server issues a grant for one login attempt, valid for at most 30 seconds. It checks the sign-in
+and permissions again on renewal. Sessions request renewal every minute and end on denial or within
+five minutes of the last authorization during an outage. Host approval and MFA still apply. This
+flow creates no remembered token. Revoking remembered tokens alone leaves account eligibility intact.
 
 #### Legacy password setup and manual grants
 

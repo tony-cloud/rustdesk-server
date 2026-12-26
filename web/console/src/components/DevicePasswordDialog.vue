@@ -8,6 +8,11 @@
         </DialogTitle>
         <p v-if="error" role="alert" class="mt-3 text-sm text-red-700">{{ t(error) }}</p>
         <template v-else-if="password">
+          <p v-if="offeredEpoch" class="mt-3 text-sm text-amber-800">{{ t('policy.passwords.offeredHint') }}</p>
+          <p v-else-if="confirmedEpoch !== null" class="mt-3 text-sm text-slate-700">
+            {{ t('policy.passwords.lastConfirmed', { epoch: confirmedEpoch }) }}
+          </p>
+          <p v-if="rotationPending" class="mt-1 text-sm text-amber-800">{{ t('policy.passwords.pendingHint') }}</p>
           <code dir="ltr" class="mt-3 block select-all break-all rounded-lg bg-slate-100 p-3 text-lg">{{ password }}</code>
           <p class="mt-2 text-sm text-slate-600">{{ t('devices.passwordHint') }}</p>
         </template>
@@ -30,15 +35,21 @@ import { useUserStore } from '@/stores/sctgDeskStore'
 import { basePath } from '@/utilities/api'
 import { apiRequest } from '@/utilities/http'
 
-const props = defineProps<{ peer: { id: string; guid: string }; v2?: boolean }>()
+const props = defineProps<{ peer: { id: string; guid: string }; v2?: boolean; offeredEpoch?: number }>()
 const emit = defineEmits(['close'])
 const user = useUserStore()
 const profile = useProfileStore()
 const route = useRoute()
 const password = ref('')
+const confirmedEpoch = ref<number | null>(null)
+const rotationPending = ref(false)
 const error = ref('')
 let closed = false
 let timer: number
+
+function validEpoch(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
 
 function clear() {
   closed = true
@@ -56,7 +67,7 @@ function onStorage(event: StorageEvent) {
 }
 
 watch([
-  () => route.fullPath, () => props.peer.id, () => props.peer.guid,
+  () => route.fullPath, () => props.peer.id, () => props.peer.guid, () => props.offeredEpoch,
   () => user.api_configuration?.accessToken, () => user.user?.name,
   () => profile.role, () => profile.teamGuid, () => profile.loaded,
 ], close, { flush: 'sync' })
@@ -77,21 +88,51 @@ onMounted(async () => {
   window.addEventListener('storage', onStorage)
   timer = window.setTimeout(close, 30_000)
   try {
-    const path = props.v2 ? '/api/policy/v2/passwords/reveal' : '/api/policy/v1/device-password/reveal'
+    const path = props.offeredEpoch ? '/api/policy/v2/passwords/reveal-offered'
+      : props.v2 ? '/api/policy/v2/passwords/reveal' : '/api/policy/v1/device-password/reveal'
     const endpoint = new URL(`${user.api_configuration.basePath || basePath}${path}`, document.baseURI)
     if (!window.isSecureContext || window.location.protocol !== 'https:' || endpoint.protocol !== 'https:') {
       error.value = 'devices.passwordHttps'
       return
     }
-    const { data } = await apiRequest<{ peer_id: string; password: string; expires_at: number }>(
+    const { data } = await apiRequest<{
+      peer_id: string
+      password: string
+      expires_at: number | null
+      confirmed_epoch?: number | null
+      offered_epoch?: number | null
+      rotation_pending?: boolean
+    }>(
       'post', path, { data: { peer_guid: props.peer.guid }, redirect: 'error' },
     )
     if (closed) return
-    const remaining = data.expires_at * 1000 - Date.now()
-    if (data.peer_id !== props.peer.id || typeof data.password !== 'string' || !data.password ||
-        !Number.isSafeInteger(data.expires_at) || remaining <= 0) {
+    if (data.peer_id !== props.peer.id || typeof data.password !== 'string' || !data.password) {
       error.value = 'devices.passwordFailed'
       return
+    }
+    let remaining = 30_000
+    // The device list uses the v1 endpoint, which also serves upgraded hosts.
+    if (props.offeredEpoch) {
+      if (data.expires_at !== null || data.rotation_pending !== true ||
+          !validEpoch(data.offered_epoch) || data.offered_epoch !== props.offeredEpoch ||
+          data.offered_epoch === data.confirmed_epoch ||
+          (data.confirmed_epoch !== null && !validEpoch(data.confirmed_epoch))) {
+        error.value = 'devices.passwordFailed'
+        return
+      }
+    } else if (data.expires_at === null) {
+      if (!validEpoch(data.confirmed_epoch) || typeof data.rotation_pending !== 'boolean') {
+        error.value = 'devices.passwordFailed'
+        return
+      }
+      confirmedEpoch.value = data.confirmed_epoch
+      rotationPending.value = data.rotation_pending
+    } else {
+      remaining = data.expires_at * 1000 - Date.now()
+      if (!Number.isSafeInteger(data.expires_at) || remaining <= 0) {
+        error.value = 'devices.passwordFailed'
+        return
+      }
     }
     password.value = data.password
     window.clearTimeout(timer)

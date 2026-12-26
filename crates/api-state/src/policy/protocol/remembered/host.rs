@@ -35,6 +35,7 @@ struct Admission<'a> {
     nonce: String,
     expires: i64,
     renew: i64,
+    managed: Option<managed::ManagedGrant>,
 }
 
 impl PolicyStore<'_> {
@@ -70,6 +71,14 @@ impl PolicyStore<'_> {
                 && r.reset_generation >= 0
                 && r.personal_generation >= 0,
         )?;
+        let managed_id = r.management_id.as_deref().filter(|_| {
+            r.source.as_deref() == Some("managed")
+                && (r.operation == "renew" || r.account_grant.is_some())
+        });
+        let managed = match managed_id {
+            Some(id) => Some((id, self.db.session_lifetime_hours().await)),
+            None => None,
+        };
         let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
         let host = live_host(&mut tx, signer, &r.enrollment_id).await?;
         let time = now()?;
@@ -103,6 +112,20 @@ impl PolicyStore<'_> {
             nonce: nonce(),
             expires: time + FRESH,
             renew: time + 300,
+            managed: if let Some((id, lifetime)) = managed {
+                managed::ManagedGrant::load(
+                    &mut tx,
+                    &host,
+                    &r.enrollment_id,
+                    id,
+                    r.reset_generation,
+                    lifetime,
+                    time,
+                )
+                .await?
+            } else {
+                None
+            },
         };
         if r.operation == "reset" {
             a.reset(&mut tx).await?;
@@ -134,6 +157,16 @@ impl PolicyStore<'_> {
 }
 
 impl Admission<'_> {
+    fn confirmed_manual(&self) -> bool {
+        let r = self.request;
+        matches!(r.operation.as_str(), "check" | "admit")
+            && r.proof.is_none()
+            && r.management_id.is_none()
+            && r.account_grant.is_none()
+            && r.password_epoch.is_some()
+            && r.password_epoch == self.host.confirmed_epoch
+    }
+
     fn validate_session(&mut self) -> Result<()> {
         let r = self.request;
         fields(
@@ -146,12 +179,13 @@ impl Admission<'_> {
         require(r.access_generation.is_some_and(|n| n >= 0))?;
         match r.source.as_deref() {
             Some("managed") => {
-                require(
-                    self.host.managed_enabled
-                        && r.access_generation == Some(self.host.access_generation),
-                )?;
-                self.expires = self.expires.min(self.host.lease_expires_at);
-                self.renew = self.renew.min(self.host.lease_expires_at);
+                require(r.access_generation == Some(self.host.access_generation))?;
+                if self.host.managed_enabled {
+                    self.expires = self.expires.min(self.host.lease_expires_at);
+                    self.renew = self.renew.min(self.host.lease_expires_at);
+                } else {
+                    require(self.confirmed_manual())?;
+                }
             }
             Some("personal") => require(r.password_epoch.is_none())?,
             _ => return Err(PolicyError::Forbidden),
@@ -181,7 +215,14 @@ impl Admission<'_> {
             .bind(&self.host.peer_guid).bind(r.reset_generation).bind(r.personal_generation)
             .execute(&mut *conn).await?.rows_affected();
         require(n == 1)?;
-        let count = sqlx::query("UPDATE remember_token SET revoked_at=?, account_box=NULL
+        let managed =
+            sqlx::query("DELETE FROM remember_managed WHERE peer_guid=? AND reset_generation<?")
+                .bind(&self.host.peer_guid)
+                .bind(r.reset_generation)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+        let count = managed + sqlx::query("UPDATE remember_token SET revoked_at=?, account_box=NULL
             WHERE peer_guid=? AND revoked_at IS NULL AND (reset_generation<? OR (source='personal' AND personal_generation<?))")
             .bind(self.time).bind(&self.host.peer_guid).bind(r.reset_generation).bind(r.personal_generation)
             .execute(&mut *conn).await?.rows_affected();
@@ -252,6 +293,11 @@ impl Admission<'_> {
         check: bool,
         token: Option<&str>,
     ) -> Result<()> {
+        let managed_id = self
+            .managed
+            .as_ref()
+            .and_then(|_| token.map(|id| format!("managed:{id}")));
+        let token = managed_id.as_deref().or(token);
         if let Some(d) = prior {
             let nonce = d["nonce"].as_str().ok_or(PolicyError::Forbidden)?;
             let rows = sqlx::query(
@@ -268,6 +314,15 @@ impl Admission<'_> {
             require(rows == 1)?;
         }
         let checking = self.request.operation == "check";
+        if self.managed.is_some() && !checking {
+            let updated =
+                sqlx::query("UPDATE remember_managed SET expires_at=? WHERE management_id=?")
+                    .bind(self.renew)
+                    .bind(&self.id)
+                    .execute(&mut *conn)
+                    .await?;
+            require(updated.rows_affected() == 1)?;
+        }
         sqlx::query("INSERT INTO remember_session VALUES (?,?,?,?)")
             .bind(&self.nonce)
             .bind(self.binding(checking)?)
@@ -325,7 +380,9 @@ impl Admission<'_> {
         )?;
         let prior = self.previous(&["admit", "renew"])?;
         require(prior["renew_until"].as_i64().is_some_and(|n| n > self.time))?;
-        if let Some(id) = r.management_id.as_deref() {
+        if self.managed.is_some() {
+            self.generation(conn).await?;
+        } else if let Some(id) = r.management_id.as_deref() {
             self.token(conn, id).await?;
             sqlx::query("UPDATE remember_token SET last_sync=? WHERE management_id=?")
                 .bind(self.time)
@@ -345,15 +402,62 @@ impl Admission<'_> {
             .ok_or(PolicyError::Forbidden)?
             .authenticate(conn)
             .await?;
-        let a = &c.attempt;
+        self.validate_attempt(&c.attempt)?;
+        Ok(c)
+    }
+
+    fn validate_attempt(&self, a: &Attempt) -> Result<()> {
+        let r = self.request;
         require(
             Some(&a.challenge) == r.challenge.as_ref()
                 && Some(&a.session_id) == r.session_id.as_ref()
                 && Some(&a.mode) == r.mode.as_ref()
                 && Some(&a.scope) == r.scope.as_ref()
                 && (a.destination == "account") == r.account_grant.is_some(),
+        )
+    }
+
+    async fn managed_login(
+        &mut self,
+        conn: &mut SqliteConnection,
+        prior: Option<&Value>,
+    ) -> Result<()> {
+        let r = self.request;
+        let row = self.managed.as_ref().ok_or(PolicyError::Forbidden)?;
+        let (attempt, digest) = managed::attempt(r.proof.as_ref().ok_or(PolicyError::Forbidden)?)?;
+        self.validate_attempt(&attempt)?;
+        self.generation(conn).await?;
+        let grant: Grant = verify(
+            r.account_grant.as_ref().ok_or(PolicyError::Forbidden)?,
+            "grant",
+            &self.signer.public,
         )?;
-        Ok(c)
+        require(
+            r.password_epoch.is_none()
+                && grant.authority == r.authority
+                && grant.expires_at > self.time
+                && grant.management_id == r.management_id
+                && grant.source == r.source
+                && grant.attempt_hash == digest
+                && row.attempt_hash == digest
+                && uuid(&grant.user_guid)? == row.user_guid,
+        )?;
+        if prior.is_none() {
+            consume(conn, &format!("grant:{}", grant.nonce), grant.expires_at).await?;
+            self.expires = self.expires.min(grant.expires_at);
+        } else {
+            record(
+                conn,
+                &grant.user_guid,
+                "managed_admit",
+                "host",
+                &r.peer_guid,
+                1,
+            )
+            .await?;
+        }
+        self.session(conn, prior, true, r.management_id.as_deref())
+            .await
     }
 
     async fn login(&mut self, conn: &mut SqliteConnection) -> Result<()> {
@@ -377,6 +481,9 @@ impl Admission<'_> {
             )?;
             Some(d)
         };
+        if self.managed.is_some() {
+            return self.managed_login(conn, prior.as_ref()).await;
+        }
         let mut use_token = false;
         if r.proof.is_some() {
             let c = self.controller(conn).await?;
@@ -445,10 +552,15 @@ impl Admission<'_> {
             require(r.account_grant.is_none() && r.management_id.is_none())?;
         }
         if !use_token && r.source.as_deref() == Some("managed") {
+            let manual = self.confirmed_manual();
             require(
-                self.host.password_ready && r.password_epoch == Some(self.host.password_epoch),
+                manual
+                    || (self.host.password_ready
+                        && r.password_epoch == Some(self.host.password_epoch)),
             )?;
-            self.expires = self.expires.min(self.host.password_deadline);
+            if !manual || self.host.password_deadline > self.time {
+                self.expires = self.expires.min(self.host.password_deadline);
+            }
         }
         if !use_token && r.proof.is_some() {
             sqlx::query(
