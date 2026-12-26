@@ -138,6 +138,7 @@ export default {
     passwordExpiredHint: '该设备的托管密码租约已过期。',
     passwordTitle: '设备 {id} 的密码',
     passwordHint: '此窗口将在 30 秒内或切换标签页时自动关闭。',
+    passwordCopyFailed: '无法复制密码，请检查剪贴板权限后重试。',
     passwordUnavailable: '密码不可用。请联系设备管理员检查设备注册状态、密码共享设置和租户权限，然后同步设备。',
     passwordFailed: '无法获取密码，请刷新设备列表后重试。',
     passwordHttps: '请通过 HTTPS 访问控制台和 API 后再查看设备密码。',

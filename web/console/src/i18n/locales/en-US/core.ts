@@ -132,6 +132,7 @@ export default {
     passwordExpiredHint: 'The managed password lease has expired.',
     passwordTitle: 'Password for device {id}',
     passwordHint: 'This dialog closes within 30 seconds or when you switch tabs.',
+    passwordCopyFailed: 'Could not copy the password. Check clipboard permissions and try again.',
     passwordUnavailable: 'Password unavailable. Ask the device administrator to check enrollment, password sharing and tenant access, then sync the device.',
     passwordFailed: 'Could not retrieve the password. Refresh the device list and try again.',
     passwordHttps: 'Use HTTPS for both the console and the API to view device passwords.',

@@ -13,7 +13,18 @@
             {{ t('policy.passwords.lastConfirmed', { epoch: confirmedEpoch }) }}
           </p>
           <p v-if="rotationPending" class="mt-1 text-sm text-amber-800">{{ t('policy.passwords.pendingHint') }}</p>
-          <code dir="ltr" class="mt-3 block select-all break-all rounded-lg bg-slate-100 p-3 text-lg">{{ password }}</code>
+          <code dir="ltr" class="mt-3 block select-all break-all rounded-lg bg-slate-100 p-3 text-lg">{{ visible ? password : '••••••••' }}</code>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50" @click="copyPassword">
+              {{ t('common.copy') }}
+            </button>
+            <button type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50" @click="visible = !visible">
+              {{ t(visible ? 'common.hide' : 'common.show') }}
+            </button>
+          </div>
+          <p v-if="copyStatus" role="status" class="mt-2 text-sm" :class="copyStatus === 'common.copied' ? 'text-green-700' : 'text-red-700'">
+            {{ t(copyStatus) }}
+          </p>
           <p class="mt-2 text-sm text-slate-600">{{ t('devices.passwordHint') }}</p>
         </template>
         <p v-else role="status" class="mt-3 text-sm text-slate-600">{{ t('common.loading') }}</p>
@@ -41,6 +52,8 @@ const user = useUserStore()
 const profile = useProfileStore()
 const route = useRoute()
 const password = ref('')
+const visible = ref(false)
+const copyStatus = ref('')
 const confirmedEpoch = ref<number | null>(null)
 const rotationPending = ref(false)
 const error = ref('')
@@ -51,9 +64,21 @@ function validEpoch(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
+async function copyPassword() {
+  if (closed || !password.value) return
+  try {
+    await navigator.clipboard.writeText(password.value)
+    if (!closed) copyStatus.value = 'common.copied'
+  } catch {
+    if (!closed) copyStatus.value = 'devices.passwordCopyFailed'
+  }
+}
+
 function clear() {
   closed = true
   password.value = ''
+  visible.value = false
+  copyStatus.value = ''
   window.clearTimeout(timer)
 }
 
