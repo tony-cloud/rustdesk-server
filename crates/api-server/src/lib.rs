@@ -98,7 +98,11 @@ type AuthenticatedUser = state::AuthenticatedUser<BearerAuthToken>;
 type AuthenticatedAdmin = state::AuthenticatedAdmin<BearerAuthToken>;
 type AuthenticatedTenantAdmin = state::AuthenticatedTenantAdmin<BearerAuthToken>;
 
-use rocket_okapi::{openapi, openapi_get_routes_spec, rapidoc::*, settings::{OpenApiSettings, UrlObject}};
+use rocket_okapi::{
+    openapi, openapi_get_routes_spec,
+    rapidoc::*,
+    settings::{OpenApiSettings, UrlObject},
+};
 use uuid::Uuid;
 
 use include_dir::{include_dir, Dir};

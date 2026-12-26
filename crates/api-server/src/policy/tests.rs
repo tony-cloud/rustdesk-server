@@ -621,5 +621,8 @@ async fn policy_branding_requires_device_proof_and_disables_caching() {
         .dispatch()
         .await;
     assert_eq!(response.status(), Status::Unauthorized);
-    assert_eq!(response.headers().get_one("Cache-Control"), Some("no-store"));
+    assert_eq!(
+        response.headers().get_one("Cache-Control"),
+        Some("no-store")
+    );
 }

@@ -1093,7 +1093,10 @@ mod tests {
 
         let older = make_tar_gz(&[
             ("index.html", b"index"),
-            ("version.json", br#"{"version":"1.5.4","matches_baseline":true}"#),
+            (
+                "version.json",
+                br#"{"version":"1.5.4","matches_baseline":true}"#,
+            ),
         ]);
         host.install_tar_gz(&older).unwrap();
         let build = host.hosted_build().await.unwrap();

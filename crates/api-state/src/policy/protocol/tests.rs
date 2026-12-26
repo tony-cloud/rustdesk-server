@@ -2731,7 +2731,10 @@ async fn policy_status_and_scoped_peers_report_managed_password_state_by_role() 
     assert_eq!(status["managed_password"]["state"], "active");
     assert_eq!(status["managed_password"]["peer_id"], "9001001");
     assert_eq!(status["managed_password"]["tenant_access"], false);
-    assert_eq!(peer_status(&state, &system).await.as_deref(), Some("active"));
+    assert_eq!(
+        peer_status(&state, &system).await.as_deref(),
+        Some("active")
+    );
     assert_eq!(peer_status(&state, &tenant).await, None);
     assert_eq!(peer_status(&state, &member).await, None);
 
@@ -2741,7 +2744,10 @@ async fn policy_status_and_scoped_peers_report_managed_password_state_by_role() 
         store.status(GUID).await.unwrap()["managed_password"]["tenant_access"],
         true
     );
-    assert_eq!(peer_status(&state, &tenant).await.as_deref(), Some("active"));
+    assert_eq!(
+        peer_status(&state, &tenant).await.as_deref(),
+        Some("active")
+    );
     assert_eq!(peer_status(&state, &member).await, None);
 
     // Expired lease reports expired to system admins and hides from tenant admins.
@@ -2753,7 +2759,10 @@ async fn policy_status_and_scoped_peers_report_managed_password_state_by_role() 
         store.status(GUID).await.unwrap()["managed_password"]["state"],
         "expired"
     );
-    assert_eq!(peer_status(&state, &system).await.as_deref(), Some("expired"));
+    assert_eq!(
+        peer_status(&state, &system).await.as_deref(),
+        Some("expired")
+    );
     assert_eq!(peer_status(&state, &tenant).await, None);
 
     // Revoked enrollment returns inactive.

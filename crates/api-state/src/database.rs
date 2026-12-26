@@ -289,15 +289,19 @@ impl Database {
         let schema = include_str!("../../api-server/db_v2/create/policy_bootstrap.sql");
         let mut tx = conn.begin().await?;
         sqlx::raw_sql(schema).execute(&mut *tx).await?;
-        sqlx::raw_sql(include_str!("../../api-server/db_v2/create/20261212090000_password_v2.sql"))
-            .execute(&mut *tx).await?;
+        sqlx::raw_sql(include_str!(
+            "../../api-server/db_v2/create/20261212090000_password_v2.sql"
+        ))
+        .execute(&mut *tx)
+        .await?;
         sqlx::raw_sql(include_str!(
             "../../api-server/db_v2/create/20261226090000_confirmed_password.sql"
         ))
         .execute(&mut *tx)
         .await?;
         sqlx::raw_sql(include_str!("../../api-server/db_v2/create/remembered.sql"))
-            .execute(&mut *tx).await?;
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await
     }
 
