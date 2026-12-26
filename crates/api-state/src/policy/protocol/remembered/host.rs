@@ -157,14 +157,16 @@ impl PolicyStore<'_> {
 }
 
 impl Admission<'_> {
-    fn confirmed_manual(&self) -> bool {
+    fn matches_manual_password(&self) -> bool {
         let r = self.request;
+        // The host may have installed the offered password before its acknowledgment was lost.
         matches!(r.operation.as_str(), "check" | "admit")
             && r.proof.is_none()
             && r.management_id.is_none()
             && r.account_grant.is_none()
             && r.password_epoch.is_some()
-            && r.password_epoch == self.host.confirmed_epoch
+            && (r.password_epoch == self.host.confirmed_epoch
+                || r.password_epoch == self.host.offered_epoch)
     }
 
     fn validate_session(&mut self) -> Result<()> {
@@ -184,7 +186,7 @@ impl Admission<'_> {
                     self.expires = self.expires.min(self.host.lease_expires_at);
                     self.renew = self.renew.min(self.host.lease_expires_at);
                 } else {
-                    require(self.confirmed_manual())?;
+                    require(self.matches_manual_password())?;
                 }
             }
             Some("personal") => require(r.password_epoch.is_none())?,
@@ -552,7 +554,7 @@ impl Admission<'_> {
             require(r.account_grant.is_none() && r.management_id.is_none())?;
         }
         if !use_token && r.source.as_deref() == Some("managed") {
-            let manual = self.confirmed_manual();
+            let manual = self.matches_manual_password();
             require(
                 manual
                     || (self.host.password_ready

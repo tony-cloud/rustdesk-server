@@ -416,6 +416,25 @@ async fn managed_login_requires_live_authority_for_the_same_session() {
         req["management_id"] = claims["management_id"].clone();
         req["account_grant"] = grant.clone();
     };
+    let mut manual = request();
+    manual["proof"] = Value::Null;
+    manual["password_epoch"] = json!(1);
+    call(&store, &signer, &host.1, &mut manual.clone(), false).await;
+    sqlx::query(
+        "INSERT INTO policy_password_offered
+         SELECT device_guid, enrollment_id, peer_guid, access_generation, password_epoch
+         FROM policy_password_v2",
+    )
+    .execute(&state.db.pool)
+    .await
+    .unwrap();
+    call(&store, &signer, &host.1, &mut manual, true).await;
+    manual["operation"] = json!("admit");
+    let mut stale = manual.clone();
+    stale["access_generation"] = json!(1);
+    call(&store, &signer, &host.1, &mut stale, false).await;
+    call(&store, &signer, &host.1, &mut manual, true).await;
+
     let mut req = request();
     assert!(account(&admin, "managed", &req).await.unwrap()["grant"].is_null());
     sqlx::query("UPDATE policy_password_v2 SET ack_revision=delivery_revision")
