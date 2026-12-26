@@ -384,6 +384,12 @@ mod tests {
         assert_eq!(reset["logo_png"], Value::Null);
         body["web_title"] = json!("text\u{202e}");
         assert_eq!(put(own, tenant, &body).await.status(), Status::BadRequest);
+        client
+            .rocket()
+            .state::<ApiState>()
+            .unwrap()
+            .close_database()
+            .await;
         drop(client);
         std::fs::remove_dir_all(dir).unwrap();
     }

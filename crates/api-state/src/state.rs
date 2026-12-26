@@ -48,6 +48,10 @@ impl ApiState {
         self.db.ping().await
     }
 
+    pub async fn close_database(&self) {
+        self.db.pool.close().await;
+    }
+
     /// Writes a consistent copy of the database to `path` (which must not exist).
     pub async fn backup_database_to(&self, path: &std::path::Path) -> Result<(), sqlx::Error> {
         self.db.backup_to(path).await
