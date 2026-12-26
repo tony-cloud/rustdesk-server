@@ -365,7 +365,9 @@ The rotation date schedules replacement. The online lease lasts seven days minus
 renews during sync when at most one day remains. An upgraded v2 host can still check the installed
 password locally after both dates pass. While policy allows, a signed-in system administrator or
 administrator of the approved matching tenant can still reveal the last confirmed version over HTTPS.
-The console hides it after at most 30 seconds. A verified owner has no additional reveal rights.
+The console masks the password by default. Use **Copy** while masked or **Show** and **Hide** to
+control visibility. The console hides it after at most 30 seconds. A copied password stays on the
+clipboard until overwritten. A verified owner has no additional reveal rights.
 
 **Rotate and revoke access** revokes managed tokens, blocks renewal of existing online managed
 sessions and clears the previous confirmation. It leaves personal passwords and personal tokens
@@ -387,6 +389,12 @@ The server issues a grant for one login attempt, valid for at most 30 seconds. I
 and permissions again on renewal. Sessions request renewal every minute and end on denial or within
 five minutes of the last authorization during an outage. Host approval and MFA still apply. This
 flow creates no remembered token. Revoking remembered tokens alone leaves account eligibility intact.
+
+Upgrade the server, host and controller together to tolerate a clock difference of up to 10 minutes
+in either direction between each device and the server. Managed access checks allow another 30 seconds
+for transit. Grant and renewal deadlines stay the same. Keep clocks synchronized for TLS certificate
+checks. Desktop 1.5.12 can report a generic rejection if an online check fails after a local password
+match. Check connectivity and clocks before rotating the password.
 
 #### Legacy password setup and manual grants
 

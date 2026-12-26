@@ -241,7 +241,7 @@ impl PolicyStore<'_> {
             f.authority == signer.authority
                 && Token::from_str(&f.nonce).is_ok()
                 && f.issued_at >= time - 30 * DAY
-                && f.issued_at <= time + FRESH,
+                && f.issued_at <= time + SIGNED_REQUEST_WINDOW,
         )?;
         let (pk, client): (Vec<u8>, String) = sqlx::query_as(
             "SELECT proof_pk,client_id FROM remember_token WHERE token_type='client' AND peer_guid=? AND management_id=?")

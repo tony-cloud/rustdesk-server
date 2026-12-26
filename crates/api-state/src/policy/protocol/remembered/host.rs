@@ -86,7 +86,7 @@ impl PolicyStore<'_> {
         require(
             host.peer_guid == uuid(&r.peer_guid)?
                 && host.peer_id == r.peer_id
-                && (time - FRESH..=time + FRESH).contains(&r.issued_at)
+                && time.abs_diff(r.issued_at) <= SIGNED_REQUEST_WINDOW as u64
                 && sign::verify_detached(signature, &signed_bytes(&prefix("host"), bytes), &pk),
         )?;
         sqlx::query("DELETE FROM remember_spent WHERE expires_at<?")
@@ -100,7 +100,7 @@ impl PolicyStore<'_> {
         consume(
             &mut tx,
             &format!("host:{}:{}", r.peer_guid, r.nonce),
-            time + 2 * FRESH,
+            time + HOST_REPLAY_RETENTION,
         )
         .await?;
         let mut a = Admission {
@@ -471,7 +471,7 @@ impl Admission<'_> {
             consume(
                 conn,
                 &sha256_hex(r.challenge.as_deref().unwrap_or_default().as_bytes()),
-                self.time + 2 * FRESH,
+                self.time + HOST_REPLAY_RETENTION,
             )
             .await?;
             None

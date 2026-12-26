@@ -222,6 +222,18 @@ async fn remembered_connections_survive_rotation_and_revoke_independently() {
                     req["receipt"] = envelope;
                     if pass != "revoke" {
                         call(&store, &signer, &host.1, &mut req, true).await;
+                    } else {
+                        let forget = |offset: i64| {
+                            let body = json!({"authority":ORIGIN,"peer_guid":peer.to_string(),
+                                "management_id":id,"nonce":Token::new_random().to_base64(),
+                                "issued_at":now().unwrap()+offset});
+                            let envelope = signed(&proof_key.1, "forget", &body);
+                            store
+                                .remember_forget(&signer, serde_json::from_value(envelope).unwrap())
+                        };
+                        assert!(forget(660).await.is_err());
+                        assert!(forget(-30 * 86400 - 1).await.is_err());
+                        assert_eq!(forget(600).await.unwrap()["revoked"], true);
                     }
                     call(&store, &signer, &host.1, &mut req, false).await;
                 }
@@ -428,6 +440,35 @@ async fn managed_login_requires_live_authority_for_the_same_session() {
     .execute(&state.db.pool)
     .await
     .unwrap();
+    let check = |body: &Value| {
+        let envelope = signed(&host.1, "host", body);
+        store.remember_host(&signer, serde_json::from_value(envelope).unwrap())
+    };
+    let mut skewed = manual.clone();
+    skewed["nonce"] = json!(Token::new_random().to_base64());
+    skewed["challenge"] = request()["challenge"].clone();
+    let time = now().unwrap();
+    for issued_at in [time - 631, time + 660, i64::MIN] {
+        skewed["issued_at"] = json!(issued_at);
+        assert!(!check(&skewed).await.unwrap().0);
+    }
+    skewed["issued_at"] = json!(now().unwrap() + 630);
+    assert!(check(&skewed).await.unwrap().0);
+
+    // Age the replay records without changing the system clock.
+    sqlx::query("UPDATE remember_spent SET expires_at=expires_at-1200")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let mut replay = skewed.clone();
+    replay["challenge"] = manual["challenge"].clone();
+    assert!(!check(&replay).await.unwrap().0);
+    skewed["nonce"] = json!(Token::new_random().to_base64());
+    assert!(!check(&skewed).await.unwrap().0);
+    skewed["challenge"] = request()["challenge"].clone();
+    skewed["issued_at"] = json!(now().unwrap() - 615);
+    assert!(check(&skewed).await.unwrap().0);
+
     call(&store, &signer, &host.1, &mut manual, true).await;
     manual["operation"] = json!("admit");
     let mut stale = manual.clone();

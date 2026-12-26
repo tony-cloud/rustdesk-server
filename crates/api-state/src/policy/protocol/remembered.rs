@@ -21,6 +21,9 @@ pub use admin::RememberSelector;
 
 const DAY: i64 = 86400;
 const FRESH: i64 = 30;
+const SIGNED_REQUEST_WINDOW: i64 = 600 + FRESH;
+// A request first seen at the future limit remains valid through the past limit.
+const HOST_REPLAY_RETENTION: i64 = 2 * SIGNED_REQUEST_WINDOW;
 type Result<T> = std::result::Result<T, PolicyError>;
 
 fn require(ok: bool) -> Result<()> {
