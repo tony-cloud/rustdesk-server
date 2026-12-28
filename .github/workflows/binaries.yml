@@ -28,8 +28,7 @@ jobs:
         include:
           - { os_name: windows, arch: x86_64,  runner: windows-latest, target: x86_64-pc-windows-msvc,  ext: .exe }
           - { os_name: windows, arch: aarch64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, ext: .exe }
-          - { os_name: macos,   arch: x86_64,  runner: macos-15, target: x86_64-apple-darwin,     ext: "", slice: x86_64 }
-          - { os_name: macos,   arch: aarch64, runner: macos-26, target: aarch64-apple-darwin,    ext: "", slice: arm64 }
+          - { os_name: macos, arch: "aarch64 + x86_64", runner: macos-latest, target: "aarch64-apple-darwin,x86_64-apple-darwin" }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -66,7 +65,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: binaries-${{ matrix.target }}
+          key: binaries-${{ matrix.os_name == 'macos' && 'macos-aarch64-x86_64' || matrix.target }}
 
       # The web console and the API documentation are embedded in the binaries
       - uses: actions/setup-node@v4
@@ -87,26 +86,22 @@ jobs:
 
       # Windows: link the C runtime statically, so that the binaries do not need the Visual C++ redistributable
       - name: Build
+        if: matrix.os_name == 'windows'
         env:
           RUSTFLAGS: ${{ matrix.os_name == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked --bins --features transport-v1 --target ${{ matrix.target }}
 
       - name: The binaries run and report the version
+        if: matrix.os_name == 'windows'
         run: |
           bin="target/${{ matrix.target }}/release"
-          for b in hbbs hbbr rustdesk-utils; do ls -l "$bin/$b${{ matrix.ext }}"; done
-          if [ "${{ matrix.os_name }}" = macos ]; then
-            slice="${{ matrix.slice }}"
-            for b in hbbs hbbr rustdesk-utils; do
-              lipo -archs "$bin/$b" | grep -qx "$slice" || { echo "::error::$b is not $slice"; file "$bin/$b"; exit 1; }
-            done
-            LC_ALL=C grep -aFq "$VERSION" "$bin/hbbs" || { echo "::error::hbbs does not embed $VERSION"; exit 1; }
-          fi
+          for b in hbbs hbbr rustdesk-utils; do ls -l "$bin/${b}${{ matrix.ext }}"; done
           "$bin/rustdesk-utils${{ matrix.ext }}" genkeypair > /dev/null
           "$bin/hbbs${{ matrix.ext }}" --version | tee version.txt
           grep -q "$VERSION" version.txt || { echo "::error::hbbs does not report $VERSION"; exit 1; }
 
       - name: Archive
+        if: matrix.os_name == 'windows'
         run: |
           name="rustdesk-server-${VERSION}-${{ matrix.os_name }}-${{ matrix.arch }}"
           bin="target/${{ matrix.target }}/release"
@@ -114,18 +109,52 @@ jobs:
           for b in hbbs hbbr rustdesk-utils; do cp "$bin/$b${{ matrix.ext }}" "dist/$name/"; done
           cp LICENSE "dist/$name/"
           cd dist
-          if [ "${{ matrix.os_name }}" = windows ]; then
-            powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'"
-          else
-            zip -qr "$name.zip" "$name"
-          fi
+          powershell -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'"
           rm -rf "$name"
           ls -l
 
+      - name: Build, run and archive macOS binaries natively and under Rosetta
+        if: matrix.os_name == 'macos'
+        run: |
+          test "$(uname -m)" = arm64
+          for arch in aarch64 x86_64; do
+            target="$arch-apple-darwin"
+            cargo build --release --locked --bins --features transport-v1 --target "$target"
+            bin="target/$target/release"
+            slice="${arch/aarch64/arm64}"
+            for b in hbbs hbbr rustdesk-utils; do
+              lipo -archs "$bin/$b" | grep -qx "$slice" || { echo "::error::$b is not $slice"; file "$bin/$b"; exit 1; }
+            done
+            LC_ALL=C grep -aFq "$VERSION" "$bin/hbbs" || { echo "::error::hbbs does not embed $VERSION"; exit 1; }
+            arch "-$slice" "$bin/rustdesk-utils" genkeypair > /dev/null
+            arch "-$slice" "$bin/hbbs" --version | tee version.txt
+            grep -Fq "$VERSION" version.txt || { echo "::error::hbbs does not report $VERSION"; exit 1; }
+
+            name="rustdesk-server-${VERSION}-macos-$arch"
+            mkdir -p "dist/$name"
+            cp "$bin/hbbs" "$bin/hbbr" "$bin/rustdesk-utils" LICENSE "dist/$name/"
+            (cd dist && zip -qr "$name.zip" "$name")
+          done
+
       # Only to hand the archives to the publish job; deleted after a day
       - uses: actions/upload-artifact@v4
+        if: matrix.os_name == 'windows'
         with:
           name: binaries-${{ matrix.os_name }}-${{ matrix.arch }}
           path: dist/*.zip
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.os_name == 'macos'
+        with:
+          name: binaries-macos-aarch64
+          path: dist/rustdesk-server-${{ env.VERSION }}-macos-aarch64.zip
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.os_name == 'macos'
+        with:
+          name: binaries-macos-x86_64
+          path: dist/rustdesk-server-${{ env.VERSION }}-macos-x86_64.zip
           retention-days: 1
           if-no-files-found: error

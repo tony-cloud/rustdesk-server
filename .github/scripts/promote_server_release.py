@@ -46,7 +46,9 @@ RELEASE_JOBS = {
     "validate": "success",
     "publish": "skipped",
     **{f"packages / {arch}": "success" for arch in LINUX_ARCHES},
-    **{f"binaries / {os_name} {arch}": "success" for os_name, arch in NATIVE_TARGETS},
+    "binaries / windows x86_64": "success",
+    "binaries / windows aarch64": "success",
+    "binaries / macos aarch64 + x86_64": "success",
 }
 CI_JOBS = dict.fromkeys((
     "ubuntu amd64 (fmt, clippy, build, test)",
