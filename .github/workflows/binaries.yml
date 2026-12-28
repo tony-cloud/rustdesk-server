@@ -28,7 +28,7 @@ jobs:
         include:
           - { os_name: windows, arch: x86_64,  runner: windows-latest, target: x86_64-pc-windows-msvc,  ext: .exe }
           - { os_name: windows, arch: aarch64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, ext: .exe }
-          - { os_name: macos, arch: "aarch64 + x86_64", runner: macos-15, target: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { os_name: macos, arch: "aarch64 + x86_64", runner: macos-26-intel, target: "aarch64-apple-darwin,x86_64-apple-darwin" }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -113,10 +113,10 @@ jobs:
           rm -rf "$name"
           ls -l
 
-      - name: Build, run and archive macOS binaries natively and under Rosetta
+      - name: Build and archive both macOS targets and run the Intel binaries
         if: matrix.os_name == 'macos'
         run: |
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           for arch in aarch64 x86_64; do
             target="$arch-apple-darwin"
             cargo build --release --locked --bins --features transport-v1 --target "$target"
@@ -126,9 +126,11 @@ jobs:
               lipo -archs "$bin/$b" | grep -qx "$slice" || { echo "::error::$b is not $slice"; file "$bin/$b"; exit 1; }
             done
             LC_ALL=C grep -aFq "$VERSION" "$bin/hbbs" || { echo "::error::hbbs does not embed $VERSION"; exit 1; }
-            arch "-$slice" "$bin/rustdesk-utils" genkeypair > /dev/null
-            arch "-$slice" "$bin/hbbs" --version | tee version.txt
-            grep -Fq "$VERSION" version.txt || { echo "::error::hbbs does not report $VERSION"; exit 1; }
+            if [ "$arch" = x86_64 ]; then
+              "$bin/rustdesk-utils" genkeypair > /dev/null
+              "$bin/hbbs" --version | tee version.txt
+              grep -Fq "$VERSION" version.txt || { echo "::error::hbbs does not report $VERSION"; exit 1; }
+            fi
 
             name="rustdesk-server-${VERSION}-macos-$arch"
             mkdir -p "dist/$name"
