@@ -219,7 +219,15 @@
         <section class="space-y-3 rounded-lg border border-gray-200 p-4">
           <h2 class="text-lg font-semibold">{{ t('policy.devices.enrollmentTitle') }}</h2>
           <p class="text-sm text-gray-600">{{ t('policy.devices.selectForEnrollment') }}</p>
-          <label v-if="hasAliases" class="grid gap-1 text-sm font-medium">
+          <div v-if="profileStore.isSystemAdmin" class="flex flex-wrap items-center justify-between gap-2">
+            <label class="flex items-center gap-2 text-sm font-medium">
+              <input v-model="pendingOnly" type="checkbox" :disabled="busy" @change="deviceInput = ''"
+                class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500" />
+              {{ t('devices.pendingDevices', { count: pendingCount }) }}
+            </label>
+            <button class="secondary" type="button" :disabled="busy" @click="refresh">{{ t('devices.refresh') }}</button>
+          </div>
+          <label v-if="profileStore.isSystemAdmin" class="grid gap-1 text-sm font-medium">
             {{ t('policy.devices.findRegistration') }}
             <input v-model.trim="deviceSearch" @input="deviceInput = ''" type="search" class="field" :disabled="busy" />
           </label>
@@ -227,9 +235,10 @@
             {{ t('policy.devices.knownDevice') }}
             <select v-model="deviceInput" class="field" :disabled="busy" @change="loadDevice">
               <option value="">{{ t('policy.devices.enterGuid') }}</option>
-              <option v-for="device in matchingDevices" :key="device.guid" :value="device.guid">{{ registrationLabel(device) }}</option>
+              <option v-for="device in matchingDevices" :key="device.guid" :value="device.guid">{{ enrollmentLabel(device) }}</option>
             </select>
           </label>
+          <p v-if="!matchingDevices.length && (pendingOnly || deviceSearch)" class="text-sm text-gray-600">{{ t('devices.noMatches') }}</p>
           <form class="flex flex-wrap items-end gap-2" @submit.prevent="loadDevice">
             <label class="grid flex-1 gap-1 text-sm font-medium">
               {{ t('policy.devices.deviceGuid') }}
@@ -404,10 +413,10 @@
                   <p v-if="item.verified_peer_id && item.managed_password_requested === true" class="font-medium text-amber-800">
                     {{ t('policy.devices.managedPasswordDisclosure') }}
                   </p>
-                  <label class="grid gap-1">{{ t('policy.devices.confirmId') }}
+                  <label v-if="!item.verified_peer_id" class="grid gap-1">{{ t('policy.devices.confirmId') }}
                     <select v-model="confirmedIds[item.request_id]" class="field" :disabled="busy || conflict">
                       <option value="" disabled>{{ t('policy.devices.selectId') }}</option>
-                      <option v-for="id in approvalIds(item)" :key="id" :value="id">{{ peerLabel(id) }}</option>
+                      <option v-for="peer in legacyPeers" :key="peer.id" :value="peer.id">{{ peerLabel(peer.id) }}</option>
                     </select>
                   </label>
                   <details v-if="bootstrapRequests.length > 1">
@@ -418,7 +427,7 @@
                 <button v-if="item.approved" class="danger" type="button" :disabled="busy || conflict" @click="revoke">
                   {{ t('policy.devices.cancelApproval') }}
                 </button>
-                <button v-else-if="metadata.delivery && item.request_id" class="primary" type="button" :disabled="busy || conflict || !canApprove(item)" @click="approve(item)">
+                <button v-else-if="metadata.delivery && item.request_id" class="primary" type="button" :disabled="busy || conflict || !approvalId(item)" @click="approve(item)">
                   {{ t('policy.devices.approveEnrollment') }}
                 </button>
               </div>
@@ -561,15 +570,28 @@ const requestRestartOnPublish = ref(false)
 const hasDraft = computed(() => !!scope.value && rules.value !== scope.value.rules)
 const restoreRevision = ref('')
 const deviceSearch = ref('')
-const hasAliases = computed(() => profileStore.isSystemAdmin && devices.value.some(device => device.aliases?.length))
+const pendingOnly = ref(false)
+const pendingCount = computed(() => devices.value.filter(device => device.pending_approval).length)
 function registrationLabel(device: Device): string {
   if (!profileStore.isSystemAdmin || !device.aliases?.length) return deviceLabel(device)
   return device.aliases.map(peer => peer.hostname ? `${peer.hostname} (${peer.id})` : peer.id).join(', ')
 }
+function enrollmentLabel(device: Device): string {
+  if (!profileStore.isSystemAdmin || !device.pending_approval) return registrationLabel(device)
+  const ids = device.pending_peer_ids
+  if (!device.aliases?.length || !ids?.length) {
+    return `${t(device.aliases?.length ? 'devices.pendingShared' : 'devices.pendingApproval')} · ${registrationLabel(device)}`
+  }
+  return device.aliases.filter(peer => !pendingOnly.value || device.pending_shared || ids.includes(peer.id)).map(peer => {
+    const label = peer.hostname ? `${peer.hostname} (${peer.id})` : peer.id
+    if (ids.includes(peer.id)) return `${t('devices.pendingApproval')} · ${label}`
+    return device.pending_shared ? `${t('devices.pendingShared')} · ${label}` : label
+  }).join(', ')
+}
 const matchingDevices = computed(() => {
   const query = deviceSearch.value.toLowerCase()
-  if (!query || !hasAliases.value) return devices.value
-  return devices.value.filter(device => registrationLabel(device).toLowerCase().includes(query) || device.guid.toLowerCase().includes(query))
+  return devices.value.filter(device => (!pendingOnly.value || device.pending_approval)
+    && (!query || enrollmentLabel(device).toLowerCase().includes(query) || device.guid.toLowerCase().includes(query)))
 })
 const deviceInput = ref('')
 const selectedGuid = ref('')
@@ -643,15 +665,13 @@ const selectedHostCheck = computed(() => registrations.value?.peers.find(peer =>
 const confirmedIds = ref<Record<string, string>>({})
 watch([deviceInput, status], () => {
   hostSelection.value = ''
-  confirmedIds.value = Object.fromEntries(bootstrapRequests.value.map(item => [item.request_id, '']))
+  confirmedIds.value = Object.fromEntries(bootstrapRequests.value.filter(item => !item.verified_peer_id).map(item => [item.request_id, '']))
 })
-function approvalIds(item: BootstrapRequest): string[] {
-  if (!profileStore.isSystemAdmin) return []
-  return item.verified_peer_id ? [item.verified_peer_id] : legacyPeers.value.map(peer => peer.id)
-}
-function canApprove(item: BootstrapRequest): boolean {
+function approvalId(item: BootstrapRequest): string | undefined {
+  if (!profileStore.isSystemAdmin) return
+  if (item.verified_peer_id) return item.verified_peer_id
   const id = confirmedIds.value[item.request_id]
-  return !!id && approvalIds(item).includes(id)
+  return legacyPeers.value.find(peer => peer.id === id)?.id
 }
 const statusLabel = computed(() => {
   if (status.value?.ticket_pending || approval.value) return t('policy.statuses.waitingEnrollment')
@@ -1032,18 +1052,19 @@ async function resolveRecovery(item: RecoveryRequest, action: typeof recoveryAct
 }
 
 async function approve(item: BootstrapRequest): Promise<void> {
-  if (!item.request_id || !status.value || !canApprove(item)) return
+  const id = approvalId(item)
+  if (!item.request_id || !status.value || !id || conflict.value || selectedGuid.value !== deviceInput.value) return
   const platform = platforms[item.platform]
   const managedPassword = !!item.verified_peer_id && item.managed_password_requested === true
-  const id = confirmedIds.value[item.request_id]
-  let confirmation = item.verified_peer_id
-    ? t('policy.devices.confirmVerifiedApproval', { platform, id: item.verified_peer_id })
-    : t('policy.devices.confirmLegacyApproval', {
+  if (managedPassword) {
+    const confirmation = t('policy.devices.confirmVerifiedApproval', { platform, id })
+    if (!window.confirm(`${confirmation}\n\n${t('policy.devices.managedPasswordDisclosure')}`)) return
+  } else if (!item.verified_peer_id) {
+    if (!window.confirm(t('policy.devices.confirmLegacyApproval', {
       platform, id, host: legacyPeers.value.find(peer => peer.id === id)?.host_check,
-      policy: `${item.fingerprint.slice(0, 8)}…${item.fingerprint.slice(-8)}`,
-    })
-  if (managedPassword) confirmation += `\n\n${t('policy.devices.managedPasswordDisclosure')}`
-  if (!window.confirm(confirmation)) return
+      policy: fingerprintExcerpt(item.fingerprint),
+    }))) return
+  }
   await run(async () => {
     await request('post', `${devicePath(selectedGuid.value)}/bootstrap`, {
       base_revision: status.value!.revision, request_id: item.request_id,
@@ -1052,7 +1073,9 @@ async function approve(item: BootstrapRequest): Promise<void> {
       ...(!item.verified_peer_id && { confirm_legacy: true }),
     })
     ticket.value = null
+    status.value = null
     await readDevice()
+    await readTargets()
     notice.value = t('policy.devices.approved')
   })
 }

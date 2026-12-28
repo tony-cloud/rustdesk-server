@@ -210,21 +210,37 @@ The installed Windows, macOS or Linux service in a managed build requests enroll
 HTTPS authority (`TCDESK_POLICY_AUTHORITY`). This must match `POLICY_AUTHORITY`. Let the service start
 before running `--policy identity`. A pre-existing local identity can require manual enrollment.
 
-Update the API and console together. For [automatic password setup](#managed-device-passwords),
-the device administrator must authorize this authority before the service first starts.
+Update the API and console together. To request a fleet password at enrollment, the device
+administrator must authorize this authority before the service first starts.
 
-1. As a system administrator, check that the host is registered and enabled. Open **Managed settings >
-   Device assignment and enrollment**, choose the device and select **Load status**.
-2. Check the current ID in **Settings > About** on the desktop or obtain it through a trusted channel.
-   Under **Automatic enrollment**, select that **TcDesk ID** once. A verified request offers only the
-   ID proven by the desktop host and machine policy keys.
-3. Select **Approve enrollment**. Check the platform, ID and any notice granting system administrators
-   access to a separate device password. Approval grants no tenant access.
-4. For a legacy request without host proof, also compare both fingerprint excerpts in the confirmation
-   with **Settings > About** and **Settings > General > Managed settings** on the same desktop.
-   Cancel if you cannot verify all three values. No ID or fingerprint needs to be typed or pasted.
+Automatic approval is off by default. Only a system administrator signed in interactively can enable
+**Settings > Enrollment > Automatically approve verified devices** and select **Save**. Clients can
+register themselves. Enable this only if you trust newly registered clients to receive managed settings.
 
-On its next successful poll the service enrolls and applies signed settings automatically. Use
+Saving leaves pending requests unchanged. On the next request, the server can approve a first
+enrollment when the registered host and policy keys sign a fresh challenge. The server uses the
+requesting host's verified TcDesk ID even if other IDs, including a legacy RustDesk ID, share the
+same computer. The ID must be enabled and meet any policy group tenant restrictions. Competing
+verified requests require manual review. Legacy requests without host proof still need manual
+approval but do not block a verified request. Automatic approval never reactivates a revoked enrollment.
+
+For either approval method, a fleet password at enrollment requires explicit signed authorization
+from the host. Enrollment grants no tenant access. An active tenant or group policy that allows
+[managed passwords v2](#roll-out-managed-password-v2) can issue a password on a later signed sync.
+
+To review requests manually, select **IDs pending approval** in **Devices** or **Devices pending
+approval** in **Managed settings > Devices and groups**.
+
+1. As a system administrator, open **Managed settings > Device assignment and enrollment**, choose
+   the device and select **Load status**. Check that the host is registered and enabled.
+2. Check the platform and compare the **TcDesk ID** with **Settings > About** on the desktop or a
+   trusted record. A verified request already shows the proven ID. Select **Approve enrollment**
+   and review any confirmation granting system administrators access to a separate device password.
+3. For a legacy request without host proof, select the ID before approving. Compare both fingerprint
+   excerpts in the confirmation with **Settings > About** and **Settings > General > Managed settings**
+   on the same desktop. Cancel if you cannot verify all three values.
+
+After manual approval the service enrolls and applies signed settings on its next successful poll. Use
 **Load status** to check the received revision and last sync. The desktop keeps the last verified
 settings offline. Permission changes apply to new connections. Startup settings require a restart.
 

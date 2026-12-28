@@ -558,6 +558,79 @@ async fn policy_templates_default_assignment_cloning_and_precedence() {
 }
 
 #[rocket::async_test]
+async fn enrollment_settings_require_interactive_admin_and_current_revision() {
+    let temp = Sandbox::new();
+    let state = ApiState::new_with_db(temp.0.join("db.sqlite3")).await;
+    state.policy().initialize_catalog().await.unwrap();
+    let admin = account(&state, "policy-admin", true).await;
+    let regular = account(&state, "policy-user", false).await;
+    let key = state
+        .create_api_key(
+            &state.find_session(&admin).await.unwrap(),
+            &serde_json::from_value(json!({"name":"test","scopes":["policy:read","policy:write"]}))
+                .unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
+    let client = Client::tracked(mount(rocket::build().manage(state), None))
+        .await
+        .unwrap();
+    let path = "/enrollment-settings";
+    let change = json!({"base_revision":"0","auto_approve_verified":true});
+    for (method, body) in [(Method::Get, Value::Null), (Method::Put, change.clone())] {
+        call(
+            &client,
+            &regular,
+            method,
+            path,
+            body.clone(),
+            Status::Unauthorized,
+        )
+        .await;
+        let request = client
+            .req(method, format!("{ROOT}{path}"))
+            .header(Header::new("X-API-Key", key.secret.clone()));
+        let response = if body.is_null() {
+            request.dispatch().await
+        } else {
+            request.json(&body).dispatch().await
+        };
+        assert_eq!(response.status(), Status::Unauthorized);
+    }
+    let initial = call(&client, &admin, Method::Get, path, Value::Null, Status::Ok).await;
+    assert_eq!(
+        initial,
+        json!({"revision":"0","auto_approve_verified":false})
+    );
+    call(
+        &client,
+        &admin,
+        Method::Put,
+        path,
+        json!({"base_revision":"0","auto_approve_verified":true,"extra":true}),
+        Status::UnprocessableEntity,
+    )
+    .await;
+    let saved = call(&client, &admin, Method::Put, path, change, Status::Ok).await;
+    assert_eq!(saved, json!({"revision":"1","auto_approve_verified":true}));
+    let conflict = call(
+        &client,
+        &admin,
+        Method::Put,
+        path,
+        json!({"base_revision":"0","auto_approve_verified":false}),
+        Status::Conflict,
+    )
+    .await;
+    assert_eq!(conflict["current_revision"], "1");
+    assert_eq!(
+        call(&client, &admin, Method::Get, path, Value::Null, Status::Ok).await,
+        saved
+    );
+}
+
+#[rocket::async_test]
 async fn policy_password_reveal_rejects_regular_users_and_programmatic_keys() {
     let temp = Sandbox::new();
     let state = ApiState::new_with_db(temp.0.join("db.sqlite3")).await;

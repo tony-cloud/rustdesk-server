@@ -58,7 +58,11 @@ export type Device = {
   peer_guid?: string | null
   hostname?: string | null
   enrolled?: boolean
+  pending_approval?: boolean
+  pending_peer_ids?: string[]
+  pending_shared?: boolean
 }
+export type EnrollmentSettings = { auto_approve_verified: boolean; revision: string }
 export type BootstrapRequest = {
   request_id: string
   fingerprint: string

@@ -567,7 +567,9 @@ impl PolicyStore<'_> {
         .bind(fleet)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((enrollment_id,)) = approval else {
+        let enrollment_id = if let Some((id,)) = approval {
+            id
+        } else {
             if selected.is_some() && recovery::enrolled(&mut tx, guid).await? {
                 tx.commit().await?;
                 return Err(PolicyError::RecoveryNeeded);
@@ -587,9 +589,6 @@ impl PolicyStore<'_> {
             .bind(platform)
             .fetch_one(&mut *tx)
             .await?;
-            if others >= MAX_REQUESTS_PER_DEVICE {
-                return Err(PolicyError::Forbidden);
-            }
             let mut request_id = Uuid::new_v4().to_string();
             if selected.is_some() {
                 // Supersede a pending manual request without reusing its approval token.
@@ -645,7 +644,7 @@ impl PolicyStore<'_> {
             let changed = sqlx::query(insert)
                 .bind(guid)
                 .bind(peer.unwrap_or(&registrations.uuid))
-                .bind(fingerprint)
+                .bind(&fingerprint)
                 .bind(key.as_ref())
                 .bind(platform)
                 .bind(&signer.authority)
@@ -657,8 +656,74 @@ impl PolicyStore<'_> {
             if changed.rows_affected() != 1 {
                 return Err(PolicyError::Forbidden);
             }
-            tx.commit().await?;
-            return Ok(json!({ "state": "pending" }));
+            let eligible = selected.is_some_and(|id| id.len() == 16)
+                && crate::policy::settings::auto_approve_verified(&mut tx).await?;
+            // Refreshing a pending request preserves its ID. Match the signed
+            // identity from the upsert and leave any prior enrollment for review.
+            let auto_approved = if eligible {
+                let result = sqlx::query(
+                    "UPDATE policy_bootstrap SET approved = 1
+                     WHERE device_guid = ?1 AND peer_guid = ?2 AND fingerprint = ?3 AND public_key = ?4
+                       AND platform = ?5 AND authority = ?6 AND signer_sha256 = ?7
+                       AND request_id GLOB 'host-v1:*' AND (request_id GLOB 'host-v1:fleet:*') = ?8
+                       AND approved = 0 AND enrollment_id IS NULL AND expires_at > unixepoch()
+                       AND NOT EXISTS (SELECT 1 FROM policy_enrollment WHERE device_guid = ?1)
+                       AND NOT EXISTS (SELECT 1 FROM policy_bootstrap WHERE device_guid = ?1
+                                       AND request_id GLOB 'host-v1:*'
+                                       AND (fingerprint != ?3 OR platform != ?5))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM policy_device d LEFT JOIN policy_group g ON g.id = d.group_id
+                           WHERE d.guid = ?1 AND d.group_id IS NOT NULL
+                             AND (g.id IS NULL OR (g.team_guid IS NOT NULL AND g.team_guid IS NOT ?9)))",
+                )
+                .bind(guid)
+                .bind(selected)
+                .bind(fingerprint)
+                .bind(key.as_ref())
+                .bind(platform)
+                .bind(&signer.authority)
+                .bind(host_hash.as_deref())
+                .bind(fleet)
+                .bind(registrations.team.as_deref())
+                .execute(&mut *tx)
+                .await?;
+                result.rows_affected() == 1
+            } else {
+                false
+            };
+            if !auto_approved {
+                if others >= MAX_REQUESTS_PER_DEVICE {
+                    return Err(PolicyError::Forbidden);
+                }
+                tx.commit().await?;
+                return Ok(json!({ "state": "pending" }));
+            }
+            // A legacy policy key cannot claim the identity proven by this host.
+            sqlx::query("DELETE FROM policy_bootstrap WHERE device_guid = ? AND approved = 0")
+                .bind(guid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM policy_bootstrap_candidate WHERE device_guid = ?")
+                .bind(guid)
+                .execute(&mut *tx)
+                .await?;
+            remember_device(&mut tx, guid).await?;
+            let revision = bump(&mut tx).await?;
+            audit(
+                &mut tx,
+                "system",
+                "bootstrap",
+                &target,
+                revision,
+                if fleet {
+                    "auto_approved_with_managed_password"
+                } else {
+                    "auto_approved"
+                },
+                None,
+            )
+            .await?;
+            None
         };
 
         let (id, revision) = if let Some(id) = enrollment_id {

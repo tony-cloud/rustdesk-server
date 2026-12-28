@@ -2187,6 +2187,158 @@ fn host_request(
     }
 }
 
+async fn enable_auto_approval(store: &PolicyStore<'_>, admin: &crate::AuthenticatedUserInfo) {
+    store
+        .set_enrollment_settings(
+            admin,
+            serde_json::from_value(json!({"base_revision":"0","auto_approve_verified":true}))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn policy_bootstrap_auto_approval_requires_fresh_proof_and_stops_after_revocation() {
+    for (fleet, legacy_count) in [(false, 1), (true, 4)] {
+        let temp = Sandbox::new();
+        let state = temp.state().await;
+        let store = state.policy();
+        let signer = fixture_signer();
+        let admin = bootstrap_admin(&state).await;
+        let key = sign::gen_keypair();
+        let host = sign::gen_keypair();
+        sqlx::query(
+            "INSERT INTO peer(guid,id,uuid,pk) VALUES
+             (randomblob(16),'RustDesk',?1,randomblob(32)),(randomblob(16),'TcDesk',?1,?2)",
+        )
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(host.0.as_ref())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let poll =
+            |fleet| store.bootstrap(&signer, host_request(&signer, &key, "TcDesk", &host, fleet));
+        let device = || async { store.devices().await.unwrap()["devices"][0].clone() };
+        let pending = json!({"state":"pending"});
+        for _ in 0..legacy_count {
+            let legacy = bootstrap_proof(&signer, &sign::gen_keypair());
+            assert_eq!(store.bootstrap(&signer, legacy).await.unwrap(), pending);
+        }
+        assert_eq!(device().await["pending_peer_ids"], json!([]));
+        if !fleet {
+            assert_eq!(poll(false).await.unwrap(), pending);
+            let mixed = device().await;
+            assert_eq!(mixed["pending_shared"], true);
+            assert_eq!(mixed["pending_peer_ids"], json!(["TcDesk"]));
+        }
+        enable_auto_approval(&store, &admin).await;
+        if !fleet {
+            assert_eq!(device().await["pending_approval"], true);
+        }
+        let receipt = poll(fleet).await.unwrap();
+        let snapshot = check_snapshot(&receipt["snapshot"], &signer.public).unwrap();
+        assert_eq!(snapshot["enrollment_id"], receipt["enrollment_id"]);
+        assert_eq!(snapshot["disposition"], "active");
+        let id = receipt["enrollment_id"].as_str().unwrap();
+        let mut conn = state.db.pool.acquire().await.unwrap();
+        let bound = password_v2::live_host(&mut conn, &signer, id)
+            .await
+            .unwrap();
+        assert_eq!(bound.peer_id, "TcDesk");
+        assert_eq!(bound.peer_pk, host.0.as_ref());
+        drop(conn);
+        assert!(store.status(GUID).await.unwrap()["host_verification"].is_null());
+        assert_eq!(poll(fleet).await.unwrap(), receipt);
+        assert!(poll(!fleet).await.is_err());
+        let enrolled = device().await;
+        assert_eq!(enrolled["enrolled"], true);
+        assert_eq!(enrolled["pending_approval"], false);
+        assert_eq!(enrolled["pending_shared"], false);
+        assert_eq!(enrolled["pending_peer_ids"], json!([]));
+        let outcome = if fleet {
+            "auto_approved_with_managed_password"
+        } else {
+            "auto_approved"
+        };
+        assert!(store.audit_log().await.unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["target_id"] == GUID && event["outcome"] == outcome));
+        store
+            .revoke(
+                &admin,
+                GUID,
+                serde_json::from_value(json!({"base_revision":snapshot["revision"]})).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(poll(fleet).await.unwrap(), pending);
+        assert_eq!(device().await["pending_approval"], true);
+    }
+}
+
+#[tokio::test]
+async fn policy_bootstrap_auto_approval_requires_uncontested_proof_and_matching_team() {
+    let temp = Sandbox::new();
+    let state = temp.state().await;
+    let store = state.policy();
+    let signer = fixture_signer();
+    let admin = bootstrap_admin(&state).await;
+    let key = sign::gen_keypair();
+    let host = sign::gen_keypair();
+    sqlx::query("INSERT INTO peer(guid,id,uuid,pk) VALUES(randomblob(16),'Host',?,?)")
+        .bind(BASE64_STANDARD.decode(GUID).unwrap())
+        .bind(host.0.as_ref())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    let poll = || store.bootstrap(&signer, host_proof(&signer, &key, "Host", &host));
+    let legacy = || store.bootstrap(&signer, bootstrap_proof(&signer, &sign::gen_keypair()));
+    let device = || async { store.devices().await.unwrap()["devices"][0].clone() };
+    let pending = json!({"state":"pending"});
+    let other = host_proof(&signer, &sign::gen_keypair(), "Host", &host);
+    assert_eq!(store.bootstrap(&signer, other).await.unwrap(), pending);
+    enable_auto_approval(&store, &admin).await;
+    assert_eq!(poll().await.unwrap(), pending);
+    sqlx::query("UPDATE policy_bootstrap SET expires_at = unixepoch()")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(device().await["pending_approval"], false);
+    sqlx::query("UPDATE peer SET status = 0")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(poll().await, Err(PolicyError::Forbidden)));
+    sqlx::query("INSERT INTO policy_group(id,name,team_guid) VALUES('team','Team',?)")
+        .bind(crate::DEFAULT_TEAM_GUID_BYTES.as_slice())
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO policy_device(guid,group_id) VALUES(?,'team')")
+        .bind(GUID)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE peer SET status = 1")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(poll().await.unwrap(), pending);
+    sqlx::query("UPDATE policy_device SET group_id = NULL")
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(legacy().await.unwrap(), pending);
+    assert!(poll().await.unwrap()["enrollment_id"].is_string());
+    assert_eq!(
+        store.status(GUID).await.unwrap()["bootstrap_requests"],
+        json!([])
+    );
+}
+
 #[tokio::test]
 async fn policy_bootstrap_host_requires_exact_id_and_fresh_proofs_through_recovery() {
     let temp = Sandbox::new();

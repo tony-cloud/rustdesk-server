@@ -46,6 +46,10 @@
             {{ t('devices.offlineOnly') }} ({{ peers.length - onlineCount }})
           </button>
         </div>
+        <label v-if="profileStore.isSystemAdmin" class="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+          <input v-model="pendingOnly" type="checkbox" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+          {{ t('devices.pendingIds', { count: pendingCount }) }}
+        </label>
       </div>
 
       <div class="flex items-center gap-2">
@@ -124,6 +128,11 @@
                   />
                   {{ peer.online ? t('devices.online') : t('devices.offline') }}
                 </span>
+                <div v-if="pendingLabels.has(peer.id)" class="mt-1">
+                  <span class="inline-flex rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                    {{ pendingLabels.get(peer.id) }}
+                  </span>
+                </div>
                 <div class="mt-1 text-xs tabular-nums text-slate-400">
                   {{ formatLastSeen(peer.last_online) }}
                 </div>
@@ -358,6 +367,7 @@ const profileStore = useProfileStore()
 const peers = ref<PeerRow[]>([])
 const search = ref('')
 const statusFilter = ref<'all' | 'online' | 'offline'>('all')
+const pendingOnly = ref(false)
 const loading = ref(true)
 const loadFailed = ref(false)
 
@@ -381,12 +391,29 @@ const grantableUsers = ref<UserOption[]>([])
 const selectedGrantUser = ref('')
 
 const onlineCount = computed(() => peers.value.filter((p) => !!p.online).length)
+const pendingLabels = computed(() => {
+  const labels = new Map<string, string>()
+  if (!profileStore.isSystemAdmin) return labels
+  for (const device of policyDevices.value) {
+    if (!device.pending_approval) continue
+    if (device.aliases?.length && (device.pending_shared || !device.pending_peer_ids?.length)) {
+      // A legacy request only identifies the shared device.
+      for (const peer of device.aliases) labels.set(peer.id, t('devices.pendingShared'))
+    } else if (device.peer_id && !device.pending_peer_ids?.length) {
+      labels.set(device.peer_id, t('devices.pendingApproval'))
+    }
+    for (const id of device.pending_peer_ids ?? []) labels.set(id, t('devices.pendingApproval'))
+  }
+  return labels
+})
+const pendingCount = computed(() => peers.value.filter(peer => pendingLabels.value.has(peer.id)).length)
 
 const visiblePeers = computed(() => {
   const query = search.value.trim().toLowerCase()
   return peers.value.filter((peer) => {
     if (statusFilter.value === 'online' && !peer.online) return false
     if (statusFilter.value === 'offline' && peer.online) return false
+    if (pendingOnly.value && !pendingLabels.value.has(peer.id)) return false
     if (!query) return true
     return [
       peer.id,

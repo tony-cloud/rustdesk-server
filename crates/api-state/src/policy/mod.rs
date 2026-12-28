@@ -1,4 +1,5 @@
 mod protocol;
+pub mod settings;
 mod store;
 
 pub use protocol::{

@@ -46,6 +46,8 @@ pub(crate) fn mount(rocket: Rocket<Build>, signer: Option<Signer>) -> Rocket<Bui
         "/api/policy/v1",
         routes![
             get_catalog,
+            get_enrollment_settings,
+            put_enrollment_settings,
             get_scope,
             put_scope,
             get_groups,
@@ -203,6 +205,25 @@ fn get_catalog(_admin: AuthenticatedAdmin, delivery: &State<Delivery>) -> Reply 
     })))
 }
 
+#[get("/enrollment-settings")]
+async fn get_enrollment_settings(admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
+    reply(state.policy().enrollment_settings(&admin.info).await)
+}
+
+#[put("/enrollment-settings", format = "json", data = "<change>")]
+async fn put_enrollment_settings(
+    admin: AuthenticatedAdmin,
+    state: &State<ApiState>,
+    change: Json<policy::settings::EnrollmentSettingsChange>,
+) -> Reply {
+    reply(
+        state
+            .policy()
+            .set_enrollment_settings(&admin.info, change.into_inner())
+            .await,
+    )
+}
+
 #[get("/scopes/<kind>/<id>")]
 async fn get_scope(
     _admin: AuthenticatedAdmin,
@@ -351,6 +372,9 @@ async fn devices(admin: AuthenticatedAdmin, state: &State<ApiState>) -> Reply {
         if let Some(devices) = result["devices"].as_array_mut() {
             for device in devices.iter_mut().filter_map(Value::as_object_mut) {
                 device.remove("aliases");
+                device.remove("pending_approval");
+                device.remove("pending_peer_ids");
+                device.remove("pending_shared");
             }
         }
     }

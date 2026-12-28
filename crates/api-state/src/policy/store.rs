@@ -1142,7 +1142,37 @@ impl PolicyStore<'_> {
         )
         .fetch_all(&mut *tx)
         .await?;
+        let pending_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "WITH requests(device_guid, peer_id) AS (
+                SELECT b.device_guid, CASE WHEN b.request_id GLOB 'host-v1:*' THEN p.id END
+                FROM policy_bootstrap b JOIN peer p ON p.guid = b.peer_guid
+                WHERE b.approved = 0 AND b.enrollment_id IS NULL AND b.expires_at > unixepoch()
+                UNION
+                SELECT c.device_guid, NULL FROM policy_bootstrap_candidate c
+                WHERE c.expires_at > unixepoch()
+                  AND NOT EXISTS(SELECT 1 FROM policy_bootstrap b WHERE b.request_id = c.request_id)
+             )
+             SELECT r.device_guid, r.peer_id FROM requests r
+             WHERE NOT EXISTS(SELECT 1 FROM policy_enrollment e
+                              WHERE e.device_guid = r.device_guid AND e.revoked_revision IS NULL)
+               AND NOT EXISTS(SELECT 1 FROM policy_ticket t
+                              WHERE t.device_guid = r.device_guid AND t.expires_at > unixepoch())
+               AND NOT EXISTS(SELECT 1 FROM policy_bootstrap b
+                              WHERE b.device_guid = r.device_guid AND b.approved = 1 AND b.expires_at > unixepoch())
+             ORDER BY r.device_guid, r.peer_id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         tx.commit().await?;
+
+        let mut pending: BTreeMap<String, (bool, Vec<String>)> = BTreeMap::new();
+        for (guid, peer_id) in pending_rows {
+            let (shared, ids) = pending.entry(guid).or_default();
+            match peer_id {
+                Some(id) => ids.push(id),
+                None => *shared = true,
+            }
+        }
 
         struct DeviceRecord {
             group_id: Option<String>,
@@ -1208,6 +1238,7 @@ impl PolicyStore<'_> {
         let devices = by_guid
             .into_iter()
             .map(|(guid, record)| {
+                let (pending_shared, pending_peer_ids) = pending.remove(&guid).unwrap_or_default();
                 let effective_template_id = record
                     .template_id
                     .clone()
@@ -1222,6 +1253,9 @@ impl PolicyStore<'_> {
                     "hostname": record.hostname,
                     "aliases": record.aliases,
                     "enrolled": record.enrolled,
+                    "pending_approval": pending_shared || !pending_peer_ids.is_empty(),
+                    "pending_shared": pending_shared,
+                    "pending_peer_ids": pending_peer_ids,
                 })
             })
             .collect::<Vec<_>>();
