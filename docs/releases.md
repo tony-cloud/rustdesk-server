@@ -7,6 +7,9 @@ own [release history](https://github.com/tony-cloud/rustdesk/releases).
 Version `1.1.16-tony.2` adds per-device passwords with signed enrollment consent and audited
 administrator access. The update panel shows the server architecture and matching ZIP.
 
+Version `1.1.16-tony.3` adds automatic enrollment by host ID, one-time managed connections and
+tenant branding. The client update endpoint advertises TcDesk `1.5.15`.
+
 ## Build and publish
 
 Dispatch **Server release** from the reviewed branch in `tony-cloud/rustdesk-server` with **publish** disabled
