@@ -1615,7 +1615,10 @@ mod session_tests {
             .audit_conn_list(None, Some("private-laptop"), None, None, 0, 20)
             .await;
         assert_eq!((total, rows.len()), (1, 1));
-        assert_eq!(rows[0].controller_hostname.as_deref(), Some("private-laptop"));
+        assert_eq!(
+            rows[0].controller_hostname.as_deref(),
+            Some("private-laptop")
+        );
     }
 
     #[tokio::test]

@@ -126,12 +126,14 @@ impl ApiState {
             .bind(SETTING_ENABLED)
             .fetch_optional(&self.db.pool)
             .await?;
-        Ok(match raw.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
-            Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => Some(false),
-            Some(v) if matches!(v.as_str(), "true" | "1" | "yes" | "on") => Some(true),
-            Some(_) => return Err(sqlx::Error::Protocol("Invalid IPLocate setting".into())),
-            None => None,
-        })
+        Ok(
+            match raw.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+                Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => Some(false),
+                Some(v) if matches!(v.as_str(), "true" | "1" | "yes" | "on") => Some(true),
+                Some(_) => return Err(sqlx::Error::Protocol("Invalid IPLocate setting".into())),
+                None => None,
+            },
+        )
     }
 
     pub async fn iplocate_api_key(&self) -> Option<(String, &'static str)> {
@@ -140,7 +142,9 @@ impl ApiState {
             .unwrap_or_else(|_| Self::iplocate_env_key())
     }
 
-    pub async fn try_iplocate_api_key(&self) -> Result<Option<(String, &'static str)>, sqlx::Error> {
+    pub async fn try_iplocate_api_key(
+        &self,
+    ) -> Result<Option<(String, &'static str)>, sqlx::Error> {
         let db_val: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
             .bind(SETTING_API_KEY)
             .fetch_optional(&self.db.pool)
