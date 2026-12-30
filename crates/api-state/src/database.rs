@@ -1688,12 +1688,12 @@ impl Database {
         let ab_guid = ab_guid.unwrap().as_bytes().to_vec();
         let res = sqlx::query!(
             r#"
-            SELECT
-                info
-            FROM
-                ab_peer
-            WHERE
-                ab_peer.ab = ?
+            SELECT ap.info, p.info AS "live_info?: String"
+            FROM ab_peer ap
+            LEFT JOIN ab a ON a.guid = ap.ab AND a.personal = 1
+            LEFT JOIN peer p ON p.guid = ap.peer AND p.id = ap.id COLLATE BINARY
+                            AND p.user = a.owner AND p.status = 1
+            WHERE ap.ab = ?
         "#,
             ab_guid
         )
@@ -1706,10 +1706,36 @@ impl Database {
         let res = res.unwrap();
         let mut ab_peers = Vec::new();
         for row in res {
-            let ab_peer: AbPeer = rocket::serde::json::from_str(&row.info).unwrap();
+            let mut ab_peer: AbPeer = rocket::serde::json::from_str(&row.info).unwrap();
+            // A host can report system information after its first login.
+            if let Some(raw) = row.live_info {
+                match serde_json::from_str::<utils::PeerInfo>(&raw) {
+                    Ok(info) => Self::fill_missing_host_info(&mut ab_peer, info),
+                    Err(err) => log::trace!("Invalid peer system information: {err}"),
+                }
+            }
             ab_peers.push(ab_peer);
         }
         Some(ab_peers)
+    }
+
+    fn fill_missing_host_info(peer: &mut AbPeer, info: utils::PeerInfo) {
+        let platform = match crate::dashboard::normalize_os_label(info.os.as_deref()) {
+            "macOS" => Some("Mac OS".to_owned()),
+            "Unreported" | "Other" => None,
+            label => Some(label.to_owned()),
+        };
+        for (saved, live) in [
+            (&mut peer.hostname, info.hostname),
+            (&mut peer.username, info.username),
+            (&mut peer.platform, platform),
+        ] {
+            if saved.as_deref().unwrap_or_default().trim().is_empty() {
+                if let Some(value) = live.filter(|v| !v.trim().is_empty()) {
+                    *saved = Some(value);
+                }
+            }
+        }
     }
 
     pub async fn delete_peer_from_ab(&self, ab: &str, id: &str) -> Option<()> {

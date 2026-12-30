@@ -217,12 +217,20 @@ impl Database {
         if policy.managed && policy.pk.as_deref() != Some(pk) {
             bail!("Managed key replacement requires approval");
         }
-        sqlx::query("UPDATE peer SET pk = ?, info = ? WHERE guid = ?")
-            .bind(pk)
-            .bind(info)
-            .bind(guid)
-            .execute(&mut *tx)
-            .await?;
+        // Registration supplies only the IP. Keep system info from the same device.
+        sqlx::query(
+            "UPDATE peer SET pk = ?1, info = CASE
+                WHEN id = ?3 AND uuid = ?4 AND json_valid(info) THEN json_patch(info, ?2)
+                ELSE ?2 END
+             WHERE guid = ?5",
+        )
+        .bind(pk)
+        .bind(info)
+        .bind(id)
+        .bind(uuid)
+        .bind(guid)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -231,6 +239,38 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use hbb_common::tokio;
+
+    #[tokio::test]
+    async fn registration_updates_ip_and_preserves_system_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let _api = sctgdesk_api_server::ApiState::new_with_db(&path).await;
+        let db = super::Database::new(path.to_str().unwrap()).await.unwrap();
+        let guid = db
+            .insert_peer(
+                "123456789",
+                b"device",
+                b"key",
+                r#"{"ip":"192.0.2.1","hostname":"office","username":"alex"}"#,
+            )
+            .await
+            .unwrap();
+        db.update_pk(
+            &guid,
+            "123456789",
+            b"device",
+            b"key",
+            r#"{"ip":"192.0.2.2"}"#,
+        )
+        .await
+        .unwrap();
+        let peer = db.get_peer("123456789").await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&peer.info).unwrap(),
+            serde_json::json!({"ip":"192.0.2.2","hostname":"office","username":"alex"})
+        );
+    }
+
     #[test]
     fn test_insert() {
         insert();

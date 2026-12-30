@@ -3980,7 +3980,11 @@ op = "github"
     #[rocket::async_test]
     async fn oidc_login_host_is_added_when_the_poll_returns_a_token() {
         let sandbox = Sandbox::new("oidc-host");
-        let (app, _pool) = registered_host(&sandbox).await;
+        let (app, pool) = registered_host(&sandbox).await;
+        sqlx::query("UPDATE peer SET info = '{}'")
+            .execute(&pool)
+            .await
+            .unwrap();
         let state = State::from(&app);
         let uuid = BASE64_STANDARD.encode("host");
         let session = OidcState {
@@ -4002,7 +4006,35 @@ op = "github"
         let token = utils::Token::from_str(reply["access_token"].as_str().unwrap()).unwrap();
         let user = state.find_session(&token).await.unwrap();
         let book = state.get_ab_personal_guid(user.user_id).await.unwrap();
-        assert_eq!(state.get_ab_peers(&book).await.unwrap()[0].id, "123456789");
+        let initial = state.get_ab_peers(&book).await.unwrap();
+        assert_eq!(initial[0].id, "123456789");
+        assert_eq!(initial[0].hostname, None);
+
+        let report = utils::SystemInfo {
+            cpu: Some("Apple M1".into()),
+            hostname: Some("office".into()),
+            id: Some("123456789".into()),
+            memory: Some("16 GB".into()),
+            os: Some("macOS 14".into()),
+            username: Some("local".into()),
+            uuid: Some(uuid),
+            version: Some("1.4.0".into()),
+            ip: None,
+        };
+        assert_eq!(sysinfo(state, Json(report)).await, "SYSINFO_UPDATED");
+        let peers = state.get_ab_peers(&book).await.unwrap();
+        assert_eq!(peers[0].hostname.as_deref(), Some("office"));
+        assert_eq!(peers[0].username.as_deref(), Some("local"));
+        assert_eq!(peers[0].platform.as_deref(), Some("Mac OS"));
+
+        sqlx::query("UPDATE peer SET user = randomblob(16)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(state.get_ab_peers(&book).await.unwrap()).unwrap(),
+            serde_json::to_value(initial).unwrap()
+        );
     }
 
     async fn get_options(client: &Client) -> (Status, String) {
