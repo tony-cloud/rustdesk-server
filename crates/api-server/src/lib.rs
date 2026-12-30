@@ -326,6 +326,12 @@ pub async fn build_rocket(figment: Figment) -> Rocket<Build> {
     rocket
 }
 
+async fn record_login(state: &ApiState, id: &str, uuid: &str, token: &utils::Token) {
+    if let Err(err) = state.record_login_host(token, id, uuid).await {
+        log::warn!("Could not record the login host: {err}");
+    }
+}
+
 /// # User Login
 ///
 /// This function is an API endpoint that allows a user to log in without oauth.
@@ -363,9 +369,7 @@ async fn login(
         access_token,
     };
 
-    state
-        .record_device_login(&request.username, &request.id)
-        .await;
+    record_login(state, &request.id, &request.uuid, &access_token).await;
 
     state.check_maintenance().await;
 
@@ -1809,7 +1813,7 @@ async fn oidc_state(
             email,
             info: userinfo,
         } => {
-            state.record_device_login(&username, id).await;
+            record_login(state, id, uuid, &token).await;
             let auth_response = OidcResponse {
                 access_token: token.to_base64(),
                 type_field: "access_token".to_string(),
@@ -3896,6 +3900,109 @@ op = "github"
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    async fn registered_host(sandbox: &Sandbox) -> (ApiState, sqlx::SqlitePool) {
+        let path = sandbox.dir.join("db.sqlite3");
+        let state = ApiState::new_with_db(&path).await;
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"INSERT INTO peer (guid, id, uuid, pk, user, info)
+               VALUES (randomblob(16), '123456789', CAST('host' AS BLOB), randomblob(32), randomblob(16),
+                       '{"hostname":"office","username":"local","os":"macOS 14","ip":"127.0.0.1"}')"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        (state, pool)
+    }
+
+    #[rocket::async_test]
+    async fn login_host_requires_matching_registration_and_preserves_saved_entries() {
+        let sandbox = Sandbox::new("login-host");
+        let (app, pool) = registered_host(&sandbox).await;
+        let state = State::from(&app);
+        state
+            .add_user_scoped(
+                "alice".into(),
+                "test-password".into(),
+                String::new(),
+                0,
+                "Default".into(),
+                state::DEFAULT_TEAM_GUID_BYTES.to_vec(),
+            )
+            .await
+            .unwrap();
+        let request = |uuid: &str| {
+            Json(LoginRequest {
+                username: "alice".into(),
+                password: "test-password".into(),
+                id: "123456789".into(),
+                uuid: BASE64_STANDARD.encode(uuid),
+            })
+        };
+        let owner = || sqlx::query_scalar::<_, Vec<u8>>("SELECT user FROM peer").fetch_one(&pool);
+        let previous = owner().await.unwrap();
+        let token = login(state, request("other")).await.unwrap().access_token;
+        let user = state.find_session(&token).await.unwrap();
+        assert_eq!(owner().await.unwrap(), previous);
+        let book = state
+            .get_ab_personal_guid(user.user_id.clone())
+            .await
+            .unwrap();
+        assert!(state.get_ab_peers(&book).await.unwrap().is_empty());
+
+        login(state, request("host")).await.unwrap();
+        assert_eq!(owner().await.unwrap(), user.user_id);
+        let mut peers = state.get_ab_peers(&book).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&peers).unwrap(),
+            serde_json::json!([{
+                "id": "123456789", "hostname": "office", "username": "local",
+                "platform": "Mac OS", "rdpPort": null
+            }])
+        );
+        let mut saved = peers.pop().unwrap();
+        saved.alias = Some("My Mac".into());
+        saved.tags = Some(vec!["work".into()]);
+        saved.hash = Some("saved".into());
+        let expected = serde_json::json!([saved]);
+        state.add_ab_peer(&book, saved).await.unwrap();
+        login(state, request("host")).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(state.get_ab_peers(&book).await.unwrap()).unwrap(),
+            expected
+        );
+    }
+
+    #[rocket::async_test]
+    async fn oidc_login_host_is_added_when_the_poll_returns_a_token() {
+        let sandbox = Sandbox::new("oidc-host");
+        let (app, _pool) = registered_host(&sandbox).await;
+        let state = State::from(&app);
+        let uuid = BASE64_STANDARD.encode("host");
+        let session = OidcState {
+            id: "123456789".into(),
+            uuid: uuid.clone(),
+            identity: Some(Arc::new(oauth2::oauth_provider::OAuthResponse {
+                issuer: "issuer".into(),
+                subject: "subject".into(),
+                username: "bob".into(),
+                email: String::new(),
+            })),
+            ..Default::default()
+        };
+        state
+            .insert_oidc_session("code".into(), session)
+            .await
+            .unwrap();
+        let reply = oidc_state(state, "code", "123456789", &uuid).await;
+        let token = utils::Token::from_str(reply["access_token"].as_str().unwrap()).unwrap();
+        let user = state.find_session(&token).await.unwrap();
+        let book = state.get_ab_personal_guid(user.user_id).await.unwrap();
+        assert_eq!(state.get_ab_peers(&book).await.unwrap()[0].id, "123456789");
     }
 
     async fn get_options(client: &Client) -> (Status, String) {

@@ -816,10 +816,25 @@ fn json(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"))
 }
 
+fn device_uuid(device: &str) -> Vec<u8> {
+    format!("e2e-{device}").into_bytes()
+}
+
+fn login_body(name: &str, password: &str, device: &str) -> String {
+    use base64::prelude::{Engine as _, BASE64_STANDARD};
+
+    serde_json::json!({
+        "username": name,
+        "password": password,
+        "id": device,
+        "uuid": BASE64_STANDARD.encode(device_uuid(device)),
+    })
+    .to_string()
+}
+
 /// Logs in on the device `device` and returns the access token.
 fn login(server: &Server, name: &str, password: &str, device: &str) -> String {
-    let body =
-        format!(r#"{{"username":"{name}","password":"{password}","id":"{device}","uuid":"ZTJl"}}"#);
+    let body = login_body(name, password, device);
     let (status, answer) = server.http("POST", "/api/login", None, &body);
     assert_eq!(status, 200, "login of {name}: {answer}");
     json(&answer)["access_token"].as_str().unwrap().to_owned()
@@ -902,9 +917,10 @@ async fn a_user_only_gets_what_its_group_gives_access_to() {
         .expect("the database of hbbs");
     for peer in ["PEER_A", "PEER_B", "PEER_C", "PEER_X"] {
         sqlx::query(
-            "INSERT INTO peer (guid, id, uuid, pk, info) VALUES (randomblob(16), ?, randomblob(16), randomblob(32), '{}')",
+            "INSERT INTO peer (guid, id, uuid, pk, info) VALUES (randomblob(16), ?, ?, randomblob(32), '{}')",
         )
         .bind(peer)
+        .bind(device_uuid(peer))
         .execute(&pool)
         .await
         .unwrap();
@@ -1097,7 +1113,7 @@ async fn a_user_only_gets_what_its_group_gives_access_to() {
         "POST",
         "/api/login",
         None,
-        r#"{"username":"alice","password":"pw-alice-123","id":"PEER_A","uuid":"ZTJl"}"#,
+        &login_body("alice", "pw-alice-123", "PEER_A"),
     );
     assert_eq!(
         json(&again)["user"]["admin"],

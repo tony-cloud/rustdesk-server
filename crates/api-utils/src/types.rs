@@ -881,6 +881,8 @@ pub struct AuditConnRecord {
     pub device_name: Option<String>,
     pub controller_id: Option<String>,
     pub controller_name: Option<String>,
+    /// Current hostname of the registered controller, when visible to the caller.
+    pub controller_hostname: Option<String>,
     /// the account that controlled, when the client gave it
     pub user: Option<String>,
     pub conn_type: i32,

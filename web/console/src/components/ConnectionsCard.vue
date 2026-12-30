@@ -84,7 +84,7 @@ Administrators can also purge it (a selection, or everything). A click on a devi
                     <a :href="nativeClientUrl(r.device_id)"
                       :title="t('connect.nativeTitle', { device: r.device_name || r.device_id })"
                       class="font-medium text-indigo-600 hover:underline">{{ r.device_name || r.device_id }}</a>
-                    <div class="font-mono text-xs text-slate-400">{{ r.device_id }}</div>
+                    <div v-if="r.device_name && r.device_name !== r.device_id" class="font-mono text-xs text-slate-400">{{ r.device_id }}</div>
                   </div>
                   <button v-if="webClientAvailable()" type="button" @click="openWebClient(r.device_id)"
                     :title="t('connect.webTitle', { device: r.device_name || r.device_id })"
@@ -96,8 +96,12 @@ Administrators can also purge it (a selection, or everything). A click on a devi
                 </div>
               </td>
               <td class="px-4 py-3">
-                <div class="text-slate-700">{{ r.controller_name || '—' }}</div>
-                <div v-if="r.controller_id" class="font-mono text-xs text-slate-400">{{ r.controller_id }}</div>
+                <div class="text-slate-700">{{ r.controller_hostname || r.controller_id || r.controller_name || '—' }}</div>
+                <div v-if="r.controller_hostname && r.controller_id && r.controller_id !== r.controller_hostname"
+                  class="font-mono text-xs text-slate-400">{{ r.controller_id }}</div>
+                <div v-if="r.controller_name && (r.controller_hostname || r.controller_id)
+                  && r.controller_name !== r.controller_hostname && r.controller_name !== r.controller_id"
+                  class="text-xs text-slate-500">{{ r.controller_name }}</div>
               </td>
               <td class="px-4 py-3 text-slate-600">{{ r.user || '—' }}</td>
               <td class="px-4 py-3">
@@ -160,6 +164,7 @@ interface Connection {
   device_name?: string | null;
   controller_id?: string | null;
   controller_name?: string | null;
+  controller_hostname?: string | null;
   user?: string | null;
   conn_type: number;
   ip?: string | null;
@@ -386,10 +391,12 @@ async function exportCsv() {
     return `"${safe.replace(/"/g, '""')}"`;
   };
   const h = (key: string) => t(`connections.csvHeaders.${key}`);
-  const lines = [['started', 'ended', 'device', 'deviceId', 'controlledFrom', 'user', 'type', 'address', 'note']
-    .map((key) => quote(h(key))).join(',')];
+  const headers = ['started', 'ended', 'device', 'deviceId', 'controlledFrom', 'user', 'type', 'address', 'note'].map(h);
+  headers.push(`${h('controlledFrom')} (${t('admin.fields.hostname')})`, `${h('controlledFrom')} (${t('admin.fields.id')})`);
+  const lines = [headers.map(quote).join(',')];
   for (const r of response.data.data as Connection[]) {
-    lines.push([r.started_at, r.ended_at, r.device_name, r.device_id, r.controller_name, r.user, typeName(r.conn_type), normalizeIp(r.ip), r.note]
+    lines.push([r.started_at, r.ended_at, r.device_name, r.device_id, r.controller_name, r.user, typeName(r.conn_type), normalizeIp(r.ip), r.note,
+      r.controller_hostname, r.controller_id]
       .map(quote).join(','));
   }
   const url = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));

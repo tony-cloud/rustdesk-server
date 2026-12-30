@@ -117,31 +117,44 @@ pub struct IpLocateSettingsStatus {
 
 impl ApiState {
     pub async fn iplocate_enabled(&self) -> bool {
+        !matches!(self.iplocate_enabled_setting().await, Ok(Some(false)))
+    }
+
+    // The console defaults to enabled. Automatic connection lookups need explicit consent.
+    pub async fn iplocate_enabled_setting(&self) -> Result<Option<bool>, sqlx::Error> {
         let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
             .bind(SETTING_ENABLED)
             .fetch_optional(&self.db.pool)
-            .await
-            .ok()
-            .flatten();
-        match raw.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
-            Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => false,
-            _ => true,
-        }
+            .await?;
+        Ok(match raw.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+            Some(v) if matches!(v.as_str(), "false" | "0" | "no" | "off") => Some(false),
+            Some(v) if matches!(v.as_str(), "true" | "1" | "yes" | "on") => Some(true),
+            Some(_) => return Err(sqlx::Error::Protocol("Invalid IPLocate setting".into())),
+            None => None,
+        })
     }
 
     pub async fn iplocate_api_key(&self) -> Option<(String, &'static str)> {
+        self.try_iplocate_api_key()
+            .await
+            .unwrap_or_else(|_| Self::iplocate_env_key())
+    }
+
+    pub async fn try_iplocate_api_key(&self) -> Result<Option<(String, &'static str)>, sqlx::Error> {
         let db_val: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
             .bind(SETTING_API_KEY)
             .fetch_optional(&self.db.pool)
-            .await
-            .ok()
-            .flatten();
+            .await?;
         if let Some(key) = db_val
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
         {
-            return Some((key, "database"));
+            return Ok(Some((key, "database")));
         }
+        Ok(Self::iplocate_env_key())
+    }
+
+    fn iplocate_env_key() -> Option<(String, &'static str)> {
         if let Ok(env_val) = std::env::var(ENV_API_KEY) {
             let trimmed = env_val.trim().to_string();
             if !trimmed.is_empty() {
@@ -321,7 +334,7 @@ impl ApiState {
         .execute(&self.db.pool)
         .await;
         if let Err(err) = res {
-            log::warn!("Failed to cache IP geolocation for {normalized}: {err}");
+            log::warn!("Failed to cache IP geolocation: {err}");
             return;
         }
         let prune_before = now - IP_GEO_CACHE_PRUNE_SECS;
@@ -431,13 +444,22 @@ mod tests {
 
         let initial = state.iplocate_settings_status().await;
         assert!(initial.enabled);
+        assert_eq!(state.iplocate_enabled_setting().await.unwrap(), None);
         assert_eq!(initial.cache_ttl_hours, 24);
+
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'invalid')")
+            .bind(SETTING_ENABLED)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        assert!(state.iplocate_enabled_setting().await.is_err());
 
         let updated = state
             .set_iplocate_settings(Some(false), Some("test-key-123".to_string()), false, false)
             .await
             .unwrap();
         assert!(!updated.enabled);
+        assert_eq!(state.iplocate_enabled_setting().await.unwrap(), Some(false));
         assert!(updated.has_api_key);
         assert_eq!(updated.api_key_source, "database");
 
@@ -446,6 +468,7 @@ mod tests {
             .await
             .unwrap();
         assert!(cleared.enabled);
+        assert_eq!(state.iplocate_enabled_setting().await.unwrap(), Some(true));
         assert_eq!(cleared.cached_entries, 0);
         if std::env::var(ENV_API_KEY)
             .ok()

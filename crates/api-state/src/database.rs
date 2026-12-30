@@ -3137,6 +3137,7 @@ impl Database {
 
     /// Remembers that `username` is logged in on the device `device_id`: the device then belongs to that user, and
     /// is shown to the users that may reach the group of that user.
+    #[cfg(test)]
     pub async fn set_peer_owner(&self, username: &str, device_id: &str) {
         if device_id.is_empty() {
             return;

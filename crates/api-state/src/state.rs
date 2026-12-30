@@ -804,8 +804,68 @@ impl ApiState {
     }
 
     /// Records that a user logged in on a device: the device is then theirs.
+    #[cfg(test)]
     pub async fn record_device_login(&self, username: &str, device_id: &str) {
         self.db.set_peer_owner(username, device_id).await
+    }
+
+    pub async fn record_login_host(
+        &self,
+        token: &Token,
+        id: &str,
+        uuid: &str,
+    ) -> Result<(), sqlx::Error> {
+        use base64::prelude::{Engine as _, BASE64_STANDARD};
+        use sqlx::types::Json;
+
+        let Ok(uuid) = BASE64_STANDARD.decode(uuid) else {
+            return Ok(());
+        };
+        if id.is_empty() || uuid.is_empty() {
+            return Ok(());
+        }
+        let lifetime = self.db.session_lifetime_hours().await;
+        let mut tx = self.db.pool.begin().await?;
+        let host: Option<(Vec<u8>, UserId, Json<utils::PeerInfo>)> = sqlx::query_as(
+            "UPDATE peer SET user = u.guid, team_guid = COALESCE(peer.team_guid, u.team)
+             FROM api_session s JOIN user u ON u.guid = s.user AND u.status = 1
+             WHERE s.token_hash = ?
+               AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?))
+               AND peer.id = ? COLLATE BINARY AND peer.uuid = ? AND peer.status = 1
+             RETURNING guid, user, info",
+        )
+        .bind(Database::token_hash(token))
+        .bind(lifetime)
+        .bind(id)
+        .bind(uuid)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((peer, owner, Json(info))) = host else {
+            return tx.rollback().await;
+        };
+        let platform = match crate::dashboard::normalize_os_label(info.os.as_deref()) {
+            "macOS" => "Mac OS",
+            "Unreported" | "Other" => "",
+            label => label,
+        };
+        let entry = serde_json::json!({
+            "id": id, "hostname": info.hostname, "username": info.username, "platform": platform,
+        });
+        // A saved entry may already have a custom name or a pinned key.
+        sqlx::query(
+            "INSERT INTO ab_peer (guid, ab, peer, id, note, info)
+             SELECT ?, a.guid, p.guid, p.id, '', ?
+             FROM peer p JOIN ab a ON a.owner = p.user AND a.personal = 1
+             WHERE p.guid = ? AND p.user = ?
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(uuid::Uuid::new_v4().as_bytes().as_slice())
+        .bind(Json(entry))
+        .bind(peer)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 
     /// Sets the groups a group may connect to and the groups that may connect to it (uuids or names).
@@ -1425,6 +1485,57 @@ mod session_tests {
             let summary = state.dashboard_summary(&who).await.unwrap();
             assert_eq!(summary.active_connections, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn audit_conn_searches_only_visible_controller_hostnames() {
+        let state = state_with_user(&temp_db("audit-hostnames")).await;
+        let (_, Some((alice, _, _))) = state.db.find_user_by_name("alice").await else {
+            panic!("expected seeded alice");
+        };
+        sqlx::query(
+            r#"INSERT INTO peer (guid, id, uuid, pk, info, "user") VALUES
+               (randomblob(16), 'host', X'11', X'21', '{"hostname":"desktop"}', ?1),
+               (randomblob(16), '123', X'12', X'22', '{"hostname":"work-laptop"}', ?1),
+               (randomblob(16), '456', X'13', X'23', '{"hostname":"private-laptop"}', randomblob(16))"#,
+        )
+        .bind(&alice)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"INSERT INTO conn_history (guid, device_id, conn_id, session_id, controller_id, controller_name, "user") VALUES
+               (randomblob(16), 'host', 1, '1', '123', 'operator', ?1),
+               (randomblob(16), 'host', 2, '2', '456', 'guest', ?1),
+               (randomblob(16), 'host', 3, '3', '12', 'visitor', ?1)"#,
+        )
+        .bind(&alice)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+
+        let (total, rows) = state
+            .audit_conn_list(Some(&alice), Some("laptop"), None, None, 0, 20)
+            .await;
+        assert_eq!((total, rows.len()), (1, 1));
+        assert_eq!(rows[0].controller_hostname.as_deref(), Some("work-laptop"));
+        assert_eq!(rows[0].controller_name.as_deref(), Some("operator"));
+        assert_eq!(rows[0].user.as_deref(), Some("alice"));
+        let (total, rows) = state
+            .audit_conn_list(Some(&alice), Some("desktop"), None, None, 0, 20)
+            .await;
+        assert_eq!((total, rows.len()), (3, 3));
+        for row in rows {
+            assert_eq!(row.device_name.as_deref(), Some("desktop"));
+            if row.controller_id.as_deref() != Some("123") {
+                assert!(row.controller_hostname.is_none());
+            }
+        }
+        let (total, rows) = state
+            .audit_conn_list(None, Some("private-laptop"), None, None, 0, 20)
+            .await;
+        assert_eq!((total, rows.len()), (1, 1));
+        assert_eq!(rows[0].controller_hostname.as_deref(), Some("private-laptop"));
     }
 
     #[tokio::test]

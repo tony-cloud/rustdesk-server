@@ -123,8 +123,8 @@ pub(crate) fn parse_iplocate_response(
     body: &serde_json::Value,
     now: i64,
 ) -> Option<IpGeoRecord> {
-    if let Some(err) = body.get("error").and_then(|v| v.as_str()) {
-        log::warn!("IPLocate API returned error for {ip}: {err}");
+    if body.get("error").is_some_and(|v| v.is_string()) {
+        log::warn!("IPLocate API returned an error");
         return None;
     }
 
@@ -262,23 +262,23 @@ async fn fetch_from_iplocate(ip: &str, api_key: Option<&str>) -> FetchOutcome {
     let resp = match req.send().await {
         Ok(r) => r,
         Err(err) => {
-            log::warn!("IPLocate lookup request failed for {ip}: {err}");
+            log::warn!("IPLocate lookup request failed: {}", err.without_url());
             return FetchOutcome::Unavailable;
         }
     };
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        log::warn!("IPLocate API rate limited (HTTP 429) while looking up {ip}");
+        log::warn!("IPLocate API rate limited (HTTP 429)");
         return FetchOutcome::RateLimited;
     }
     if !status.is_success() {
-        log::warn!("IPLocate API returned HTTP {} for {ip}", status.as_u16());
+        log::warn!("IPLocate API returned HTTP {}", status.as_u16());
         return FetchOutcome::Unavailable;
     }
     let body = match resp.json::<serde_json::Value>().await {
         Ok(v) => v,
         Err(err) => {
-            log::warn!("IPLocate API JSON parse failed for {ip}: {err}");
+            log::warn!("IPLocate API JSON parse failed: {}", err.without_url());
             return FetchOutcome::Unavailable;
         }
     };
@@ -290,6 +290,98 @@ async fn fetch_from_iplocate(ip: &str, api_key: Option<&str>) -> FetchOutcome {
         Some(record) => FetchOutcome::Found(record),
         None => FetchOutcome::Unavailable,
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectionGeoRequest {
+    ip: String,
+}
+
+#[derive(Default, Serialize)]
+struct ConnectionGeo {
+    ip: String,
+    city: String,
+    subdivision: String,
+    country: String,
+    country_code: String,
+}
+
+fn public_connection_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+
+    if utils::is_private_or_special_ip(&ip.to_string()) {
+        return false;
+    }
+    match ip {
+        // Exclude protocol assignments, deprecated relays and benchmarking networks.
+        IpAddr::V4(addr) => !matches!(
+            addr.octets(),
+            [192, 0, 0, _] | [192, 88, 99, _] | [198, 18..=19, _, _]
+        ),
+        IpAddr::V6(addr) => {
+            let [first, second, ..] = addr.segments();
+            // Only global unicast, excluding special assignments, 6to4 and documentation.
+            (0x2000..=0x3fff).contains(&first)
+                && !(first == 0x2001 && second <= 0x1ff)
+                && first != 0x2002
+                && !(first == 0x3fff && second <= 0xfff)
+        }
+    }
+}
+
+async fn connection_geo(state: &ApiState, raw: &str) -> ConnectionGeo {
+    let Some(addr) = utils::parse_canonical_ip(raw) else {
+        return ConnectionGeo::default();
+    };
+    let empty = ConnectionGeo {
+        ip: addr.to_string(),
+        ..Default::default()
+    };
+    if !public_connection_ip(addr) {
+        return empty;
+    }
+    let Ok(enabled) = state.iplocate_enabled_setting().await else {
+        return empty;
+    };
+    if enabled == Some(false) {
+        return empty;
+    }
+    let record = if let Some(hit) = state.get_cached_ip_geo(&empty.ip).await {
+        hit
+    } else {
+        let Ok(key) = state.try_iplocate_api_key().await else {
+            return empty;
+        };
+        if enabled != Some(true) && key.is_none() {
+            return empty;
+        }
+        let api_key = key.as_ref().map(|(key, _)| key.as_str());
+        let FetchOutcome::Found(record) = fetch_from_iplocate(&empty.ip, api_key).await else {
+            return empty;
+        };
+        state.put_cached_ip_geo(&record).await;
+        record
+    };
+    ConnectionGeo {
+        ip: empty.ip,
+        city: record.city,
+        subdivision: record.subdivision,
+        country: record.country,
+        country_code: record.country_code,
+    }
+}
+
+#[post("/api/ip-geo/connection", format = "application/json", data = "<req>")]
+async fn lookup_connection_geo(
+    state: &State<ApiState>,
+    user: AuthenticatedUser,
+    req: Json<ConnectionGeoRequest>,
+) -> Result<Json<ConnectionGeo>, Status> {
+    if !user.info.is_interactive() {
+        return Err(Status::Forbidden);
+    }
+    Ok(Json(connection_geo(state, &req.ip).await))
 }
 
 #[post("/api/ip-geo/lookup", format = "application/json", data = "<req>")]
@@ -402,6 +494,7 @@ pub fn mount(rocket: Rocket<Build>) -> Rocket<Build> {
         "/",
         routes![
             lookup_ip_geo,
+            lookup_connection_geo,
             get_iplocate_settings,
             update_iplocate_settings
         ],
@@ -411,7 +504,94 @@ pub fn mount(rocket: Rocket<Build>) -> Rocket<Build> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rocket::{http::Header, local::asynchronous::Client};
     use serde_json::json;
+
+    #[rocket::async_test]
+    async fn connection_geo_requires_auth_and_returns_only_coarse_public_location() {
+        let path = std::env::temp_dir().join(format!("geo-{}.sqlite3", uuid::Uuid::new_v4()));
+        let state = ApiState::new_with_db(&path).await;
+        for ip in ["8.8.8.8", "192.168.0.1", "198.18.0.1", "fc00::1"] {
+            state
+                .put_cached_ip_geo(&IpGeoRecord {
+                    ip: ip.into(),
+                    city: "Mountain View".into(),
+                    subdivision: "California".into(),
+                    country: "United States".into(),
+                    country_code: "US".into(),
+                    org: "Hidden".into(),
+                    ..Default::default()
+                })
+                .await;
+        }
+        state
+            .add_user(utils::AddUserRequest {
+                name: "geo-admin".into(),
+                password: "test-password".into(),
+                confirm_password: "test-password".into(),
+                email: "geo-admin@example.invalid".into(),
+                is_admin: true,
+                group_name: "Default".into(),
+                role: None,
+                team_guid: None,
+            })
+            .await
+            .unwrap();
+        let (_, token) = state
+            .user_login(
+                &"geo-admin".to_string(),
+                state::UserPasswordInfo::from_password("test-password"),
+                true,
+            )
+            .await
+            .unwrap();
+        let key = state
+            .create_api_key(
+                &state.find_session(&token).await.unwrap(),
+                &serde_json::from_value(json!({"name":"test","scopes":["peers:read"]})).unwrap(),
+                false,
+            )
+            .await
+            .unwrap();
+        let client = Client::tracked(mount(rocket::build().manage(state)))
+            .await
+            .unwrap();
+        let request = || {
+            client
+                .post("/api/ip-geo/connection")
+                .json(&json!({"ip":"[::ffff:8.8.8.8]:21116"}))
+        };
+        assert_eq!(request().dispatch().await.status(), Status::Unauthorized);
+        let denied = request()
+            .header(Header::new("X-API-Key", key.secret))
+            .dispatch()
+            .await;
+        assert_eq!(denied.status(), Status::Forbidden);
+        drop(denied);
+        let hit = request()
+            .header(Header::new(
+                "Authorization",
+                format!("Bearer {}", token.to_base64()),
+            ))
+            .dispatch()
+            .await;
+        assert_eq!(
+            hit.into_json::<serde_json::Value>().await.unwrap(),
+            json!({"ip":"8.8.8.8", "city":"Mountain View", "subdivision":"California",
+                   "country":"United States", "country_code":"US"})
+        );
+        let state = client.rocket().state::<ApiState>().unwrap();
+        for raw in ["::ffff:192.168.0.1", "198.18.0.1", "fc00::1", "invalid"] {
+            assert!(connection_geo(state, raw).await.city.is_empty());
+        }
+        state
+            .set_iplocate_settings(Some(false), Some("key".into()), false, false)
+            .await
+            .unwrap();
+        assert!(connection_geo(state, "8.8.8.8").await.city.is_empty());
+        drop(client);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn parses_full_iplocate_intelligence_payload() {

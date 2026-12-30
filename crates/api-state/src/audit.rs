@@ -274,11 +274,15 @@ impl ApiState {
         limit: u32,
     ) -> (u32, Vec<AuditConnRecord>) {
         let filter = r#"
+            LEFT JOIN peer p ON p.id = a.device_id
+            LEFT JOIN peer c ON c.id = a.controller_id COLLATE BINARY
+                            AND (?1 IS NULL OR c."user" = ?1) AND json_valid(c.info)
             WHERE (?1 IS NULL OR a."user" = ?1)
               AND (?2 IS NULL OR a.device_id LIKE ?2 OR a.controller_id LIKE ?2 OR a.controller_name LIKE ?2
                    OR a.ip LIKE ?2 OR a.note LIKE ?2
                    OR (SELECT name FROM "user" WHERE guid = a."user") LIKE ?2
-                   OR (SELECT json_extract(info, '$.hostname') FROM peer WHERE id = a.device_id LIMIT 1) LIKE ?2)
+                   OR json_extract(p.info, '$.hostname') LIKE ?2
+                   OR json_extract(c.info, '$.hostname') LIKE ?2)
               AND (?3 IS NULL OR a.started_at >= ?3)
               AND (?4 IS NULL OR a.started_at < date(?4, '+1 day'))"#;
         let q = q.filter(|q| !q.is_empty()).map(|q| format!("%{q}%"));
@@ -301,8 +305,9 @@ impl ApiState {
             r#"SELECT a.guid, a.device_id, a.session_id, a.controller_id, a.controller_name, a.conn_type, a.ip, a.note,
                       a.started_at, COALESCE(a.ended_at, {}) AS ended_at,
                       (SELECT name FROM "user" WHERE guid = a."user") AS user_name,
-                      json_extract(p.info, '$.hostname') AS device_name
-               FROM conn_history a LEFT JOIN peer p ON p.id = a.device_id {filter}
+                      json_extract(p.info, '$.hostname') AS device_name,
+                      NULLIF(trim(json_extract(c.info, '$.hostname')), '') AS controller_hostname
+               FROM conn_history a {filter}
                ORDER BY a.started_at DESC, a.guid DESC LIMIT ?5 OFFSET ?6"#,
             offline_end_sql()
         )))
@@ -335,6 +340,7 @@ impl ApiState {
                         device_name: row.get("device_name"),
                         controller_id,
                         controller_name: row.get("controller_name"),
+                        controller_hostname: row.get("controller_hostname"),
                         user: row.get("user_name"),
                         conn_type,
                         ip: row
