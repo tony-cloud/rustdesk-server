@@ -131,6 +131,11 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
     assert_eq!(predecessor_72["catalog_sha256"], CATALOG_72_SHA256);
     assert_eq!(predecessor_72["revision"], "9007199254740993");
     assert_eq!(predecessor_72["disposition"], "active");
+    let predecessor_136 =
+        check_snapshot(&fixture["predecessor_136_snapshot"], &signer.public).unwrap();
+    assert_eq!(predecessor_136["catalog_sha256"], CATALOG_136_SHA256);
+    assert_eq!(predecessor_136["revision"], "9007199254740993");
+    assert_eq!(predecessor_136["disposition"], "active");
     let mut rules = ResolvedRules::default();
     let template = Scope::parse("template", crate::policy::store::DEFAULT_TEMPLATE_ID).unwrap();
     let device = Scope::parse("device", GUID).unwrap();
@@ -144,6 +149,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
                 "follow-remote-cursor": true,
                 "lang": "default", "peer-sorting": "Status", "relay-fallback-delay": 0.3,
                 "reverse-mouse-wheel": false, "scroll-style": "scrolledge",
+                "show-connection-ip": true,
                 "show-monitors-toolbar": true, "show-remote-cursor": true, "sync-ab-tags": true,
                 "theme": "system", "use-texture-render": false, "view-style": "adaptive", "zoom-cursor": true},
             "enforced": {},
@@ -178,6 +184,7 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
                 "follow-remote-window": false,
                 "image-quality": "balanced", "keep-awake-during-incoming-sessions": false,
                 "lock-after-session-end": true, "one-way-clipboard-redirection": true, "one-way-file-transfer": true,
+                "mask-connection-ip": true, "show-connection-location": false,
                 "peer-card-ui-type": "2", "privacy-mode": false, "show-quality-monitor": true,
                 "swap-left-right-mouse": true, "trackpad-speed": 1000,
                 "sync-ab-with-recent-sessions": false, "sync-init-clipboard": false, "terminal-persistent": false,
@@ -237,20 +244,28 @@ fn policy_shared_wire_matches_signed_bytes_and_rejects_tampering() {
         serde_json::to_value(predecessor_72_revocation).unwrap(),
         fixture["predecessor_72_revocation"]
     );
+    let predecessor_136_revocation =
+        check_snapshot(&fixture["predecessor_136_revocation"], &signer.public).unwrap();
+    assert_eq!(
+        predecessor_136_revocation["catalog_sha256"],
+        CATALOG_136_SHA256
+    );
+    assert_eq!(predecessor_136_revocation["revision"], "9007199254740994");
+    assert_eq!(predecessor_136_revocation["disposition"], "revoked");
 }
 
 #[test]
 fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() {
     let catalog = catalog().unwrap();
     assert_eq!(catalog.schema_version, 1);
-    assert_eq!(catalog.entries.len(), 149);
+    assert_eq!(catalog.entries.len(), 152);
     assert_eq!(
         catalog
             .entries
             .iter()
             .filter(|entry| !entry.modes.is_empty())
             .count(),
-        136
+        139
     );
     let check = |input| {
         serde_json::from_value::<Rules>(input)
@@ -279,6 +294,23 @@ fn policy_session_rules_reject_defaults_opposite_polarity_and_string_booleans() 
     assert!(!check(
         json!({"defaults": {"app-name": "Other"}, "enforced": {}})
     ));
+    for key in [
+        "show-connection-ip",
+        "mask-connection-ip",
+        "show-connection-location",
+    ] {
+        let entry = catalog.entry(key).unwrap();
+        assert_eq!(entry.classification, "runtime");
+        assert_eq!(entry.value_type, "boolean");
+        assert_eq!(entry.platforms, ["windows", "macos", "linux"]);
+        assert_eq!(entry.details["domain"], "local-ui");
+        assert_eq!(entry.details["effect"], "next-connection");
+        for value in [true, false] {
+            assert!(check(json!({"defaults": {(key): value}, "enforced": {}})));
+            assert!(check(json!({"defaults": {}, "enforced": {(key): value}})));
+        }
+        assert!(!check(json!({"defaults": {(key): "Y"}, "enforced": {}})));
+    }
     for (key, allowed, domain, effect) in [
         (
             "allow-auto-record-incoming",
@@ -946,6 +978,8 @@ async fn policy_catalog_upgrade_syncs_existing_enrollments_and_preserves_revocat
         (CATALOG_59_SHA256, Some(41_i64)),
         (CATALOG_72_SHA256, None),
         (CATALOG_72_SHA256, Some(41_i64)),
+        (CATALOG_136_SHA256, None),
+        (CATALOG_136_SHA256, Some(41_i64)),
     ] {
         let temp = Sandbox::new();
         let state = temp.state().await;

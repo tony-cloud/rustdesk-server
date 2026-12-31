@@ -29,6 +29,10 @@
       </label>
     </div>
 
+    <p class="text-sm text-gray-600">
+      {{ t('policy.editor.defaultsHelp') }}
+      <span v-if="scope.kind === 'group'">{{ t('policy.editor.groupHelp') }}</span>
+    </p>
     <div class="overflow-x-auto rounded-lg border border-gray-200">
       <table class="w-full divide-y divide-gray-200 text-sm">
         <thead class="bg-gray-50 text-left text-gray-600">
@@ -43,6 +47,9 @@
             <th scope="row" class="min-w-52 px-4 py-3 text-left">
               {{ entryLabel(entry) }}
               <code class="mt-1 block break-all text-xs font-normal text-gray-600">{{ entry.key }}</code>
+              <p v-if="entry.modes.length" class="mt-1 break-words text-xs font-normal text-gray-700">
+                {{ t('policy.editor.clientDefault', { value: clientDefault(entry) }) }}
+              </p>
             </th>
             <td class="min-w-40 px-4 py-3">
               <div>{{ classLabel(entry.classification) }}</div>
@@ -50,9 +57,9 @@
                 {{ entry.platforms.map(value => platforms[value] ?? value).join(', ') || t('policy.editor.noPlatform') }}
                 <span v-if="effectLabel(entry.effect)"> · {{ effectLabel(entry.effect) }}</span>
               </div>
-              <p v-if="entry.reason" class="mt-1 text-xs text-gray-600">{{ entryReason(entry.reason) }}</p>
+              <p v-if="entryHelp(entry)" class="mt-1 text-xs text-gray-600">{{ entryHelp(entry) }}</p>
             </td>
-            <td v-for="mode in modes" :key="mode" class="min-w-36 px-4 py-3">
+            <td v-for="mode in modes" :key="mode" class="min-w-52 px-4 py-3">
               <template v-if="entry.modes.includes(mode === 'defaults' ? 'default' : 'enforced')">
                 <input
                   v-if="entry.numeric_range"
@@ -62,7 +69,7 @@
                   :step="1 / entry.numeric_range.scale"
                   :value="rules[mode][entry.key] ?? ''"
                   :aria-label="t('policy.editor.modeFor', { mode: modeLabel(mode), label: entryLabel(entry) })"
-                  :placeholder="t('policy.editor.inherit')"
+                  :placeholder="inheritLabel(entry, mode)"
                   :disabled="busy"
                   class="field w-full"
                   @change="setNumber(entry, mode, $event)"
@@ -73,7 +80,7 @@
                     maxlength="1024"
                     :value="rules[mode][entry.key] ?? ''"
                     :aria-label="t('policy.editor.modeFor', { mode: modeLabel(mode), label: entryLabel(entry) })"
-                    :placeholder="t('policy.editor.inherit')"
+                    :placeholder="entry.key in rules[mode] ? t('policy.values.empty') : inheritLabel(entry, mode)"
                     :disabled="busy"
                     class="field w-full min-w-0"
                     @change="setText(entry, mode, $event)"
@@ -94,16 +101,16 @@
                   :value="selectValue(entry, mode)"
                   :aria-label="t('policy.editor.modeFor', { mode: modeLabel(mode), label: entryLabel(entry) })"
                   :disabled="busy"
-                  class="field w-full"
+                  class="field w-full min-w-max"
                   @change="setValue(entry, mode, $event)"
                 >
-                  <option value="inherit">{{ t('policy.editor.inherit') }}</option>
+                  <option value="inherit">{{ inheritLabel(entry, mode) }}</option>
                   <option v-for="(value, index) in entry.allowed_values" :key="index" :value="String(index)">
                     {{ formatValue(value, entry) }}
                   </option>
                 </select>
-                <div v-if="inherited[mode][entry.key]" class="mt-1 text-xs text-gray-600">
-                  {{ t('policy.editor.inheritedFrom', {
+                <div v-if="inherited[mode][entry.key]" class="mt-1 break-all text-xs text-gray-600">
+                  {{ t(parentLabel(entry, mode), {
                     value: formatValue(inherited[mode][entry.key].value, entry),
                     source: sourceName(inherited[mode][entry.key].scope),
                   }) }}
@@ -143,7 +150,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { t } from '@/i18n'
+import { t, tMap } from '@/i18n'
+import { clientDefault } from './clientDefaults'
 import {
   allowsValue, categoryLabel, classKeys, classLabel, effectLabel, entryLabel, entryReason,
   formatValue, isFreeText, modeLabel, modes, platforms, sourceLabel, time,
@@ -202,6 +210,25 @@ function sourceName(scope: Scope): string {
       : t('policy.scopes.templatePrefix', { name: template.name })
   }
   return props.groups.find(group => group.id === scope.id)?.name ?? t('policy.scopes.groupShort')
+}
+
+function entryHelp(entry: CatalogEntry): string {
+  return tMap('policy.help', entry.key, entryReason(entry.reason))
+}
+
+function parentLabel(entry: CatalogEntry, mode: Mode): string {
+  if (entry.key in rules.value[mode]) return 'policy.editor.overrides'
+  return props.scope.kind === 'group' ? 'policy.editor.globalFallback' : 'policy.editor.inheritedFrom'
+}
+
+function inheritLabel(entry: CatalogEntry, mode: Mode): string {
+  if (props.scope.kind === 'group') return t('policy.editor.inheritByDevice')
+  const parent = props.inherited[mode][entry.key]
+  if (!parent && mode === 'enforced') return t('policy.editor.inheritEnforced')
+  // Long text and platform-specific defaults are shown in the row.
+  if (isFreeText(entry) || (!parent && entry.key === 'use-texture-render')) return t('policy.editor.inherit')
+  const value = parent ? formatValue(parent.value, entry) : clientDefault(entry)
+  return t('policy.editor.inheritValue', { value })
 }
 
 function selectValue(entry: CatalogEntry, mode: Mode): string {

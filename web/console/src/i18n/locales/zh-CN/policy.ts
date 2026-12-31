@@ -1,6 +1,6 @@
 import type { Messages } from '@/i18n'
 
-/** Simplified Chinese strings for Managed Settings (policy) console and all 149 catalog settings. */
+/** Simplified Chinese strings for the Managed Settings console and catalog. */
 export default {
   policy: {
     viewsLabel: '受管配置视图',
@@ -118,10 +118,19 @@ export default {
       settingCol: '配置项',
       availabilityCol: '可用性与生效时机',
       noPlatform: '未指定平台',
+      defaultsHelp: '选择「继承上级」时，优先使用上级策略。客户端默认值指桌面端未配置时的初始值，设备实际使用的值还受本地设置和构建时固定配置的影响。',
+      groupHelp: '每台设备使用的指定模板或默认模板可能会覆盖此分组中显示的全局策略值。',
+      inheritByDevice: '继承（因设备而异）',
+      globalFallback: '{source} · {value}',
+      clientDefault: '客户端默认值 · {value}',
+      unknownDefault: '未指定',
       inherit: '继承上级',
+      inheritValue: '继承（{value}）',
+      inheritEnforced: '不强制',
       clearToInherit: '清除并继承上级',
       modeFor: '{label} 的{mode}',
       inheritedFrom: '继承自 {source}：{value}',
+      overrides: '已覆盖 {source} 的设置（{value}）',
       noMatch: '没有符合筛选条件的配置项。',
       previewTitle: '生效策略预览',
       previewHelp: '优先级顺序：单设备规则 > 策略分组 > 分配的配置模板（或服务器默认模板） > 全局规则。仅在客户端本地未设置时采用「默认值」；构建时固化的客户端选项优先于受管策略。',
@@ -408,11 +417,28 @@ export default {
       Android: 'Android 专用',
       Windows: 'Windows 专用',
     },
+    clientDefaults: {
+      whitelist: '不限制 IP 地址',
+      'id-whitelist': '不限制设备 ID',
+      'conn-type': '允许双向连接',
+      'video-save-directory': '优先使用「视频」或「影片」目录下的应用文件夹',
+      'windows-service-video-save-directory': '%SystemDrive%\\ProgramData\\<应用名>\\recording',
+      'use-texture-render': 'Flutter 桌面端在 Linux 和 Windows 10 及以上版本默认开启，在 macOS 和旧版 Windows 默认关闭。',
+      'relay-server': '未指定中继服务器',
+      'preset-device-name': '系统主机名',
+      'preset-device-username': '系统用户名',
+    },
+    help: {
+      'show-connection-ip': '在被控端连接管理器的传入连接卡片上显示主控端的 IP 地址。',
+      'mask-connection-ip': '显示 IP 地址时，隐藏 IPv4 地址的最后一段（如 120.200.18.*）或 IPv6 地址 /64 前缀后的接口标识。',
+      'show-connection-location': '如果能获取主控端的大致位置，在被控端的传入连接卡片上显示该位置。',
+    },
     values: {
       on: '开启',
       off: '关闭',
       deny: '禁止',
       empty: '（留空）',
+      hidden: '（已隐藏）',
       seconds: '{value} 秒',
       minutes: '{value} 分钟',
       bigTiles: '大图标卡片',
@@ -520,6 +546,9 @@ export default {
       'sync-ab-with-recent-sessions': '将最近会话同步到地址簿',
       'sync-ab-tags': '自动排序地址簿标签',
       'filter-ab-by-intersection': '按标签交集筛选地址簿',
+      'show-connection-ip': '显示连接 IP 地址',
+      'mask-connection-ip': '隐藏部分连接 IP 地址',
+      'show-connection-location': '显示连接位置',
       'use-texture-render': '使用纹理渲染（Texture Render）',
       'enable-tcp-punch': '启用 TCP 打洞直连',
       'enable-udp-punch': '启用 UDP 打洞直连',

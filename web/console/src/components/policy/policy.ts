@@ -228,6 +228,9 @@ export function formatValue(value: PolicyValue, entry?: CatalogEntry): string {
     return uiMap[String(value)] ?? String(value)
   }
   if (typeof value === 'string' && value === '') return t('policy.values.empty')
+  if (entry && isFreeText(entry) && typeof value === 'string') {
+    return entry.key.endsWith('password') ? t('policy.values.hidden') : value
+  }
   if (typeof value === 'boolean') return value ? t('policy.values.on') : t('policy.values.off')
   if (typeof value === 'string' && entry && entry.key !== 'lang') {
     return tMap('policy.values.enums', value, value)
