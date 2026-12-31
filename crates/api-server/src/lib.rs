@@ -602,11 +602,11 @@ async fn audit_conn_active(
     user: AuthenticatedUser,
     id: &str,
     session_id: &str,
-    #[allow(unused_variables)] conn_type: Option<u32>,
+    conn_type: Option<u32>,
 ) -> Json<Option<String>> {
     Json(
         state
-            .audit_conn_active_guid(&user.info.user_id, id, session_id)
+            .audit_conn_active_guid(&user.info.user_id, id, session_id, conn_type)
             .await,
     )
 }

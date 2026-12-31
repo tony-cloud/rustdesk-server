@@ -209,30 +209,27 @@ impl ApiState {
         user_id: &UserId,
         device_id: &str,
         session_id: &str,
+        conn_type: Option<u32>,
     ) -> Option<String> {
-        let mut conn = self.db.pool.acquire().await.ok()?;
-        let row = sqlx::query(
-            r#"SELECT guid, "user" FROM conn_history WHERE device_id = ? AND session_id = ?
-               ORDER BY started_at DESC LIMIT 1"#,
+        // The server reuses the pre-authentication row when the device reports the real session ID.
+        if session_id.is_empty() || session_id == "0" {
+            return None;
+        }
+        // The default type is 0 until the device reports the controller and type together.
+        let guid: Vec<u8> = sqlx::query_scalar(
+            r#"UPDATE conn_history SET "user" = ?1 WHERE guid = (
+                   SELECT guid FROM conn_history WHERE device_id = ?2 AND session_id = ?3
+                     AND (?4 IS NULL OR (controller_id IS NOT NULL AND conn_type = ?4))
+                   ORDER BY started_at DESC LIMIT 1)
+               AND ("user" IS NULL OR "user" = ?1) RETURNING guid"#,
         )
+        .bind(user_id)
         .bind(device_id)
         .bind(session_id)
-        .fetch_optional(&mut *conn)
+        .bind(conn_type)
+        .fetch_optional(&self.db.pool)
         .await
         .ok()??;
-        let guid: Vec<u8> = row.get("guid");
-        let owner: Option<Vec<u8>> = row.get("user");
-        match owner {
-            Some(owner) if &owner != user_id => return None,
-            Some(_) => {}
-            None => {
-                let _ = sqlx::query(r#"UPDATE conn_history SET "user" = ? WHERE guid = ?"#)
-                    .bind(user_id)
-                    .bind(&guid)
-                    .execute(&mut *conn)
-                    .await;
-            }
-        }
         guid_into_uuid(guid)
     }
 

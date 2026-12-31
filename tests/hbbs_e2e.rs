@@ -531,9 +531,14 @@ async fn a_connection_is_recorded_with_its_note() {
     let session = u64::MAX;
 
     // what the controlled device sends: the connection, then who controls, then the end
-    assert_eq!(post(&format!(r#"{{"id":"DEV1","uuid":"dXVpZA==","conn_id":1,"session_id":{session},"nonce":"n1","action":"new","ip":"10.0.0.5"}}"#)).0, 200);
+    let new_connection = r#"{"id":"DEV1","uuid":"dXVpZA==","conn_id":1,"session_id":0,"nonce":"n1","action":"new","ip":"10.0.0.5"}"#;
+    assert_eq!(post(new_connection).0, 200);
     // a retried post is applied once
-    assert_eq!(post(&format!(r#"{{"id":"DEV1","uuid":"dXVpZA==","conn_id":1,"session_id":{session},"nonce":"n1","action":"new","ip":"10.0.0.5"}}"#)).0, 200);
+    assert_eq!(post(new_connection).0, 200);
+    let pending = "/api/audit/conn/active?id=DEV1&session_id=0&conn_type=0";
+    let (status, answer) = server.http("GET", pending, Some(&bob), "");
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(audit_json(&answer), serde_json::Value::Null);
     assert_eq!(post(&format!(r#"{{"id":"DEV1","uuid":"dXVpZA==","conn_id":1,"session_id":{session},"nonce":"n2","peer":["CTRL","Alice PC"],"type":0}}"#)).0, 200);
     // an unknown device, and a device that sends nothing useful, leave no trace
     assert_eq!(
@@ -578,7 +583,13 @@ async fn a_connection_is_recorded_with_its_note() {
     );
 
     // the controlling client asks for the guid of the session (with its token), then leaves a note at the end
-    let path = format!("/api/audit/conn/active?id=DEV1&session_id={session}&conn_type=0");
+    let legacy = format!("/api/audit/conn/active?id=DEV1&session_id={session}");
+    let path = format!("{legacy}&conn_type=0");
+    let terminal = format!("{legacy}&conn_type=4");
+    assert_eq!(
+        audit_json(&server.http("GET", &terminal, Some(&bob), "").1),
+        serde_json::Value::Null
+    );
     assert_eq!(
         server.http("GET", &path, None, "").0,
         401,
@@ -607,6 +618,15 @@ async fn a_connection_is_recorded_with_its_note() {
     assert_eq!(
         audit_json(&server.http("GET", &path, Some(&bob), "").1),
         serde_json::Value::Null
+    );
+    let own = history(&alice, "");
+    assert_eq!(own["total"], 1);
+    assert_eq!(own["data"][0]["guid"], guid);
+    assert_eq!(own["data"][0]["note"], "");
+    assert_eq!(history(&bob, "")["total"], 0);
+    assert_eq!(
+        audit_json(&server.http("GET", &legacy, Some(&alice), "").1),
+        guid
     );
     let note = |token: &str, text: &str| {
         server
@@ -662,6 +682,16 @@ async fn a_connection_is_recorded_with_its_note() {
         200
     );
     assert_eq!(history(&admin, "")["data"][0]["note"], "from the client");
+
+    // A terminal opened from the desktop can share its session ID.
+    assert_eq!(post(&format!(r#"{{"id":"DEV1","conn_id":2,"session_id":{session},"peer":["CTRL","Alice PC"],"type":4}}"#)).0, 200);
+    let terminal_guid = audit_json(&server.http("GET", &terminal, Some(&alice), "").1);
+    assert!(terminal_guid.is_string());
+    assert_ne!(terminal_guid, guid);
+    assert_eq!(
+        audit_json(&server.http("GET", &path, Some(&alice), "").1),
+        guid
+    );
 }
 
 #[test]
