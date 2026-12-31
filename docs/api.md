@@ -34,6 +34,16 @@ the right of the rule, and the server enforces it on every route that takes an a
 be read and 2 to be changed, and the rules need 3. A refusal answers `403`, not `401`, which the clients take for an
 ended session.
 
+**Personal address books.** Password and OIDC sign-ins automatically add the native host to the user's personal
+address book when its ID and UUID match the registration. The server preserves names the user saved. If sign-in
+comes first, the server saves the request across restarts and checks it only on the first registration for that ID.
+At that point the host must be unassigned and exactly one user must have a valid claim for that ID and UUID.
+Logged-out or expired sessions no longer count. If the user deletes the entry, only a new explicit sign-in on
+the matching host can add it back automatically.
+
+The SQLite registration trigger survives a server downgrade. Revoke the associated session before downgrading
+to prevent a pending request from taking effect afterward.
+
 **Groups.** A group lists the groups its users may connect to (`allowed_outgoings`) and the groups that may connect
 to it (`allowed_incomings`), by uuid or by name; the API gives them back as `access_to` and `accessed_from`. The two
 lists are the two ends of the same links: a group always reaches itself. Users that are not administrators only get:
@@ -48,9 +58,10 @@ lists are the two ends of the same links: a group always reaches itself. Users t
 (`PUT /api/user` ignores `is_admin` and `status` unless the caller is an administrator). Administrators see everything.
 A device on which nobody logged in belongs to nobody: only administrators see it.
 
-Ownership only decides what is shown: it does not authorize a connection (the device's own password and
-`--logged-in-only` do), and it is taken from the device id the client sends when it logs in, which the server cannot
-check. Do not rely on it to hide the existence of a device from a user that wants to find it.
+Ownership controls visibility only. The device's own password and `--logged-in-only` still govern connections.
+The server compares the ID and UUID the client supplies at sign-in with the registered values. A match does
+not prove that the user has physical possession of the device. Do not rely on ownership to hide the existence
+of a device from a user who wants to find it.
 
 ## Software update endpoints
 

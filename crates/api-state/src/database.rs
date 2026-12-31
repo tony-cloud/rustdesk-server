@@ -302,6 +302,9 @@ impl Database {
         sqlx::raw_sql(include_str!("../../api-server/db_v2/create/remembered.sql"))
             .execute(&mut *tx)
             .await?;
+        sqlx::raw_sql(include_str!("../../api-server/db_v2/create/login_host.sql"))
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await
     }
 

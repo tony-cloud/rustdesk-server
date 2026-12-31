@@ -825,33 +825,23 @@ impl ApiState {
             return Ok(());
         }
         let token_hash = Database::token_hash(token);
-        let mut delays = [250, 750].into_iter();
-        let mut retry = false;
-        let (mut tx, (peer, owner, Json(info))) = loop {
-            let lifetime = self.db.session_lifetime_hours().await;
-            let mut tx = self.db.pool.begin().await?;
-            let host: Option<(Vec<u8>, UserId, Json<utils::PeerInfo>)> = sqlx::query_as(
-                "UPDATE peer SET user = u.guid, team_guid = COALESCE(peer.team_guid, u.team)
-                 FROM api_session s JOIN user u ON u.guid = s.user AND u.status = 1
-                 WHERE s.token_hash = ?
-                   AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?))
-                   AND peer.id = ? COLLATE BINARY AND peer.uuid = ? AND peer.status = 1
-                   AND (NOT ? OR (peer.user IS NULL AND (peer.team_guid IS NULL OR peer.team_guid = u.team)))
-                 RETURNING guid, user, info",
-            )
-            .bind(&token_hash)
-            .bind(lifetime)
-            .bind(id)
-            .bind(&uuid)
-            .bind(retry)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if let Some(host) = host {
-                break (tx, host);
-            }
-            let Some(delay) = delays.next() else {
-                return tx.rollback().await;
-            };
+        let lifetime = self.db.session_lifetime_hours().await;
+        let mut tx = self.db.pool.begin().await?;
+        let host: Option<(Vec<u8>, UserId, Json<utils::PeerInfo>)> = sqlx::query_as(
+            "UPDATE peer SET user = u.guid, team_guid = COALESCE(peer.team_guid, u.team)
+             FROM api_session s JOIN user u ON u.guid = s.user AND u.status = 1
+             WHERE s.token_hash = ?
+               AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?))
+               AND peer.id = ? COLLATE BINARY AND peer.uuid = ? AND peer.status = 1
+             RETURNING guid, user, info",
+        )
+        .bind(&token_hash)
+        .bind(lifetime)
+        .bind(id)
+        .bind(&uuid)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((peer, owner, Json(info))) = host else {
             // RegisterPk requires at least six bytes. The web client uses "web".
             if id.len() < 6
                 || !id
@@ -860,26 +850,23 @@ impl ApiState {
             {
                 return tx.rollback().await;
             }
-            // Only a missing registration can race login. Never retry a rejected peer.
-            let pending: bool = sqlx::query_scalar(
-                "SELECT EXISTS (
-                    SELECT 1 FROM api_session s JOIN user u ON u.guid = s.user AND u.status = 1
-                    WHERE s.token_hash = ?
-                      AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?))
-                      AND NOT EXISTS (SELECT 1 FROM peer WHERE id = ? COLLATE BINARY)
-                )",
+            // Keep the write lock until the registration trigger can see this login.
+            sqlx::query(
+                "INSERT INTO pending_login_host (token_hash, id, uuid)
+                 SELECT s.token_hash, ?1, ?2
+                 FROM api_session s JOIN user u ON u.guid = s.user AND u.status = 1
+                 WHERE s.token_hash = ?3
+                   AND COALESCE(s.last_active_at, s.created_at) > datetime('now', printf('-%d hours', ?4))
+                   AND NOT EXISTS (SELECT 1 FROM peer WHERE id = ?1 COLLATE BINARY)
+                 ON CONFLICT DO NOTHING",
             )
-            .bind(&token_hash)
-            .bind(lifetime)
             .bind(id)
-            .fetch_one(&mut *tx)
+            .bind(uuid)
+            .bind(token_hash)
+            .bind(lifetime)
+            .execute(&mut *tx)
             .await?;
-            tx.rollback().await?;
-            if !pending {
-                return Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            retry = true;
+            return tx.commit().await;
         };
         let platform = match crate::dashboard::normalize_os_label(info.os.as_deref()) {
             "macOS" => "Mac OS",
@@ -1073,46 +1060,122 @@ mod session_tests {
             .1
     }
 
-    #[tokio::test]
-    async fn login_claims_only_unowned_hosts_registered_during_login() {
-        use base64::prelude::{Engine as _, BASE64_STANDARD};
-        use tokio::time::{timeout, Duration};
+    async fn login_before_registration(state: &ApiState, id: &str) -> AuthenticatedUserInfo {
+        let token = login(state, "pw-alice").await;
+        state
+            .record_login_host(&token, id, "aG9zdA==")
+            .await
+            .unwrap();
+        state.find_session(&token).await.unwrap()
+    }
 
-        let state = state_with_user(&temp_db("registration")).await;
-        let token = login(&state, "pw-alice").await;
-        let user = state.find_session(&token).await.unwrap();
-        let book = state
-            .get_ab_personal_guid(user.user_id.clone())
+    #[tokio::test]
+    async fn login_host_registration_claims_once_across_connections() {
+        let path = temp_db("registration");
+        let state = state_with_user(&path).await;
+        let hbbs = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
             .await
             .unwrap();
-        let uuid = BASE64_STANDARD.encode(b"host");
-        for (id, owner) in [("123456789", None), ("Office-PC", Some(vec![1u8; 16]))] {
-            let record = state.record_login_host(&token, id, &uuid);
-            tokio::pin!(record);
-            // Hold the login future between attempts while registration commits.
-            assert!(timeout(Duration::from_millis(100), &mut record)
-                .await
-                .is_err());
-            sqlx::query(
-                "INSERT INTO peer (guid, id, uuid, pk, user)
-                 VALUES (randomblob(16), ?, CAST('host' AS BLOB), randomblob(32), ?)",
-            )
-            .bind(id)
-            .bind(&owner)
-            .execute(&state.db.pool)
+        let user = login_before_registration(&state, "123456789").await;
+        login_before_registration(&state, "123456789").await;
+        login_before_registration(&state, "Office-PC").await;
+        sqlx::raw_sql(
+            "INSERT INTO peer (guid, id, uuid, pk, user) VALUES
+                (randomblob(16), '123456789', CAST('host' AS BLOB), randomblob(32), NULL),
+                (randomblob(16), 'Office-PC', CAST('host' AS BLOB), randomblob(32), X'11');",
+        )
+        .execute(&hbbs)
+        .await
+        .unwrap();
+        let owners: Vec<Vec<u8>> = sqlx::query_scalar("SELECT user FROM peer ORDER BY id")
+            .fetch_all(&hbbs)
             .await
             .unwrap();
-            record.await.unwrap();
-            let actual: Vec<u8> = sqlx::query_scalar("SELECT user FROM peer WHERE id = ?")
-                .bind(id)
-                .fetch_one(&state.db.pool)
-                .await
-                .unwrap();
-            assert_eq!(&actual, owner.as_ref().unwrap_or(&user.user_id));
-        }
+        assert_eq!(owners, [user.user_id.clone(), vec![0x11]]);
+        let book = state.get_ab_personal_guid(user.user_id).await.unwrap();
         let peers = state.get_ab_peers(&book).await.unwrap();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].id, "123456789");
+        state
+            .delete_ab_peer(&book, vec!["123456789".into()])
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "DELETE FROM peer WHERE id = '123456789';
+             INSERT INTO peer (guid, id, uuid, pk)
+             VALUES (randomblob(16), '123456789', CAST('host' AS BLOB), randomblob(32));",
+        )
+        .execute(&hbbs)
+        .await
+        .unwrap();
+        assert!(state.get_ab_peers(&book).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn login_host_registration_rejects_stale_and_ambiguous_claims() {
+        let state = state_with_user(&temp_db("denied-registration")).await;
+        state.set_session_lifetime_hours(2).await.unwrap();
+        let user = login_before_registration(&state, "logout").await;
+        state.user_logout(&user).await.unwrap();
+        let book = state.get_ab_personal_guid(user.user_id).await.unwrap();
+        login_before_registration(&state, "expired").await;
+        sqlx::query("UPDATE api_session SET last_active_at = datetime('now', '-3 hours')")
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        for id in ["removed", "mismatch", "disputed"] {
+            login_before_registration(&state, id).await;
+        }
+        let saved = AbPeer {
+            id: "removed".into(),
+            ..Default::default()
+        };
+        state.add_ab_peer(&book, saved).await.unwrap();
+        state
+            .delete_ab_peer(&book, vec!["removed".into()])
+            .await
+            .unwrap();
+        state
+            .add_user_scoped(
+                "bob".into(),
+                "pw-bob".into(),
+                String::new(),
+                0,
+                "Default".into(),
+                crate::DEFAULT_TEAM_GUID_BYTES.to_vec(),
+            )
+            .await
+            .unwrap();
+        let (_, bob) = state
+            .user_login(
+                &"bob".into(),
+                UserPasswordInfo::from_password("pw-bob"),
+                false,
+            )
+            .await
+            .unwrap();
+        state
+            .record_login_host(&bob, "disputed", "aG9zdA==")
+            .await
+            .unwrap();
+
+        sqlx::raw_sql(
+            "INSERT INTO peer (guid, id, uuid, pk)
+             VALUES (randomblob(16), 'mismatch', X'00', randomblob(32));
+             DELETE FROM peer WHERE id = 'mismatch';
+             INSERT INTO peer (guid, id, uuid, pk)
+             SELECT randomblob(16), column1, CAST('host' AS BLOB), randomblob(32)
+             FROM (VALUES ('logout'), ('expired'), ('removed'), ('mismatch'), ('disputed'));",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let owners: i64 = sqlx::query_scalar("SELECT COUNT(user) FROM peer")
+            .fetch_one(&state.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(owners, 0);
+        assert!(state.get_ab_peers(&book).await.unwrap().is_empty());
     }
 
     #[tokio::test]
