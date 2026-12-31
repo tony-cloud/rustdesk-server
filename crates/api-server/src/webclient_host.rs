@@ -875,19 +875,101 @@ async fn webui_network_json(
     })
 }
 
+struct AcceptsGzip(bool);
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for AcceptsGzip {
+    type Error = ();
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        let mut gzip = None;
+        let mut wildcard = None;
+        let mut identity = None;
+        for item in request
+            .headers()
+            .get("Accept-Encoding")
+            .flat_map(|h| h.split(','))
+        {
+            let (coding, weight) = item.split_once(';').map_or((item, 1.0), |(coding, param)| {
+                let weight = param
+                    .split_once('=')
+                    .filter(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                    .and_then(|(_, value)| value.trim().parse::<f32>().ok())
+                    .filter(|q| (0.0..=1.0).contains(q))
+                    .unwrap_or(0.0);
+                (coding, weight)
+            });
+            let coding = coding.trim();
+            if coding.eq_ignore_ascii_case("gzip") {
+                gzip = Some(weight);
+            } else if coding == "*" {
+                wildcard = Some(weight);
+            } else if coding.eq_ignore_ascii_case("identity") {
+                identity = Some(weight);
+            }
+        }
+        let quality = gzip.or(wildcard).unwrap_or(0.0);
+        Outcome::Success(Self(quality > 0.0 && quality >= identity.unwrap_or(0.0)))
+    }
+}
+
+struct StaticAsset {
+    asset: WebAssetResponse,
+    vary_encoding: bool,
+    gzip: bool,
+}
+
+impl<'r> Responder<'r, 'static> for StaticAsset {
+    fn respond_to(self, request: &'r Request<'_>) -> rocket::response::Result<'static> {
+        let mut response = self.asset.respond_to(request)?;
+        if self.vary_encoding {
+            response.adjoin_header(Header::new("Vary", "Accept-Encoding"));
+        }
+        if self.gzip {
+            response.set_header(Header::new("Content-Encoding", "gzip"));
+        }
+        Ok(response)
+    }
+}
+
 #[get("/<path..>", rank = 2)]
 async fn webui_asset(
     host: &State<WebClientHost>,
     path: PathBuf,
-) -> Result<WebAssetResponse, Status> {
+    accepts: AcceptsGzip,
+) -> Result<StaticAsset, Status> {
     let file_path = host.resolve_asset(&path).ok_or(Status::NotFound)?;
-    let bytes = tokio::fs::read(&file_path)
-        .await
-        .map_err(|_| Status::NotFound)?;
-    Ok(WebAssetResponse {
-        bytes,
-        content_type: content_type_for_path(&file_path),
-        cache_control: cache_control_for_path(&file_path),
+    let vary_encoding = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("js" | "mjs" | "wasm" | "ttf" | "otf") => true,
+        Some("json") => path.parent() == Some(Path::new("js/dist/locales")),
+        _ => false,
+    };
+    let mut compressed = None;
+    if vary_encoding && accepts.0 {
+        let mut sidecar = path.into_os_string();
+        sidecar.push(".gz");
+        if let Some(file) = host.resolve_asset(Path::new(&sidecar)) {
+            compressed = tokio::fs::read(file)
+                .await
+                .ok()
+                .filter(|bytes| bytes.starts_with(&[0x1f, 0x8b, 0x08]));
+        }
+    }
+    let gzip = compressed.is_some();
+    let bytes = match compressed {
+        Some(bytes) => bytes,
+        None => tokio::fs::read(&file_path)
+            .await
+            .map_err(|_| Status::NotFound)?,
+    };
+    Ok(StaticAsset {
+        asset: WebAssetResponse {
+            bytes,
+            content_type: content_type_for_path(&file_path),
+            cache_control: cache_control_for_path(&file_path),
+        },
+        vary_encoding,
+        gzip,
     })
 }
 
@@ -1023,6 +1105,68 @@ mod tests {
         let net: Value = serde_json::from_str(&res.into_string().await.unwrap()).unwrap();
         assert_eq!(net["api-server"], "https://custom.example");
         assert!(net.get("key").is_none());
+    }
+
+    #[rocket::async_test]
+    async fn negotiates_precompressed_assets_and_falls_back_to_identity() {
+        use flate2::{read::GzEncoder, Compression};
+        use std::io::Read;
+
+        let dir = TempDir::new("gzip");
+        let raw = b"console.log('hello')";
+        let mut encoded = Vec::new();
+        GzEncoder::new(&raw[..], Compression::default())
+            .read_to_end(&mut encoded)
+            .unwrap();
+        std::fs::write(dir.0.join("flutter_bootstrap.js"), raw).unwrap();
+        let sidecar = dir.0.join("flutter_bootstrap.js.gz");
+        std::fs::write(&sidecar, &encoded).unwrap();
+        let host = WebClientHost::from_dir(dir.0.clone(), None);
+        let server = rocket::build()
+            .manage(host)
+            .mount("/webui", routes![webui_asset]);
+        let client = Client::tracked(server).await.unwrap();
+        let url = "/webui/flutter_bootstrap.js";
+        for (headers, gzip) in [
+            (vec![], false),
+            (vec!["br", "GZip; q=0.5"], true),
+            (vec!["*"], true),
+            (vec!["gzip;q=0", "*;q=1"], false),
+            (vec!["identity;q=1, gzip;q=0.1"], false),
+        ] {
+            let mut request = client.get(url);
+            for header in headers {
+                request = request.header(Header::new("Accept-Encoding", header));
+            }
+            let res = request.dispatch().await;
+            assert_eq!(res.status(), Status::Ok);
+            assert_eq!(res.headers().get_one("Vary"), Some("Accept-Encoding"));
+            assert_eq!(res.headers().get_one("Cache-Control"), Some("no-cache"));
+            let mime = res.headers().get_one("Content-Type").unwrap();
+            assert!(mime.starts_with("text/javascript"));
+            assert_eq!(
+                res.headers().get_one("Content-Encoding"),
+                gzip.then_some("gzip")
+            );
+            let bytes = res.into_bytes().await.unwrap();
+            if gzip {
+                let mut decoded = Vec::new();
+                GzDecoder::new(&bytes[..])
+                    .read_to_end(&mut decoded)
+                    .unwrap();
+                assert_eq!(decoded, &raw[..]);
+            } else {
+                assert_eq!(bytes, &raw[..]);
+            }
+        }
+        std::fs::remove_file(sidecar).unwrap();
+        let res = client
+            .get(url)
+            .header(Header::new("Accept-Encoding", "gzip"))
+            .dispatch()
+            .await;
+        assert!(res.headers().get_one("Content-Encoding").is_none());
+        assert_eq!(res.into_bytes().await.unwrap(), &raw[..]);
     }
 
     #[rocket::async_test]
