@@ -289,7 +289,7 @@ export default {
       title: 'IP 归属地查询（IPLocate.io）',
       intro: '通过 IPLocate.io 接口解析设备与连接记录中的公网 IP 国家、城市与运营商信息，查询结果会在本地 SQLite 缓存 24 小时。',
       enabledLabel: '启用 IP 归属地查询',
-      enabledHelp: '启用后，未命中 {hours} 小时缓存的公网 IP 将通过 iplocate.io 查询；内网/局域网 IP 仅在本地识别，绝不外发。',
+      enabledHelp: '要让 TcDesk 来访连接卡片自动查询归属地，请勾选此项并保存设置（即使已默认勾选也要保存），或在勾选状态下配置 API Key。只有未命中 {hours} 小时缓存的公网 IP 才会发送至 iplocate.io。内网和局域网 IP 仅在本地识别，绝不外发。',
       apiKeyLabel: 'IPLocate API Key（可选）',
       apiKeyPlaceholder: '填入 IPLocate.io API Key 以获得更高查询额度',
       apiKeyPlaceholderReplace: '留空保持当前 API Key 不变，或输入新 Key 替换',

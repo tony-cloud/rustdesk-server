@@ -283,7 +283,7 @@ export default {
       title: 'IP Geolocation (IPLocate.io)',
       intro: 'Resolve public device and connection IP addresses to country, city, and network information using IPLocate.io. Results are cached locally in SQLite for 24 hours.',
       enabledLabel: 'Enable IP geolocation lookup',
-      enabledHelp: 'When enabled, public IPs not in the {hours}-hour cache are queried via iplocate.io. Private/LAN IPs are detected locally and never sent externally.',
+      enabledHelp: 'For automatic lookups on incoming TcDesk connection cards, keep this box checked and either save the settings (even if already checked) or configure an API key. Only public IPs missing from the {hours}-hour cache are sent to iplocate.io. Private and LAN IPs are identified locally and never sent externally.',
       apiKeyLabel: 'IPLocate API Key (optional)',
       apiKeyPlaceholder: 'Paste your IPLocate.io API key for higher rate limits',
       apiKeyPlaceholderReplace: 'Leave blank to keep existing API key, or enter a new key',
