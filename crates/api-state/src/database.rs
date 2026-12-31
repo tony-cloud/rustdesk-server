@@ -892,54 +892,41 @@ impl Database {
         Some(())
     }
 
-    pub async fn update_systeminfo(&self, systeminfo: utils::SystemInfo) -> Option<()> {
-        let mut tx = self.pool.begin().await.unwrap();
-        let mut systeminfo = systeminfo;
-        let uuid = systeminfo.uuid.clone().unwrap();
+    pub async fn update_systeminfo(&self, mut systeminfo: utils::SystemInfo) -> Option<()> {
+        let uuid = BASE64_STANDARD.decode(systeminfo.uuid.as_deref()?).ok()?;
+        if uuid.is_empty() {
+            return None;
+        }
 
-        let uuid_decoded = BASE64_STANDARD.decode(uuid);
-        if uuid_decoded.is_ok() {
-            let uuid_decoded = uuid_decoded.unwrap();
-            log::debug!(
-                "uuid_decoded: {:?} {:?}",
-                uuid_decoded,
-                String::from_utf8(uuid_decoded.clone())
-            );
-            // get old info (if any for keeping ip setted by hbbs)
-            let res = sqlx::query!(
-                r#"SELECT info as "info!: String" FROM peer WHERE uuid = ?"#,
-                uuid_decoded
-            )
-            .fetch_one(&mut *tx)
-            .await;
-            if res.is_err() {
-                log::debug!("peer select error: {:?}", res);
-                return None;
-            } else {
-                let res = res.unwrap();
-                let old_systeminfo: utils::SystemInfo =
-                    rocket::serde::json::from_str(&res.info).unwrap();
-                systeminfo.ip = old_systeminfo.ip.as_deref().map(utils::normalize_ip);
-            }
-            let systeminfo_string = rocket::serde::json::to_string(&systeminfo).unwrap();
-            log::debug!("systeminfo_string: {:?}", systeminfo_string);
-            let res = sqlx::query!(
-                r#"UPDATE peer SET info = ? WHERE uuid = ?"#,
-                systeminfo_string,
-                uuid_decoded
-            )
-            .execute(&mut *tx)
-            .await
-            .ok()?
-            .rows_affected();
-            tx.commit().await.ok()?;
-            if res == 0 {
-                return None;
-            } else {
-                return Some(());
+        let mut tx = self.pool.begin().await.ok()?;
+        // Cloned hosts can share a UUID. Accept an ID-less report only for a single match.
+        let matches: Vec<(Vec<u8>, sqlx::types::Json<utils::SystemInfo>)> = match &systeminfo.id {
+            Some(id) => sqlx::query_as("SELECT guid, info FROM peer WHERE id = ? AND uuid = ?")
+                .bind(id)
+                .bind(&uuid),
+            None => {
+                sqlx::query_as("SELECT guid, info FROM peer WHERE uuid = ? LIMIT 2").bind(&uuid)
             }
         }
-        Some(())
+        .fetch_all(&mut *tx)
+        .await
+        .ok()?;
+        let [(guid, previous)] = matches.as_slice() else {
+            return None;
+        };
+
+        // hbbs records the peer's observed address.
+        systeminfo.ip = previous.ip.as_deref().map(utils::normalize_ip);
+        let result = sqlx::query("UPDATE peer SET info = ? WHERE guid = ?")
+            .bind(sqlx::types::Json(systeminfo))
+            .bind(guid)
+            .execute(&mut *tx)
+            .await
+            .ok()?;
+        if result.rows_affected() != 1 {
+            return None;
+        }
+        tx.commit().await.ok()
     }
 
     pub async fn update_heartbeat(&self, heartbeat: utils::HeartbeatRequest) -> Option<()> {
@@ -3290,6 +3277,55 @@ impl Database {
 mod database_tests {
     use super::*;
     use crate::state::ApiState;
+
+    #[tokio::test]
+    async fn systeminfo_keeps_cloned_peers_hostnames_and_ips_separate() {
+        let path = std::env::temp_dir().join(format!("systeminfo-{}.sqlite3", Uuid::new_v4()));
+        let db = Database::open(&path).await;
+        sqlx::query(
+            r#"INSERT INTO peer (guid, id, uuid, pk, info) VALUES
+               (randomblob(16), '123', X'11', X'21', '{"hostname":"desk","ip":"192.0.2.1"}'),
+               (randomblob(16), '456', X'11', X'22', '{"ip":"192.0.2.2"}'),
+               (randomblob(16), '789', X'12', X'23', '{}')"#,
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let report = |id: Option<&str>, uuid: &str, hostname: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "uuid": uuid, "hostname": hostname, "ip": "192.0.2.99"
+            }))
+            .unwrap()
+        };
+        db.update_systeminfo(report(Some("456"), "EQ==", "laptop"))
+            .await
+            .unwrap();
+        db.update_systeminfo(report(None, "Eg==", "legacy"))
+            .await
+            .unwrap();
+
+        let peers = db.get_all_peers().await.unwrap();
+        let info = |id: &str| &peers.iter().find(|peer| peer.id == id).unwrap().info;
+        assert_eq!(info("123").hostname.as_deref(), Some("desk"));
+        assert_eq!(info("123").ip.as_deref(), Some("192.0.2.1"));
+        assert_eq!(info("456").hostname.as_deref(), Some("laptop"));
+        assert_eq!(info("456").ip.as_deref(), Some("192.0.2.2"));
+        assert_eq!(info("789").hostname.as_deref(), Some("legacy"));
+
+        for (id, uuid) in [
+            (None, "EQ=="),
+            (Some("123"), "Eg=="),
+            (None, "!"),
+            (None, ""),
+        ] {
+            assert!(db
+                .update_systeminfo(report(id, uuid, "wrong"))
+                .await
+                .is_none());
+        }
+        db.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
 
     #[tokio::test]
     async fn fresh_schema_includes_migrations_and_reopens_with_existing_records() {
