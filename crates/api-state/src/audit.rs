@@ -189,7 +189,7 @@ impl ApiState {
                     let _ = sqlx::query(
                         r#"UPDATE conn_history SET note = ? WHERE guid = (
                              SELECT guid FROM conn_history WHERE device_id = ? AND session_id = ?
-                             ORDER BY started_at DESC LIMIT 1)"#,
+                             ORDER BY started_at DESC, conn_id DESC LIMIT 1)"#,
                     )
                     .bind(clip(note))
                     .bind(device_id)
@@ -220,7 +220,7 @@ impl ApiState {
             r#"UPDATE conn_history SET "user" = ?1 WHERE guid = (
                    SELECT guid FROM conn_history WHERE device_id = ?2 AND session_id = ?3
                      AND (?4 IS NULL OR (controller_id IS NOT NULL AND conn_type = ?4))
-                   ORDER BY started_at DESC LIMIT 1)
+                   ORDER BY started_at DESC, conn_id DESC LIMIT 1)
                AND ("user" IS NULL OR "user" = ?1) RETURNING guid"#,
         )
         .bind(user_id)

@@ -1685,6 +1685,58 @@ mod session_tests {
     }
 
     #[tokio::test]
+    async fn audit_conn_claim_and_note_target_same_second_reconnect() {
+        let state = state_with_user(&temp_db("audit-reconnect")).await;
+        let (_, Some((alice, _, _))) = state.db.find_user_by_name("alice").await else {
+            panic!("expected seeded alice");
+        };
+        sqlx::query(
+            "INSERT INTO peer (guid, id, uuid, pk) VALUES (randomblob(16), 'host', X'11', X'22')",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        let prior = uuid::Uuid::from_u128(2);
+        let reconnect = uuid::Uuid::from_u128(1);
+        for (conn_id, guid) in [(9, prior), (10, reconnect)] {
+            sqlx::query(
+                "INSERT INTO conn_history (guid, device_id, conn_id, session_id, controller_id, started_at, ended_at)
+                 VALUES (?, 'host', ?, '42', 'controller', '2026-01-01 12:00:00', '2026-01-01 12:00:00')",
+            )
+            .bind(guid.as_bytes().as_slice())
+            .bind(conn_id)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                state
+                    .audit_conn_active_guid(&alice, "host", "42", Some(0))
+                    .await,
+                Some(guid.to_string())
+            );
+        }
+        state
+            .audit_conn_event(&utils::AuditConnEvent {
+                id: Some("host".into()),
+                session_id: Some(42),
+                note: Some("reconnected".into()),
+                ..Default::default()
+            })
+            .await;
+        let (total, rows) = state
+            .audit_conn_list(Some(&alice), None, None, None, 0, 2)
+            .await;
+        assert_eq!(total, 2);
+        for (guid, note) in [(prior, ""), (reconnect, "reconnected")] {
+            let row = rows
+                .iter()
+                .find(|row| row.guid == guid.to_string())
+                .unwrap();
+            assert_eq!(row.note, note);
+        }
+    }
+
+    #[tokio::test]
     async fn audit_conn_merges_preliminary_handshake_into_authenticated_session() {
         let path = temp_db("audit-merge");
         let state = state_with_user(&path).await;
