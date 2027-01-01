@@ -115,7 +115,7 @@ export function openWebClient(deviceId?: string): void {
   // then hand off the login session via same-origin storage and a 60s single-use #handoff code.
   const popup = window.open('about:blank', '_blank')
   const navigate = (target: string) => {
-    if (popup && !popup.closed) {
+    if (popup) {
       try {
         popup.opener = null
       } catch {
@@ -128,10 +128,14 @@ export function openWebClient(deviceId?: string): void {
   }
 
   void (async () => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 10_000)
     try {
       const response = await apiRequest<HandoffResponse>('post', '/api/webclient/handoff', {
         accept: [401, 403, 404],
+        signal: controller.signal,
       })
+      if (popup?.closed) return
       const target = new URL(baseUrl)
       if (response.status === 200 && response.data) {
         if (target.origin === window.location.origin) {
@@ -147,6 +151,7 @@ export function openWebClient(deviceId?: string): void {
       }
       navigate(target.toString())
     } catch {
+      if (popup?.closed) return
       try {
         const target = new URL(baseUrl)
         if (target.origin === window.location.origin) {
@@ -156,6 +161,8 @@ export function openWebClient(deviceId?: string): void {
         // Ignore URL parsing fallback errors.
       }
       navigate(baseUrl)
+    } finally {
+      clearTimeout(timeout)
     }
   })()
 }
