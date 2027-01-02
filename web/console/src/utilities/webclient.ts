@@ -5,9 +5,11 @@
 Opens the separate web client and hands off the active console login session so users
 do not have to sign in a second time.
 */
+import { t } from '@/i18n'
 import { useProfileStore } from '@/stores/profileStore'
 import { useUserStore } from '@/stores/sctgDeskStore'
 import { apiRequest } from '@/utilities/http'
+import { tcDeskLogo } from '@/utilities/viteHelper'
 
 interface HandoffResponse {
   code?: string
@@ -100,6 +102,35 @@ export function clearWebClientCredential(): void {
   }
 }
 
+function showWebClientLoading(popup: Window): void {
+  try {
+    const doc = popup.document
+    doc.title = 'TcDesk Web'
+    doc.documentElement.style.colorScheme = 'light dark'
+    doc.body.style.cssText = `
+      margin: 0; min-height: 100vh; font: 14px system-ui, sans-serif;
+      display: flex; flex-direction: column; gap: 12px;
+      align-items: center; justify-content: center;
+    `
+    const logo = doc.createElement('img')
+    logo.src = new URL(tcDeskLogo, window.location.href).href
+    logo.alt = ''
+    logo.width = logo.height = 44
+    const heading = doc.createElement('h1')
+    heading.textContent = doc.title
+    heading.style.cssText = 'margin: 0; font-size: 20px'
+    const label = doc.createElement('label')
+    label.textContent = t('common.loading')
+    label.style.textAlign = 'center'
+    const progress = doc.createElement('progress')
+    progress.style.cssText = 'display: block; margin-top: 8px'
+    label.append(progress)
+    doc.body.append(logo, heading, label)
+  } catch {
+    // Continue the handoff if the browser restricts popup document access.
+  }
+}
+
 export function openWebClient(deviceId?: string): void {
   const baseUrl = webClientUrl(deviceId)
   if (!baseUrl) return
@@ -114,6 +145,7 @@ export function openWebClient(deviceId?: string): void {
   // Open the target window synchronously inside the click gesture so pop-up blockers allow it,
   // then hand off the login session via same-origin storage and a 60s single-use #handoff code.
   const popup = window.open('about:blank', '_blank')
+  if (popup) showWebClientLoading(popup)
   const navigate = (target: string) => {
     if (popup) {
       try {
